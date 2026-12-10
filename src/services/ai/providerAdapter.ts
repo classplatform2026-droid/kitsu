@@ -1,0 +1,796 @@
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import type {
+  AIProviderConfig,
+  ChatMessage,
+  KitsuEmotion,
+  MemoryCategory,
+  MemoryItem,
+  StructuredAIResponse,
+} from '../../types/kitsu.ts';
+
+const VALID_EMOTIONS: ReadonlySet<KitsuEmotion> = new Set([
+  'neutral',
+  'happy',
+  'excited',
+  'sad',
+  'angry',
+  'shy',
+  'sleepy',
+  'thinking',
+  'surprised',
+  'caring',
+]);
+
+const VALID_MEMORY_CATEGORIES: ReadonlySet<MemoryCategory> = new Set([
+  'user_preferences',
+  'important_instructions',
+  'ongoing_projects',
+  'conversation_facts',
+  'user_approved',
+]);
+
+export function sanitizeEmotion(raw: unknown): KitsuEmotion {
+  if (typeof raw === 'string' && VALID_EMOTIONS.has(raw as KitsuEmotion)) {
+    return raw as KitsuEmotion;
+  }
+  return 'neutral';
+}
+
+export function buildStructuredSystemPrompt(
+  baseSystemPrompt: string,
+  relevantMemories: MemoryItem[],
+  autoSuggestMemory: boolean
+): string {
+  const memoryBlock =
+    relevantMemories.length > 0
+      ? `\n\nRelevant saved memories about the user (use naturally when helpful):\n${relevantMemories
+          .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
+          .join('\n')}`
+      : '';
+
+  const suggestionInstruction = autoSuggestMemory
+    ? `Only if the user explicitly shares a durable preference, ongoing project, or instruction worth remembering long-term (never sensitive credentials, passwords, or private tokens), you may include "suggested_memory": {"title": "...", "category": "user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved", "content": "..."}. Otherwise set "suggested_memory": null.`
+    : `Always set "suggested_memory": null.`;
+
+  return `${baseSystemPrompt}${memoryBlock}
+
+RESPONSE FORMAT REQUIREMENT:
+Respond ONLY with a valid JSON object matching this exact schema:
+{
+  "reply": "Your natural conversational response in the user's language (English, Bangla, or Banglish), supporting Markdown.",
+  "emotion": "one of: neutral, happy, excited, sad, angry, shy, sleepy, thinking, surprised, caring",
+  "intent": "short snake_case intent label like general_chat, task_execution, coding_help, emotional_support, file_lookup",
+  "task_status": "one of: idle, in_progress, completed, needs_confirmation",
+  "suggested_memory": null
+}
+${suggestionInstruction}`;
+}
+
+export function buildFastStreamSystemPrompt(
+  baseSystemPrompt: string,
+  relevantMemories: MemoryItem[],
+  autoSuggestMemory: boolean
+): string {
+  const memoryBlock =
+    relevantMemories.length > 0
+      ? `\n\nRelevant saved memories:\n${relevantMemories
+          .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
+          .join('\n')}`
+      : '';
+
+  const memRule = autoSuggestMemory
+    ? `\n- Only if the user explicitly reveals a durable personal preference, ongoing project, or standing rule (never secrets/passwords), append at the very end: [[memory:{"title":"...","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"..."}]]`
+    : '';
+
+  return `${baseSystemPrompt}${memoryBlock}
+
+FAST STREAMING FORMAT:
+- Begin your message with a single emotion tag from [neutral, happy, excited, sad, angry, shy, sleepy, thinking, surprised, caring], e.g. [[happy]] followed by a space, then write your natural Markdown response directly in the user's language (English, Bangla, or Banglish).${memRule}`;
+}
+
+export function parseStructuredResponse(rawText: string): StructuredAIResponse {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      reply: '',
+      emotion: 'neutral',
+      intent: 'general_chat',
+      task_status: 'completed',
+      suggested_memory: null,
+    };
+  }
+
+  let candidate = trimmed;
+  if (candidate.startsWith('```')) {
+    candidate = candidate.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  }
+
+  try {
+    const parsed = JSON.parse(candidate) as Record<string, unknown>;
+    if (typeof parsed.reply === 'string' && parsed.reply.trim().length > 0) {
+      let suggestedMemory: StructuredAIResponse['suggested_memory'] = null;
+      if (parsed.suggested_memory && typeof parsed.suggested_memory === 'object') {
+        const sm = parsed.suggested_memory as Record<string, unknown>;
+        if (
+          typeof sm.title === 'string' &&
+          typeof sm.content === 'string' &&
+          sm.title.trim() &&
+          sm.content.trim()
+        ) {
+          const cat = VALID_MEMORY_CATEGORIES.has(sm.category as MemoryCategory)
+            ? (sm.category as MemoryCategory)
+            : 'conversation_facts';
+          suggestedMemory = {
+            title: sm.title.trim().slice(0, 120),
+            category: cat,
+            content: sm.content.trim().slice(0, 1000),
+          };
+        }
+      }
+
+      return {
+        reply: parsed.reply,
+        emotion: sanitizeEmotion(parsed.emotion),
+        intent: typeof parsed.intent === 'string' ? parsed.intent.slice(0, 60) : 'general_chat',
+        task_status: typeof parsed.task_status === 'string' ? parsed.task_status.slice(0, 40) : 'completed',
+        suggested_memory: suggestedMemory,
+      };
+    }
+  } catch {
+    // Fall back safely to tag-based or plain text
+  }
+
+  return parseFastTaggedResponse(trimmed);
+}
+
+function extractFastStreamState(buffer: string): {
+  emotion: KitsuEmotion | null;
+  visibleReply: string;
+} {
+  let working = buffer.trimStart();
+  let emotion: KitsuEmotion | null = null;
+
+  const emotionMatch = /^\[\[(?:emotion\s*:\s*)?([a-z_]+)\]\]\s*/i.exec(working);
+  if (emotionMatch) {
+    emotion = sanitizeEmotion(emotionMatch[1].toLowerCase());
+    working = working.slice(emotionMatch[0].length);
+  } else if (working.startsWith('[') && working.length < 24 && !working.includes(']]')) {
+    // Still streaming the opening [[emotion]] tag; hold until ']]' arrives
+    return { emotion: null, visibleReply: '' };
+  }
+
+  const memStartIdx = working.indexOf('[[memory:');
+  if (memStartIdx !== -1) {
+    working = working.slice(0, memStartIdx);
+  } else if (/\[\[m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?$/.test(working)) {
+    working = working.replace(/\[\[m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?$/, '');
+  }
+
+  return { emotion, visibleReply: working.trimEnd() };
+}
+
+function parseFastTaggedResponse(rawText: string): StructuredAIResponse {
+  let working = rawText.trim();
+  let emotion: KitsuEmotion = 'neutral';
+  let suggestedMemory: StructuredAIResponse['suggested_memory'] = null;
+
+  const emotionMatch = /^\[\[(?:emotion\s*:\s*)?([a-z_]+)\]\]\s*/i.exec(working);
+  if (emotionMatch) {
+    emotion = sanitizeEmotion(emotionMatch[1].toLowerCase());
+    working = working.slice(emotionMatch[0].length);
+  }
+
+  const memMatch = /\[\[memory\s*:\s*(\{[\s\S]*?\})\s*\]\]\s*$/i.exec(working);
+  if (memMatch) {
+    working = working.slice(0, memMatch.index).trimEnd();
+    try {
+      const sm = JSON.parse(memMatch[1]) as Record<string, unknown>;
+      if (
+        typeof sm.title === 'string' &&
+        typeof sm.content === 'string' &&
+        sm.title.trim() &&
+        sm.content.trim()
+      ) {
+        const cat = VALID_MEMORY_CATEGORIES.has(sm.category as MemoryCategory)
+          ? (sm.category as MemoryCategory)
+          : 'conversation_facts';
+        suggestedMemory = {
+          title: sm.title.trim().slice(0, 120),
+          category: cat,
+          content: sm.content.trim().slice(0, 1000),
+        };
+      }
+    } catch {
+      // ignore malformed trailing memory JSON
+    }
+  }
+
+  return {
+    reply: working.trim(),
+    emotion,
+    intent: 'general_chat',
+    task_status: 'completed',
+    suggested_memory: suggestedMemory,
+  };
+}
+
+/**
+ * Extracts progressive partial "reply" string from streaming JSON so the user sees smooth typing
+ * without raw JSON syntax flickering in the chat bubble.
+ */
+function extractPartialJsonReply(buffer: string): string | null {
+  const match = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(buffer);
+  if (!match) return null;
+  const rawFragment = match[1];
+  try {
+    return JSON.parse(`"${rawFragment}"`) as string;
+  } catch {
+    return rawFragment
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\');
+  }
+}
+
+export interface StreamCallbacks {
+  onDelta: (visibleTextSoFar: string) => void;
+  onEmotion?: (emotion: KitsuEmotion) => void;
+  signal?: AbortSignal;
+}
+
+export interface AdapterResult {
+  structured: StructuredAIResponse;
+  promptTokens: number;
+  completionTokens: number;
+  model?: string;
+}
+
+function isGemini4Model(model: string): boolean {
+  return model.startsWith('gemini-4-');
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /500|502|503|504|UNAVAILABLE|Service Unavailable|high demand|overloaded|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+    msg
+  );
+}
+
+function isQuotaGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|RESOURCE_EXHAUSTED|quota/i.test(msg);
+}
+
+function extractNestedErrorMessage(raw: string): string {
+  let current = raw.trim();
+  for (let depth = 0; depth < 3; depth++) {
+    if (!current.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(current) as Record<string, unknown>;
+      const nested =
+        (parsed.error as Record<string, unknown> | undefined)?.message ?? parsed.message;
+      if (typeof nested === 'string' && nested.trim()) {
+        current = nested.trim();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+  return current.replace(/\s+/g, ' ').slice(0, 240);
+}
+
+export function toFriendlyGeminiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|\b403\b/i.test(raw)) {
+    return 'Gemini API key is invalid or lacks permission. Please verify it in Settings > Secrets.';
+  }
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+    return 'Gemini rate/quota limit reached (429). Please retry in a moment or check Settings > Secrets.';
+  }
+  if (/503|UNAVAILABLE|Service Unavailable|high demand|overloaded/i.test(raw)) {
+    return 'Gemini is temporarily experiencing high demand (503). Please click Retry in a moment.';
+  }
+  if (/404|NOT_FOUND/i.test(raw)) {
+    return 'Selected Gemini model was not found (404). Please check the model name in AI Provider Settings.';
+  }
+  return extractNestedErrorMessage(raw) || 'AI request failed.';
+}
+
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error('Request aborted by user');
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Request aborted by user'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function runAIChatStream(params: {
+  provider: AIProviderConfig;
+  apiKey: string;
+  systemPrompt: string;
+  history: ChatMessage[];
+  userMessage: string;
+  callbacks: StreamCallbacks;
+}): Promise<AdapterResult> {
+  const { provider, apiKey, systemPrompt, history, userMessage, callbacks } = params;
+
+  if (provider.type === 'gemini') {
+    if (!apiKey) {
+      throw new Error('GEMINI_API_KEY is not configured in server secrets.');
+    }
+    const ai = createGeminiClient(apiKey);
+    const contents = [
+      ...history.slice(-16).map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: userMessage }],
+      },
+    ];
+
+    const attempts: Array<{ model: string; backoffMs: number }> = [
+      { model: provider.model, backoffMs: 0 },
+      { model: provider.model, backoffMs: 400 },
+    ];
+    if (provider.model !== 'gemini-3.1-flash-lite') {
+      attempts.push(
+        { model: 'gemini-3.1-flash-lite', backoffMs: 0 },
+        { model: 'gemini-3.1-flash-lite', backoffMs: 550 }
+      );
+    }
+
+    let lastError: unknown = null;
+    const exhaustedModels = new Set<string>();
+
+    for (const attempt of attempts) {
+      if (exhaustedModels.has(attempt.model)) {
+        continue;
+      }
+      if (callbacks.signal?.aborted) {
+        throw new Error('Request aborted by user');
+      }
+      if (attempt.backoffMs > 0) {
+        await sleepAbortable(attempt.backoffMs, callbacks.signal);
+      }
+
+      const config: Record<string, unknown> = {
+        systemInstruction: systemPrompt,
+      };
+      if (isGemini4Model(attempt.model)) {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      } else if (attempt.model !== 'gemini-3.1-flash-lite') {
+        config.temperature = provider.temperature;
+      }
+
+      let rawBuffer = '';
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let emittedEmotion = false;
+      let emittedVisibleDelta = false;
+
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: attempt.model,
+          contents,
+          config,
+        });
+
+        for await (const chunk of stream) {
+          if (callbacks.signal?.aborted) {
+            throw new Error('Request aborted by user');
+          }
+          const chunkText = chunk.text ?? '';
+          if (chunkText) {
+            rawBuffer += chunkText;
+            const fast = extractFastStreamState(rawBuffer);
+            if (fast.emotion && !emittedEmotion) {
+              emittedEmotion = true;
+              callbacks.onEmotion?.(fast.emotion);
+            }
+            if (fast.visibleReply) {
+              emittedVisibleDelta = true;
+              callbacks.onDelta(fast.visibleReply);
+            }
+          }
+          if (chunk.usageMetadata) {
+            promptTokens = chunk.usageMetadata.promptTokenCount ?? promptTokens;
+            completionTokens = chunk.usageMetadata.candidatesTokenCount ?? completionTokens;
+          }
+        }
+
+        const structured = parseFastTaggedResponse(rawBuffer);
+        if (!structured.reply) {
+          throw new Error('Empty response received from Gemini.');
+        }
+        callbacks.onDelta(structured.reply);
+        return {
+          structured,
+          promptTokens,
+          completionTokens,
+          model: attempt.model,
+        };
+      } catch (err) {
+        if (callbacks.signal?.aborted) {
+          throw new Error('Request aborted by user');
+        }
+        lastError = err;
+        if (!emittedVisibleDelta && isQuotaGeminiError(err)) {
+          exhaustedModels.add(attempt.model);
+          continue;
+        }
+        if (!emittedVisibleDelta && isTransientGeminiError(err)) {
+          continue;
+        }
+        throw new Error(toFriendlyGeminiError(err));
+      }
+    }
+
+    throw new Error(toFriendlyGeminiError(lastError));
+  }
+
+  if (provider.type === 'openai' || provider.type === 'openai_compatible' || provider.type === 'ollama') {
+    if (provider.type !== 'ollama' && !apiKey) {
+      throw new Error(`API key is missing for ${provider.name}. Please configure it in AI Providers.`);
+    }
+    const baseUrl = (provider.base_url || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    validateProviderEndpoint(baseUrl, provider.type === 'ollama');
+
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...history.slice(-16).map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: m.content,
+      })),
+      { role: 'user', content: userMessage },
+    ];
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const resp = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      signal: callbacks.signal,
+      body: JSON.stringify({
+        model: provider.model,
+        messages,
+        temperature: provider.temperature,
+        max_tokens: provider.max_tokens,
+        stream: true,
+      }),
+    });
+
+    if (!resp.ok) {
+      const errBody = await resp.text();
+      throw new Error(`${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`);
+    }
+
+    let rawBuffer = '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let emittedEmotion = false;
+
+    if (resp.body) {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let sseRemainder = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseRemainder += decoder.decode(value, { stream: true });
+        const lines = sseRemainder.split('\n');
+        sseRemainder = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+            const delta = parsed.choices?.[0]?.delta?.content;
+            if (delta) {
+              rawBuffer += delta;
+              if (rawBuffer.trimStart().startsWith('{')) {
+                const partial = extractPartialJsonReply(rawBuffer);
+                if (partial !== null) callbacks.onDelta(partial);
+              } else {
+                const fast = extractFastStreamState(rawBuffer);
+                if (fast.emotion && !emittedEmotion) {
+                  emittedEmotion = true;
+                  callbacks.onEmotion?.(fast.emotion);
+                }
+                if (fast.visibleReply) {
+                  callbacks.onDelta(fast.visibleReply);
+                }
+              }
+            }
+            if (parsed.usage) {
+              promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+              completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+            }
+          } catch {
+            // ignore partial SSE JSON
+          }
+        }
+      }
+    }
+
+    const structured = parseStructuredResponse(rawBuffer);
+    if (!structured.reply) {
+      throw new Error(`${provider.name} returned an empty response.`);
+    }
+    callbacks.onDelta(structured.reply);
+    return { structured, promptTokens, completionTokens, model: provider.model };
+  }
+
+  if (provider.type === 'anthropic') {
+    if (!apiKey) {
+      throw new Error(`Anthropic API key is missing for ${provider.name}. Please configure it in AI Providers.`);
+    }
+    const baseUrl = (provider.base_url || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
+    validateProviderEndpoint(baseUrl, false);
+
+    const messages = [
+      ...history.slice(-16).map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: m.content,
+      })),
+      { role: 'user', content: userMessage },
+    ];
+
+    const resp = await fetch(`${baseUrl}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      signal: callbacks.signal,
+      body: JSON.stringify({
+        model: provider.model,
+        system: systemPrompt,
+        messages,
+        max_tokens: provider.max_tokens,
+        temperature: provider.temperature,
+        stream: true,
+      }),
+    });
+
+    if (!resp.ok) {
+      const errBody = await resp.text();
+      throw new Error(`${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`);
+    }
+
+    let rawBuffer = '';
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let emittedEmotion = false;
+
+    if (resp.body) {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let sseRemainder = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        sseRemainder += decoder.decode(value, { stream: true });
+        const lines = sseRemainder.split('\n');
+        sseRemainder = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          try {
+            const parsed = JSON.parse(payload) as {
+              type?: string;
+              delta?: { text?: string };
+              message?: { usage?: { input_tokens?: number } };
+              usage?: { output_tokens?: number };
+            };
+            if (parsed.type === 'message_start' && parsed.message?.usage?.input_tokens) {
+              promptTokens = parsed.message.usage.input_tokens;
+            }
+            if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
+              rawBuffer += parsed.delta.text;
+              if (rawBuffer.trimStart().startsWith('{')) {
+                const partial = extractPartialJsonReply(rawBuffer);
+                if (partial !== null) callbacks.onDelta(partial);
+              } else {
+                const fast = extractFastStreamState(rawBuffer);
+                if (fast.emotion && !emittedEmotion) {
+                  emittedEmotion = true;
+                  callbacks.onEmotion?.(fast.emotion);
+                }
+                if (fast.visibleReply) {
+                  callbacks.onDelta(fast.visibleReply);
+                }
+              }
+            }
+            if (parsed.type === 'message_delta' && parsed.usage?.output_tokens) {
+              completionTokens = parsed.usage.output_tokens;
+            }
+          } catch {
+            // ignore non-JSON events
+          }
+        }
+      }
+    }
+
+    const structured = parseStructuredResponse(rawBuffer);
+    if (!structured.reply) {
+      throw new Error(`${provider.name} returned an empty response.`);
+    }
+    callbacks.onDelta(structured.reply);
+    return { structured, promptTokens, completionTokens, model: provider.model };
+  }
+
+  throw new Error(`Unsupported provider type: ${provider.type}`);
+}
+
+export async function testProviderConnection(
+  provider: AIProviderConfig,
+  apiKey: string
+): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const start = Date.now();
+  try {
+    if (provider.type === 'gemini') {
+      if (!apiKey) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          message: 'GEMINI_API_KEY is not set in server environment secrets.',
+        };
+      }
+      const ai = createGeminiClient(apiKey);
+      const res = await ai.models.generateContent({
+        model: provider.model,
+        contents: 'Reply with OK.',
+      });
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: `Connected to ${provider.model} (${(res.text || 'OK').trim().slice(0, 40)})`,
+      };
+    }
+
+    if (provider.type === 'openai' || provider.type === 'openai_compatible' || provider.type === 'ollama') {
+      if (provider.type !== 'ollama' && !apiKey) {
+        return { ok: false, latencyMs: 0, message: 'No API key saved for this provider.' };
+      }
+      const baseUrl = (provider.base_url || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      validateProviderEndpoint(baseUrl, provider.type === 'ollama');
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: provider.model,
+          messages: [{ role: 'user', content: 'Say OK' }],
+          max_tokens: 10,
+        }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          message: `HTTP ${resp.status}: ${text.slice(0, 180)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: `Connected to ${provider.model}`,
+      };
+    }
+
+    if (provider.type === 'anthropic') {
+      if (!apiKey) {
+        return { ok: false, latencyMs: 0, message: 'No API key saved for Anthropic.' };
+      }
+      const baseUrl = (provider.base_url || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
+      validateProviderEndpoint(baseUrl, false);
+      const resp = await fetch(`${baseUrl}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: provider.model,
+          messages: [{ role: 'user', content: 'Say OK' }],
+          max_tokens: 10,
+        }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          message: `HTTP ${resp.status}: ${text.slice(0, 180)}`,
+        };
+      }
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: `Connected to ${provider.model}`,
+      };
+    }
+
+    return { ok: false, latencyMs: 0, message: 'Unsupported provider type.' };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      message: provider.type === 'gemini' ? toFriendlyGeminiError(err) : err instanceof Error ? err.message : 'Connection failed.',
+    };
+  }
+}
+
+function validateProviderEndpoint(urlStr: string, allowLocalLoopback: boolean): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    throw new Error('Invalid provider base URL.');
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Provider endpoint must use http or https.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  const isMetadata = host === '169.254.169.254';
+  const isPrivateV4 =
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+  if (isMetadata) {
+    throw new Error('Blocked metadata endpoint.');
+  }
+  if (!allowLocalLoopback && (isLoopback || isPrivateV4 || parsed.protocol !== 'https:')) {
+    throw new Error('External cloud provider endpoints must use HTTPS and public hosts.');
+  }
+}

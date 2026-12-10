@@ -1,0 +1,334 @@
+import type {
+  AIProviderConfig,
+  AppSettings,
+  ApplicationLog,
+  BackupEntry,
+  CharacterPreferences,
+  ChatMessage,
+  Conversation,
+  KitsuEmotion,
+  MemoryCategory,
+  MemoryItem,
+  TokenUsageSummary,
+} from '../types/kitsu';
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export const api = {
+  health: () =>
+    requestJson<{
+      ok: boolean;
+      app: string;
+      version: string;
+      dataDir: string;
+      dbPath: string;
+      activeProvider: AIProviderConfig | null;
+    }>('/api/health'),
+
+  listConversations: (search?: string) =>
+    requestJson<{ conversations: Conversation[] }>(
+      `/api/conversations${search ? `?search=${encodeURIComponent(search)}` : ''}`
+    ),
+
+  createConversation: (title?: string) =>
+    requestJson<{ conversation: Conversation }>('/api/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  renameConversation: (id: string, title: string) =>
+    requestJson<{ conversation: Conversation }>(`/api/conversations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+
+  deleteConversation: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/conversations/${id}`, {
+      method: 'DELETE',
+    }),
+
+  clearConversation: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/conversations/${id}/clear`, {
+      method: 'POST',
+    }),
+
+  listMessages: (conversationId: string) =>
+    requestJson<{ conversation: Conversation; messages: ChatMessage[] }>(
+      `/api/conversations/${conversationId}/messages`
+    ),
+
+  listMemories: (search?: string, category?: string) => {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (category) params.set('category', category);
+    const qs = params.toString();
+    return requestJson<{ memories: MemoryItem[] }>(`/api/memories${qs ? `?${qs}` : ''}`);
+  },
+
+  createMemory: (input: {
+    category: MemoryCategory;
+    title: string;
+    content: string;
+    tags?: string;
+    is_enabled?: boolean;
+    source_conversation_id?: string | null;
+  }) =>
+    requestJson<{ memory: MemoryItem }>('/api/memories', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateMemory: (
+    id: string,
+    updates: Partial<{
+      category: MemoryCategory;
+      title: string;
+      content: string;
+      tags: string;
+      is_enabled: number;
+    }>
+  ) =>
+    requestJson<{ memory: MemoryItem }>(`/api/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteMemory: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/memories/${id}`, {
+      method: 'DELETE',
+    }),
+
+  listProviders: () => requestJson<{ providers: AIProviderConfig[] }>('/api/providers'),
+
+  saveProvider: (input: {
+    id?: string;
+    name: string;
+    type: AIProviderConfig['type'];
+    base_url?: string;
+    api_key?: string;
+    model: string;
+    temperature?: number;
+    max_tokens?: number;
+    is_active?: boolean;
+    priority?: number;
+    failover_enabled?: boolean;
+  }) =>
+    requestJson<{ provider: AIProviderConfig }>('/api/providers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  reorderProviders: (orderedIds: string[]) =>
+    requestJson<{ providers: AIProviderConfig[] }>('/api/providers/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ orderedIds }),
+    }),
+
+  setProviderFailover: (id: string, failover_enabled: boolean) =>
+    requestJson<{ provider: AIProviderConfig }>(`/api/providers/${id}/failover`, {
+      method: 'PATCH',
+      body: JSON.stringify({ failover_enabled }),
+    }),
+
+  activateProvider: (id: string) =>
+    requestJson<{ provider: AIProviderConfig }>(`/api/providers/${id}/activate`, {
+      method: 'POST',
+    }),
+
+  testProvider: (id: string) =>
+    requestJson<{ ok: boolean; latencyMs: number; message: string }>(
+      `/api/providers/${id}/test`,
+      { method: 'POST' }
+    ),
+
+  deleteProvider: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/providers/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getUsage: () => requestJson<{ usage: TokenUsageSummary }>('/api/usage'),
+
+  getCharacterPreferences: () =>
+    requestJson<{ preferences: CharacterPreferences }>('/api/character'),
+
+  updateCharacterPreferences: (updates: Partial<CharacterPreferences>) =>
+    requestJson<{ preferences: CharacterPreferences }>('/api/character', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  getSettings: () => requestJson<{ settings: AppSettings }>('/api/settings'),
+
+  updateSettings: (updates: Partial<AppSettings>) =>
+    requestJson<{ settings: AppSettings }>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  getLogs: (limit = 40) => requestJson<{ logs: ApplicationLog[] }>(`/api/logs?limit=${limit}`),
+
+  getSystemInfo: () =>
+    requestJson<{
+      systemInfo: {
+        platform: string;
+        arch: string;
+        hostname: string;
+        osRelease: string;
+        cpuCount: number;
+        cpuModel: string;
+        totalMemoryBytes: number;
+        freeMemoryBytes: number;
+        uptimeSeconds: number;
+        nodeVersion: string;
+      };
+    }>('/api/desktop/system-info'),
+
+  searchApprovedFiles: (query: string) =>
+    requestJson<{
+      results: Array<{
+        name: string;
+        fullPath: string;
+        sizeBytes: number;
+        modifiedAt: string;
+      }>;
+    }>('/api/desktop/search-files', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    }),
+
+  logDesktopAction: (action: string, details?: string) =>
+    requestJson<{ ok: boolean }>('/api/desktop/log-action', {
+      method: 'POST',
+      body: JSON.stringify({ action, details }),
+    }),
+
+  listBackups: () => requestJson<{ backups: BackupEntry[]; dataDir: string }>('/api/backups'),
+
+  createBackup: (label?: string) =>
+    requestJson<{ backup: BackupEntry }>('/api/backups', {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+
+  restoreBackupBuffer: (dataBase64: string) =>
+    requestJson<{ ok: boolean; safetyBackup: string }>('/api/backups/restore', {
+      method: 'POST',
+      body: JSON.stringify({ dataBase64 }),
+    }),
+
+  restoreBackupFile: (filename: string) =>
+    requestJson<{ ok: boolean; safetyBackup: string }>('/api/backups/restore-file', {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
+    }),
+};
+
+export interface StreamChatCallbacks {
+  onUserMessage?: (msg: ChatMessage) => void;
+  onMemoriesUsed?: (memories: MemoryItem[]) => void;
+  onEmotion?: (emotion: KitsuEmotion) => void;
+  onProviderFailover?: (info: {
+    fromProvider: string;
+    toProvider: string;
+    model: string;
+    reason: string;
+  }) => void;
+  onDelta: (text: string) => void;
+  onDone: (payload: {
+    message: ChatMessage;
+    emotion: KitsuEmotion;
+    intent: string;
+    task_status: string;
+    provider_name?: string;
+    failover_used?: boolean;
+    suggested_memory?: {
+      title: string;
+      category: MemoryCategory;
+      content: string;
+    } | null;
+  }) => void;
+  onError: (err: string) => void;
+}
+
+export async function streamChatEndpoint(
+  endpoint: '/api/chat/stream' | '/api/chat/regenerate',
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+  callbacks: StreamChatCallbacks
+): Promise<void> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errJson.error || `Chat request failed (${res.status})`);
+  }
+
+  if (!res.body) {
+    throw new Error('Streaming response body unavailable.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    let dataStr = '';
+    for (const line of lines) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
+    }
+    if (!dataStr) return;
+    try {
+      const parsed = JSON.parse(dataStr);
+      if (eventName === 'user_message') callbacks.onUserMessage?.(parsed.message);
+      else if (eventName === 'memories_used') callbacks.onMemoriesUsed?.(parsed.memories);
+      else if (eventName === 'emotion') callbacks.onEmotion?.(parsed.emotion);
+      else if (eventName === 'provider_failover') callbacks.onProviderFailover?.(parsed);
+      else if (eventName === 'delta') callbacks.onDelta(parsed.text || '');
+      else if (eventName === 'done') callbacks.onDone(parsed);
+      else if (eventName === 'error') callbacks.onError(parsed.error || 'Unknown AI error');
+    } catch {
+      // ignore malformed event chunk
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      if (buffer.trim()) {
+        for (const block of buffer.split(/\r?\n\r?\n/)) {
+          if (block.trim()) processBlock(block);
+        }
+      }
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? '';
+
+    for (const block of blocks) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+}

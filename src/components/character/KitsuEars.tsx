@@ -1,0 +1,140 @@
+import { useId } from 'react';
+import { motion } from 'motion/react';
+import type { KitsuEmotion } from '../../types/kitsu';
+import type { IdleMicroAction } from './KitsuTail';
+
+interface KitsuEarsProps {
+  emotion: KitsuEmotion;
+  enabled: boolean;
+  speed: number;
+  furGradId: string;
+  microAction?: IdleMicroAction;
+}
+
+const LEFT_PIVOT = { x: 86, y: 86 };
+const RIGHT_PIVOT = { x: 162, y: 86 };
+
+export function KitsuEars({
+  emotion,
+  enabled,
+  speed,
+  furGradId,
+  microAction = 'none',
+}: KitsuEarsProps) {
+  const uid = useId();
+  const leftClipId = `${uid}-left-ear`;
+  const rightClipId = `${uid}-right-ear`;
+
+  const dur = 2.4 / Math.max(0.3, speed);
+  const droopy = emotion === 'sad' || emotion === 'sleepy' || emotion === 'shy';
+  const perked = emotion === 'excited' || emotion === 'surprised' || microAction === 'ear_perk';
+
+  const leftAnim = !enabled
+    ? { rotate: droopy ? -10 : 0 }
+    : microAction === 'ear_perk'
+      ? { rotate: [0, 8, -3, 6, 0] }
+      : droopy
+        ? { rotate: [-10, -14, -10] }
+        : perked
+          ? { rotate: [5, -4, 5] }
+          : { rotate: [0, -5, 0, -2, 0] };
+
+  const rightAnim = !enabled
+    ? { rotate: droopy ? 10 : 0 }
+    : microAction === 'ear_perk'
+      ? { rotate: [0, -7, 3, -5, 0] }
+      : droopy
+        ? { rotate: [10, 14, 10] }
+        : perked
+          ? { rotate: [-5, 4, -5] }
+          : { rotate: [0, 5, 0, 2, 0] };
+
+  const leftEarPath = 'M 66 102 C 52 64, 56 30, 73 25 C 89 22, 104 48, 110 86 Z';
+  const rightEarPath = 'M 182 102 C 196 64, 192 30, 175 25 C 159 22, 144 48, 138 86 Z';
+
+  return (
+    <g>
+      <defs>
+        <clipPath id={leftClipId}>
+          <path d={leftEarPath} />
+        </clipPath>
+        <clipPath id={rightClipId}>
+          <path d={rightEarPath} />
+        </clipPath>
+      </defs>
+
+      <g transform={`translate(${LEFT_PIVOT.x}, ${LEFT_PIVOT.y})`}>
+        <motion.g
+          style={{ transformOrigin: '0px 0px' }}
+          animate={leftAnim}
+          transition={
+            enabled
+              ? {
+                  duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
+                  repeat: Infinity,
+                  ease: 'easeInOut',
+                }
+              : { duration: 0.3 }
+          }
+        >
+          <g transform={`translate(${-LEFT_PIVOT.x}, ${-LEFT_PIVOT.y})`}>
+            <g clipPath={`url(#${leftClipId})`}>
+              <path d={leftEarPath} fill={`url(#${furGradId})`} />
+              <path d="M 50 20 L 96 20 L 94 48 Q 76 42 54 50 Z" fill="#B84B1B" />
+              <path d="M 73 90 C 68 64, 70 43, 77 41 C 85 39, 95 54, 100 80 Z" fill="#FDE8D4" />
+              <path
+                d="M 76 76 C 79 70, 84 69, 89 74 C 85 64, 91 63, 95 71"
+                fill="#FFF8EE"
+                opacity="0.9"
+              />
+            </g>
+            <path
+              d={leftEarPath}
+              fill="none"
+              stroke="#B5501E"
+              strokeWidth="2.4"
+              strokeLinejoin="round"
+            />
+          </g>
+        </motion.g>
+      </g>
+
+      <g transform={`translate(${RIGHT_PIVOT.x}, ${RIGHT_PIVOT.y})`}>
+        <motion.g
+          style={{ transformOrigin: '0px 0px' }}
+          animate={rightAnim}
+          transition={
+            enabled
+              ? {
+                  duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
+                  delay: microAction === 'ear_perk' ? 0.06 : 0.14,
+                  repeat: Infinity,
+                  ease: 'easeInOut',
+                }
+              : { duration: 0.3 }
+          }
+        >
+          <g transform={`translate(${-RIGHT_PIVOT.x}, ${-RIGHT_PIVOT.y})`}>
+            <g clipPath={`url(#${rightClipId})`}>
+              <path d={rightEarPath} fill={`url(#${furGradId})`} />
+              <path d="M 152 20 L 198 20 L 194 50 Q 172 42 154 48 Z" fill="#B84B1B" />
+              <path d="M 175 90 C 180 64, 178 43, 171 41 C 163 39, 153 54, 148 80 Z" fill="#FDE8D4" />
+              <path
+                d="M 172 76 C 169 70, 164 69, 159 74 C 163 64, 157 63, 153 71"
+                fill="#FFF8EE"
+                opacity="0.9"
+              />
+            </g>
+            <path
+              d={rightEarPath}
+              fill="none"
+              stroke="#B5501E"
+              strokeWidth="2.4"
+              strokeLinejoin="round"
+            />
+          </g>
+        </motion.g>
+      </g>
+    </g>
+  );
+}

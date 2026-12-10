@@ -1,0 +1,452 @@
+import { useEffect, useState } from 'react';
+import { Download, FolderPlus, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
+import { api } from '../../services/apiClient';
+import { useKitsu } from '../../store/KitsuContext';
+import type { BackupEntry } from '../../types/kitsu';
+
+export function SettingsPage() {
+  const {
+    settings,
+    updateAppSettings,
+    characterPrefs,
+    updateCharacterPrefs,
+    dataDir,
+    logs,
+    refreshAll,
+  } = useKitsu();
+
+  const [systemPrompt, setSystemPrompt] = useState(settings.system_prompt);
+  const [newFolder, setNewFolder] = useState('');
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [backupDir, setBackupDir] = useState('');
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingRestoreFilename, setPendingRestoreFilename] = useState<string | null>(null);
+  const [pendingUploadBase64, setPendingUploadBase64] = useState<string | null>(null);
+  const [pendingUploadName, setPendingUploadName] = useState<string>('');
+
+  useEffect(() => {
+    setSystemPrompt(settings.system_prompt);
+  }, [settings.system_prompt]);
+
+  const loadBackups = async () => {
+    const res = await api.listBackups();
+    setBackups(res.backups);
+    setBackupDir(res.dataDir);
+  };
+
+  useEffect(() => {
+    void loadBackups();
+  }, []);
+
+  useEffect(() => {
+    if (!statusMsg) return;
+    const timer = window.setTimeout(() => setStatusMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [statusMsg]);
+
+  useEffect(() => {
+    if (!statusMsg) return;
+    const timer = window.setTimeout(() => setStatusMsg(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [statusMsg]);
+
+  const handleSavePrompt = async () => {
+    await updateAppSettings({ system_prompt: systemPrompt });
+    setStatusMsg('System prompt saved.');
+    setErrorMsg(null);
+  };
+
+  const handleAddFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newFolder.trim();
+    if (!cleaned) return;
+    if (!settings.approved_folders.includes(cleaned)) {
+      await updateAppSettings({
+        approved_folders: [...settings.approved_folders, cleaned],
+      });
+    }
+    setNewFolder('');
+  };
+
+  const handleRemoveFolder = async (folder: string) => {
+    await updateAppSettings({
+      approved_folders: settings.approved_folders.filter((f) => f !== folder),
+    });
+  };
+
+  const handleCreateBackup = async () => {
+    setErrorMsg(null);
+    const res = await api.createBackup('manual');
+    setStatusMsg(`Backup created: ${res.backup.filename}`);
+    await loadBackups();
+  };
+
+  const handleConfirmRestoreFile = async () => {
+    if (!pendingRestoreFilename) return;
+    setErrorMsg(null);
+    try {
+      const res = await api.restoreBackupFile(pendingRestoreFilename);
+      setStatusMsg(`Database restored. Safety snapshot: ${res.safetyBackup}`);
+      setPendingRestoreFilename(null);
+      await refreshAll();
+      await loadBackups();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Restore failed.');
+    }
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    setPendingUploadBase64(btoa(binary));
+    setPendingUploadName(file.name);
+  };
+
+  const handleConfirmUploadRestore = async () => {
+    if (!pendingUploadBase64) return;
+    setErrorMsg(null);
+    try {
+      const res = await api.restoreBackupBuffer(pendingUploadBase64);
+      setStatusMsg(`Imported backup restored. Safety snapshot: ${res.safetyBackup}`);
+      setPendingUploadBase64(null);
+      setPendingUploadName('');
+      await refreshAll();
+      await loadBackups();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Uploaded backup validation failed.');
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      {statusMsg && (
+        <div className="rounded-xl border border-[#42C98A]/50 bg-[#42C98A]/10 px-4 py-3 text-xs text-[#42C98A]">
+          {statusMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="rounded-xl border border-[#F06D78]/50 bg-[#F06D78]/10 px-4 py-3 text-xs text-[#F06D78]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* System Prompt */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+              Kitsu System Prompt
+            </h2>
+            <p className="text-xs text-[#8F9BAD]">
+              Customize Kitsu&apos;s core personality, conciseness, and multilingual behavior.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSavePrompt()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>Save Prompt</span>
+          </button>
+        </div>
+
+        <textarea
+          rows={6}
+          value={systemPrompt}
+          onChange={(e) => setSystemPrompt(e.target.value)}
+          className="w-full rounded-lg border border-[#2C3340] bg-[#111318] p-3.5 text-xs font-mono leading-relaxed text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+        />
+      </section>
+
+      {/* Desktop, Windows & Language Behavior */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-4">
+        <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+          Desktop &amp; Behavior
+        </h2>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-medium text-[#8F9BAD] mb-1.5">
+              Preferred Language
+            </label>
+            <select
+              value={settings.language}
+              onChange={(e) => void updateAppSettings({ language: e.target.value })}
+              className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+            >
+              <option value="auto">Auto-detect (English / বাংলা / Banglish)</option>
+              <option value="en">English</option>
+              <option value="bn">Bangla (বাংলা)</option>
+              <option value="banglish">Banglish</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#8F9BAD] mb-1.5">
+              Interface Theme
+            </label>
+            <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-sm text-[#E8F0FF]">
+              Graphite + Electric Blue (Dark)
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-1">
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({ start_with_windows: !settings.start_with_windows })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Start with Windows</span>
+            <span className={settings.start_with_windows ? 'text-[#42C98A] font-medium' : 'text-[#8F9BAD]'}>
+              {settings.start_with_windows ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({ minimize_to_tray: !settings.minimize_to_tray })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Minimize to System Tray</span>
+            <span className={settings.minimize_to_tray ? 'text-[#42C98A] font-medium' : 'text-[#8F9BAD]'}>
+              {settings.minimize_to_tray ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateCharacterPrefs({
+                floating_enabled: characterPrefs.floating_enabled === 1 ? 0 : 1,
+              })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Floating Companion</span>
+            <span className={characterPrefs.floating_enabled ? 'text-[#42C98A] font-medium' : 'text-[#8F9BAD]'}>
+              {characterPrefs.floating_enabled ? 'Enabled' : 'Hidden'}
+            </span>
+          </button>
+        </div>
+      </section>
+
+      {/* Approved Folders for Safe File Access */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+            Approved File Search Folders
+          </h2>
+          <p className="text-xs text-[#8F9BAD]">
+            Local file search is strictly restricted to folders you explicitly approve here.
+          </p>
+        </div>
+
+        <form onSubmit={handleAddFolder} className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={newFolder}
+            onChange={(e) => setNewFolder(e.target.value)}
+            placeholder="e.g., C:\\Users\\Name\\Documents or ./docs"
+            className="flex-1 min-w-[200px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs font-mono text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#252B37] border border-[#2C3340] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#2C3340] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            <span>Approve Folder</span>
+          </button>
+        </form>
+
+        {settings.approved_folders.length > 0 && (
+          <ul className="divide-y divide-[#2C3340] border-t border-[#2C3340] pt-1">
+            {settings.approved_folders.map((folder) => (
+              <li key={folder} className="flex items-center justify-between gap-3 py-2 text-xs">
+                <span className="font-mono text-[#E8F0FF] truncate">{folder}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveFolder(folder)}
+                  className="text-[#8F9BAD] hover:text-[#F06D78] cursor-pointer shrink-0"
+                  aria-label={`Remove folder ${folder}`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Backup and Restore */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#2C3340] pb-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+              Database Backup &amp; Restore
+            </h2>
+            <p className="text-xs text-[#8F9BAD] font-mono truncate" title={backupDir || dataDir || './data'}>
+              Data directory: {backupDir || dataDir || './data'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCreateBackup()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>Create Backup</span>
+            </button>
+
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] cursor-pointer whitespace-nowrap shrink-0">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Backup File</span>
+              <input
+                type="file"
+                accept=".sqlite,.db"
+                onChange={(e) => void handleFileSelected(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+
+        {pendingUploadBase64 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F06D78]/50 bg-[#F06D78]/10 p-3 text-xs">
+            <span className="text-[#E8F0FF]">
+              Confirm restoring from uploaded file <strong>{pendingUploadName}</strong>? A safety snapshot will be created first.
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleConfirmUploadRestore()}
+                className="rounded-lg bg-[#F06D78] px-3 py-1.5 font-semibold text-[#111318] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Confirm Restore
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingUploadBase64(null)}
+                className="rounded-lg border border-[#2C3340] px-3 py-1.5 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pendingRestoreFilename && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F06D78]/50 bg-[#F06D78]/10 p-3 text-xs">
+            <span className="text-[#E8F0FF]">
+              Confirm overwriting active database with <strong>{pendingRestoreFilename}</strong>?
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestoreFile()}
+                className="rounded-lg bg-[#F06D78] px-3 py-1.5 font-semibold text-[#111318] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Overwrite &amp; Restore
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingRestoreFilename(null)}
+                className="rounded-lg border border-[#2C3340] px-3 py-1.5 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {backups.length === 0 ? (
+          <p className="text-xs text-[#8F9BAD]">No backups created yet.</p>
+        ) : (
+          <div className="divide-y divide-[#2C3340]">
+            {backups.map((b) => (
+              <div key={b.filename} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-mono text-[#E8F0FF] truncate">{b.filename}</div>
+                  <div className="text-[#8F9BAD] tabular-nums">
+                    {(b.sizeBytes / 1024).toFixed(1)} KB · {new Date(b.createdAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={`/api/backups/${encodeURIComponent(b.filename)}/download`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-[#E8F0FF] hover:bg-[#252B37] whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Export</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPendingRestoreFilename(b.filename)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-[#E8F0FF] hover:bg-[#223552] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Restore</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Application Logs & About */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="lg:col-span-8 rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
+          <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+            Recent Application Logs
+          </h3>
+          {logs.length === 0 ? (
+            <p className="mt-3 text-xs text-[#8F9BAD]">No recent application logs yet.</p>
+          ) : (
+            <div className="mt-3 max-h-48 overflow-y-auto divide-y divide-[#2C3340] text-xs">
+              {logs.map((l) => (
+                <div key={l.id} className="py-2 flex items-start justify-between gap-3">
+                  <div className="min-w-0 break-words">
+                    <span className="font-mono text-[#5BA2FF]">[{l.category}]</span>{' '}
+                    <span className={l.level === 'error' ? 'text-[#F06D78]' : 'text-[#E8F0FF]'}>
+                      {l.message}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#8F9BAD] shrink-0 tabular-nums">
+                    {new Date(l.created_at).toLocaleTimeString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-4 rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-2">
+          <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">About Kitsu</h3>
+          <p className="text-xs text-[#8F9BAD] leading-relaxed">
+            Kitsu Desktop Assistant v1.0.0 — Local-first AI desktop companion for Windows 10 &amp; 11 with SVG fox character, SQLite persistence, and multi-provider AI integration.
+          </p>
+          <div className="pt-2 text-xs text-[#8F9BAD] space-y-1">
+            <div>Database: SQLite (WAL)</div>
+            <div>Renderer: React 19 + TypeScript</div>
+            <div>Desktop Shell: Electron + Preload IPC</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

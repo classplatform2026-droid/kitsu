@@ -1,0 +1,113 @@
+import { useId } from 'react';
+import { motion } from 'motion/react';
+import type { KitsuEmotion } from '../../types/kitsu';
+
+export type IdleMicroAction = 'none' | 'ear_perk' | 'head_curious' | 'happy_wag' | 'stretch';
+
+interface KitsuTailProps {
+  emotion: KitsuEmotion;
+  enabled: boolean;
+  speed: number;
+  tailGradId: string;
+  microAction?: IdleMicroAction;
+}
+
+const PIVOT_X = 142;
+const PIVOT_Y = 206;
+
+export function KitsuTail({
+  emotion,
+  enabled,
+  speed,
+  tailGradId,
+  microAction = 'none',
+}: KitsuTailProps) {
+  const clipId = useId();
+  const wagBoost = microAction === 'happy_wag';
+  const durationBase =
+    emotion === 'excited' || wagBoost
+      ? 0.48
+      : emotion === 'happy' || emotion === 'caring'
+        ? 0.72
+        : emotion === 'sad' || emotion === 'sleepy'
+          ? 2.9
+          : emotion === 'angry'
+            ? 0.62
+            : 1.75;
+
+  const duration = durationBase / Math.max(0.3, speed);
+  const rotateKeyframes = !enabled
+    ? [0]
+    : emotion === 'excited' || wagBoost
+      ? [-11, 16, -11]
+      : emotion === 'happy' || emotion === 'caring'
+        ? [-7, 11, -7]
+        : emotion === 'sad'
+          ? [-4, -8, -4]
+          : emotion === 'angry'
+            ? [-9, 10, -9]
+            : emotion === 'sleepy'
+              ? [-2, 3, -2]
+              : [-4, 7, -4];
+
+  const plushFlex = !enabled ? [1] : [1, 1.035, 0.98, 1];
+  const tailPath =
+    'M 124 212 C 168 214, 224 188, 228 134 C 231 96, 198 86, 178 108 C 164 124, 158 164, 126 194 Z';
+
+  return (
+    <g transform={`translate(${PIVOT_X}, ${PIVOT_Y})`}>
+      <motion.g
+        style={{ transformOrigin: '0px 0px' }}
+        animate={{
+          rotate: rotateKeyframes,
+          scaleX: plushFlex,
+        }}
+        transition={
+          enabled
+            ? {
+                rotate: { duration, repeat: Infinity, ease: 'easeInOut' },
+                scaleX: { duration: duration * 1.1, repeat: Infinity, ease: 'easeInOut' },
+              }
+            : { duration: 0.25 }
+        }
+      >
+        <g transform={`translate(${-PIVOT_X}, ${-PIVOT_Y})`}>
+          <defs>
+            <clipPath id={clipId}>
+              <path d={tailPath} />
+            </clipPath>
+          </defs>
+
+          <g clipPath={`url(#${clipId})`}>
+            <path d={tailPath} fill={`url(#${tailGradId})`} />
+            <path
+              d="M 130 212 C 176 212, 225 186, 228 136 C 220 164, 182 192, 128 198 Z"
+              fill="#C85B24"
+              opacity="0.28"
+            />
+            <path
+              d="M 176 122 L 188 128 L 194 118 L 204 128 L 214 122 L 222 132 L 234 124 L 232 82 L 172 88 Z"
+              fill="#FFF8EE"
+            />
+            <path
+              d="M 172 168 C 186 154, 196 140, 202 126"
+              fill="none"
+              stroke="#FFE4CC"
+              strokeWidth="3"
+              strokeLinecap="round"
+              opacity="0.55"
+            />
+          </g>
+
+          <path
+            d={tailPath}
+            fill="none"
+            stroke="#B5501E"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+          />
+        </g>
+      </motion.g>
+    </g>
+  );
+}

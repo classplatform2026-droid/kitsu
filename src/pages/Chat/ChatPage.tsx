@@ -1,0 +1,696 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Brain,
+  Check,
+  Copy,
+  Mic,
+  MicOff,
+  Plus,
+  RefreshCw,
+  Send,
+  Square,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import { MarkdownMessage } from '../../components/chat/MarkdownMessage';
+import { api, streamChatEndpoint } from '../../services/apiClient';
+import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
+import { useKitsu } from '../../store/KitsuContext';
+import type { ChatMessage, MemoryCategory, MemoryItem } from '../../types/kitsu';
+
+export function ChatPage() {
+  const {
+    activeConversationId,
+    setActiveConversationId,
+    conversations,
+    emotion,
+    setEmotion,
+    characterPrefs,
+    settings,
+    updateAppSettings,
+    isSpeaking,
+    isSynthesizingVoice,
+    mouthLevel,
+    voiceError,
+    clearVoiceError,
+    speakMessage,
+    stopVoicePlayback,
+    refreshConversations,
+    refreshMemories,
+    refreshProviders,
+    refreshUsage,
+    createNewChat,
+  } = useKitsu();
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [memoriesUsed, setMemoriesUsed] = useState<MemoryItem[]>([]);
+  const [suggestedMemory, setSuggestedMemory] = useState<{
+    title: string;
+    category: MemoryCategory;
+    content: string;
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+
+  const autoSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
+  const autoSpeakRef = useRef(autoSpeak);
+  autoSpeakRef.current = autoSpeak;
+
+  const abortRef = useRef<AbortController | null>(null);
+  const stopRecognitionRef = useRef<(() => void) | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!activeConversationId) {
+      setMessages([]);
+      return;
+    }
+    api
+      .listMessages(activeConversationId)
+      .then((res) => setMessages(res.messages))
+      .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load messages.'));
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, streamingText]);
+
+  const ensureConversation = async (): Promise<string> => {
+    if (activeConversationId) return activeConversationId;
+    const conv = await createNewChat();
+    setActiveConversationId(conv.id);
+    return conv.id;
+  };
+
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || isStreaming) return;
+
+    // Unlock browser AudioContext synchronously inside user gesture for automatic reply voice
+    if (autoSpeakRef.current) {
+      unlockAudioContext();
+    }
+    stopVoicePlayback();
+
+    setErrorMsg(null);
+    setFailoverNotice(null);
+    setSuggestedMemory(null);
+    setMemoriesUsed([]);
+    if (!overrideText) setInput('');
+
+    const convId = await ensureConversation();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsStreaming(true);
+    setStreamingText('');
+    setEmotion('thinking', { persistent: true });
+
+    try {
+      await streamChatEndpoint(
+        '/api/chat/stream',
+        { conversationId: convId, message: text },
+        controller.signal,
+        {
+          onUserMessage: (msg) => {
+            setMessages((prev) => [...prev, msg]);
+          },
+          onMemoriesUsed: (mems) => {
+            setMemoriesUsed(mems);
+          },
+          onEmotion: (em) => {
+            setEmotion(em, { persistent: true });
+          },
+          onProviderFailover: (info) => {
+            setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
+          },
+          onDelta: (visible) => {
+            setStreamingText(visible);
+          },
+          onDone: (payload) => {
+            setMessages((prev) => [...prev, payload.message]);
+            setStreamingText('');
+            setEmotion(payload.emotion, { durationMs: 6000 });
+            if (payload.suggested_memory) {
+              setSuggestedMemory(payload.suggested_memory);
+            }
+            if (autoSpeakRef.current) {
+              void speakMessage(payload.message.content, payload.emotion);
+            }
+            void refreshConversations();
+            void refreshUsage();
+            if (payload.failover_used) {
+              void refreshProviders();
+            }
+          },
+          onError: (err) => {
+            setErrorMsg(err);
+            setEmotion('sad', { durationMs: 4000 });
+          },
+        }
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to reach AI provider.');
+        setEmotion('sad', { durationMs: 4000 });
+      } else {
+        setEmotion('neutral', { persistent: true });
+      }
+    } finally {
+      setIsStreaming(false);
+      setStreamingText('');
+      setFailoverNotice(null);
+      abortRef.current = null;
+    }
+  };
+
+  const handleRegenerate = async () => {
+    if (!activeConversationId || isStreaming) return;
+    if (autoSpeakRef.current) {
+      unlockAudioContext();
+    }
+    stopVoicePlayback();
+    setErrorMsg(null);
+    setFailoverNotice(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsStreaming(true);
+    setStreamingText('');
+    setEmotion('thinking', { persistent: true });
+
+    setMessages((prev) => {
+      if (prev.length > 0 && prev[prev.length - 1].role === 'assistant') {
+        return prev.slice(0, -1);
+      }
+      return prev;
+    });
+
+    try {
+      await streamChatEndpoint(
+        '/api/chat/regenerate',
+        { conversationId: activeConversationId },
+        controller.signal,
+        {
+          onMemoriesUsed: (mems) => setMemoriesUsed(mems),
+          onEmotion: (em) => setEmotion(em, { persistent: true }),
+          onProviderFailover: (info) => {
+            setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
+          },
+          onDelta: (visible) => setStreamingText(visible),
+          onDone: (payload) => {
+            setMessages((prev) => [...prev, payload.message]);
+            setStreamingText('');
+            setEmotion(payload.emotion, { durationMs: 6000 });
+            if (autoSpeakRef.current) {
+              void speakMessage(payload.message.content, payload.emotion);
+            }
+            void refreshConversations();
+            void refreshUsage();
+            if (payload.failover_used) {
+              void refreshProviders();
+            }
+          },
+          onError: (err) => {
+            setErrorMsg(err);
+            setEmotion('sad', { durationMs: 4000 });
+          },
+        }
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setErrorMsg(err instanceof Error ? err.message : 'Regeneration failed.');
+      }
+    } finally {
+      setIsStreaming(false);
+      setStreamingText('');
+      setFailoverNotice(null);
+      abortRef.current = null;
+    }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+    setIsStreaming(false);
+    setStreamingText('');
+    setEmotion('neutral', { persistent: true });
+  };
+
+  const handleClear = async () => {
+    if (!activeConversationId) return;
+    await api.clearConversation(activeConversationId);
+    setMessages([]);
+    setConfirmClear(false);
+    setSuggestedMemory(null);
+    await refreshConversations();
+  };
+
+  const handleCopyMessage = (id: string, content: string) => {
+    void navigator.clipboard.writeText(content);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  const handleSaveSuggestedMemory = async () => {
+    if (!suggestedMemory) return;
+    await api.createMemory({
+      title: suggestedMemory.title,
+      category: suggestedMemory.category,
+      content: suggestedMemory.content,
+      source_conversation_id: activeConversationId,
+    });
+    setSuggestedMemory(null);
+    await refreshMemories();
+  };
+
+  const toggleVoiceRecording = () => {
+    if (isRecording) {
+      stopRecognitionRef.current?.();
+      stopRecognitionRef.current = null;
+      setIsRecording(false);
+      return;
+    }
+    setErrorMsg(null);
+    setIsRecording(true);
+    let latestTranscript = '';
+    const stop = startSpeechRecognition({
+      lang: settings.voice.recognitionLang || 'en-US',
+      onInterimOrFinal: (text, isFinal) => {
+        latestTranscript = text;
+        setInput(text);
+        if (isFinal && autoSpeakRef.current && text.trim()) {
+          window.setTimeout(() => {
+            void handleSend(text.trim());
+          }, 200);
+        }
+      },
+      onError: (err) => {
+        setErrorMsg(err);
+        setIsRecording(false);
+      },
+      onEnd: () => {
+        setIsRecording(false);
+        if (latestTranscript && !autoSpeakRef.current) {
+          setInput(latestTranscript);
+        }
+      },
+    });
+    if (!stop) {
+      setIsRecording(false);
+    } else {
+      stopRecognitionRef.current = stop;
+    }
+  };
+
+  const activeConv = conversations.find((c) => c.id === activeConversationId);
+
+  return (
+    <div className="mx-auto flex h-full min-h-[480px] max-w-6xl gap-5">
+      {/* Main Chat Column */}
+      <div className="flex flex-1 flex-col rounded-xl border border-[#2C3340] bg-[#1D222B] overflow-hidden min-w-0">
+        {/* Chat Subheader */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2C3340] bg-[#161A22] px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="xl:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#1D222B] overflow-hidden">
+              <KitsuCharacter
+                emotion={emotion}
+                preferences={{ ...characterPrefs, gentle_floating: 0 }}
+                isSpeaking={isSpeaking}
+                mouthLevel={mouthLevel}
+                sizePx={30}
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-semibold text-[#E8F0FF] truncate">
+                {activeConv?.title || 'New Conversation'}
+              </h2>
+              <p className="text-xs text-[#8F9BAD] truncate">
+                {messages.length} messages · English, বাংলা, Banglish
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoSpeak;
+                if (next) unlockAudioContext();
+                else stopVoicePlayback();
+                void updateAppSettings({
+                  voice: {
+                    ...settings.voice,
+                    autoSpeakReplies: next,
+                    voiceConversationMode: next,
+                    ttsEnabled: next ? true : settings.voice.ttsEnabled,
+                  },
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                autoSpeak
+                  ? 'border-[#368BFF]/60 bg-[#223552] text-[#E8F0FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+              title="Automatically speak every AI reply aloud in Kitsu's voice"
+            >
+              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{autoSpeak ? 'Auto-Voice On' : 'Auto-Voice Off'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void createNewChat()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#1D222B] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>New</span>
+            </button>
+
+            {confirmClear ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleClear()}
+                  className="rounded-lg bg-[#F06D78] px-3 py-1.5 text-xs font-semibold text-[#111318] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Confirm Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-lg border border-[#2C3340] px-2.5 py-1.5 text-xs text-[#8F9BAD] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                disabled={messages.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#1D222B] px-3 py-1.5 text-xs font-medium text-[#8F9BAD] hover:text-[#F06D78] disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Clear</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Messages Feed */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {messages.length === 0 && !isStreaming && (
+            <div className="flex h-full flex-col items-center justify-center text-center py-12">
+              <p className="text-sm font-medium text-[#E8F0FF]">
+                Start chatting with Kitsu
+              </p>
+              <p className="mt-1 max-w-md text-xs text-[#929DAD]">
+                Ask for help with coding, writing, desktop workflows, or casual conversation in English, বাংলা, or Banglish.
+              </p>
+            </div>
+          )}
+
+          {messages.map((msg, index) => {
+            const isUser = msg.role === 'user';
+            const isLastAssistant = !isUser && index === messages.length - 1;
+            return (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] min-w-0 break-words rounded-xl px-4 py-3 border ${
+                    isUser
+                      ? 'bg-[#223552] border-[#368BFF]/40 text-[#E8F0FF]'
+                      : 'bg-[#161A22] border-[#2C3340] text-[#E8F0FF]'
+                  }`}
+                >
+                  <div className="mb-1 flex items-center justify-between gap-4 text-[11px] text-[#8F9BAD]">
+                    <span>
+                      {isUser ? 'You' : `Kitsu · ${msg.emotion}`}
+                    </span>
+                    <span className="tabular-nums">
+                      {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+
+                  {isUser ? (
+                    <p className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed">{msg.content}</p>
+                  ) : (
+                    <MarkdownMessage content={msg.content} />
+                  )}
+
+                  {!isUser && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-[#2C3340]/70 pt-2 text-xs text-[#8F9BAD]">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap"
+                      >
+                        {copiedId === msg.id ? (
+                          <Check className="h-3.5 w-3.5 text-[#42C98A]" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isSpeaking || isSynthesizingVoice) {
+                            stopVoicePlayback();
+                          } else {
+                            unlockAudioContext();
+                            void speakMessage(msg.content, msg.emotion);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap"
+                      >
+                        {isSpeaking || isSynthesizingVoice ? (
+                          <VolumeX className="h-3.5 w-3.5 text-[#F06D78]" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {isSynthesizingVoice
+                            ? 'Preparing...'
+                            : isSpeaking
+                              ? 'Stop Voice'
+                              : 'Speak'}
+                        </span>
+                      </button>
+
+                      {isLastAssistant && !isStreaming && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerate()}
+                          className="inline-flex items-center gap-1 hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>Regenerate</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {isStreaming && (
+            <div className="flex flex-col items-start">
+              <div className="max-w-[85%] min-w-0 break-words rounded-xl border border-[#2C3340] bg-[#161A22] px-4 py-3 text-[#E8F0FF]">
+                <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-[#5BA2FF]">
+                  <span>Kitsu · thinking...</span>
+                  {failoverNotice && (
+                    <span className="text-[#E8F0FF]">· {failoverNotice}</span>
+                  )}
+                </div>
+                {streamingText ? (
+                  <MarkdownMessage content={streamingText} />
+                ) : (
+                  <div className="text-sm text-[#8F9BAD]">Formulating response...</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {suggestedMemory && (
+            <div className="rounded-xl border border-[#368BFF]/50 bg-[#263C5B]/60 p-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-xs font-semibold text-[#5BA2FF] flex items-center gap-1.5">
+                    <Brain className="h-3.5 w-3.5" />
+                    <span>Save Suggested Memory?</span>
+                  </div>
+                  <div className="mt-1 text-sm font-medium text-[#E8F0FF]">
+                    {suggestedMemory.title}
+                  </div>
+                  <div className="mt-0.5 text-xs text-[#929DAD]">{suggestedMemory.content}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSuggestedMemory()}
+                    className="rounded-lg bg-[#368BFF] px-3 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                  >
+                    Approve & Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSuggestedMemory(null)}
+                    className="rounded-lg border border-[#343B48] px-3 py-1.5 text-xs text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {(errorMsg || voiceError) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F06D78]/50 bg-[#F06D78]/10 px-4 py-3 text-xs text-[#F06D78]">
+              <span>{errorMsg || voiceError}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {errorMsg && !isStreaming && messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRegenerate()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#F06D78]/40 bg-[#191D25] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+                {voiceError && !errorMsg && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearVoiceError();
+                      unlockAudioContext();
+                      void updateAppSettings({
+                        voice: {
+                          ...settings.voice,
+                          voiceEngine: 'browser_tts',
+                          ttsEnabled: true,
+                        },
+                      });
+                    }}
+                    className="rounded-md border border-[#F06D78]/40 bg-[#191D25] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Switch to Offline Voice
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div ref={bottomRef} />
+        </div>
+
+        {/* Input Composer */}
+        <div className="border-t border-[#2C3340] bg-[#161A22] p-3.5 md:p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="flex items-end gap-2.5"
+          >
+            <button
+              type="button"
+              onClick={toggleVoiceRecording}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                isRecording
+                  ? 'border-[#F06D78] bg-[#F06D78]/20 text-[#F06D78]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+              title={isRecording ? 'Stop voice input' : 'Start voice input'}
+            >
+              {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </button>
+
+            <textarea
+              rows={2}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder="Message Kitsu in English, বাংলা, or Banglish..."
+              className="min-w-0 flex-1 resize-none rounded-lg border border-[#2C3340] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
+            />
+
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#F06D78] px-4 text-xs font-semibold text-[#111318] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Square className="h-3.5 w-3.5" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Send</span>
+              </button>
+            )}
+          </form>
+        </div>
+      </div>
+
+      {/* Right Companion Side Panel */}
+      <aside className="hidden xl:flex w-72 shrink-0 flex-col gap-4">
+        <div className="flex flex-col items-center rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 text-center">
+          <KitsuCharacter
+            emotion={emotion}
+            preferences={characterPrefs}
+            isSpeaking={isSpeaking}
+            mouthLevel={mouthLevel}
+            sizePx={180}
+            onInteractClick={() => setEmotion('happy', { durationMs: 2500 })}
+          />
+          <div className="mt-2 text-xs text-[#8F9BAD]">
+            Expression: <span className="font-medium text-[#E8F0FF]">{emotion}</span>
+          </div>
+        </div>
+
+        <div className="flex-1 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 overflow-y-auto">
+          <div className="flex items-center justify-between border-b border-[#2C3340] pb-2.5">
+            <h3 className="text-xs font-semibold text-[#E8F0FF]">Memories Referenced</h3>
+            <span className="text-xs text-[#8F9BAD] tabular-nums">{memoriesUsed.length}</span>
+          </div>
+          {memoriesUsed.length === 0 ? (
+            <p className="mt-3 text-xs text-[#8F9BAD] leading-relaxed">
+              Relevant saved memories appear here when used to personalize Kitsu&apos;s answer.
+            </p>
+          ) : (
+            <ul className="mt-2 divide-y divide-[#2C3340]">
+              {memoriesUsed.map((m) => (
+                <li key={m.id} className="py-2.5">
+                  <div className="text-xs font-medium text-[#E8F0FF]">{m.title}</div>
+                  <div className="mt-0.5 text-[11px] text-[#8F9BAD]">{m.content}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

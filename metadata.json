@@ -1,0 +1,6 @@
+{
+  "name": "Kitsu Desktop Assistant",
+  "description": "Cute, emotionally expressive AI desktop companion with animated SVG fox character, local-first SQLite memory, multi-provider AI engine, voice interaction, and Windows desktop integration.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

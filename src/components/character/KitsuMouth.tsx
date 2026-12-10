@@ -1,0 +1,109 @@
+import { motion } from 'motion/react';
+import type { KitsuEmotion } from '../../types/kitsu';
+
+interface KitsuMouthProps {
+  emotion: KitsuEmotion;
+  isSpeaking?: boolean;
+  mouthLevel?: number;
+}
+
+const MOUTH_CENTER = { x: 124, y: 136.5 };
+
+export function KitsuMouth({ emotion, isSpeaking, mouthLevel }: KitsuMouthProps) {
+  const hasLiveAudio = typeof mouthLevel === 'number' && mouthLevel > 0.015;
+  const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.05 : undefined;
+  const openX = hasLiveAudio ? 1.06 - Math.min(1, mouthLevel) * 0.16 : undefined;
+
+  return (
+    <g>
+      <path
+        d="M 120.5 123.5 C 122.5 122, 125.5 122, 127.5 123.5 C 127.5 126, 125 128, 124 128 C 123 128, 120.5 126, 120.5 123.5 Z"
+        fill="#2E1A12"
+      />
+      <circle cx="122.8" cy="123.8" r="0.9" fill="#FFF8EE" opacity="0.8" />
+
+      {isSpeaking ? (
+        <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
+          <motion.g
+            style={{ transformOrigin: '0px 0px' }}
+            animate={
+              hasLiveAudio
+                ? { scaleY: openY, scaleX: openX }
+                : {
+                    scaleY: [0.55, 1.18, 0.72, 1.25, 0.6],
+                    scaleX: [1.05, 0.94, 1.02, 0.92, 1.05],
+                  }
+            }
+            transition={
+              hasLiveAudio
+                ? { duration: 0.06, ease: 'linear' }
+                : { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
+            }
+          >
+            <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
+              <ellipse cx="124" cy="136.5" rx="5.8" ry="4.8" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
+              <path d="M 120.5 138.5 Q 124 136 127.5 138.5 Q 124 141 120.5 138.5 Z" fill="#F06D78" />
+            </g>
+          </motion.g>
+        </g>
+      ) : emotion === 'happy' || emotion === 'excited' ? (
+        <g>
+          <path
+            d="M 115 132.5 Q 119.5 137 124 132.5 Q 128.5 137 133 132.5"
+            fill="none"
+            stroke="#2E1A12"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+          <path
+            d="M 118 134.5 C 119 143, 129 143, 130 134.5 Z"
+            fill="#F06D78"
+            stroke="#2E1A12"
+            strokeWidth="1.7"
+            strokeLinejoin="round"
+          />
+          <path d="M 120.5 138.5 Q 124 136.5 127.5 138.5" fill="none" stroke="#FCA5A5" strokeWidth="1.4" strokeLinecap="round" />
+        </g>
+      ) : emotion === 'sad' ? (
+        <path
+          d="M 117 137.5 Q 124 131.5 131 137.5"
+          fill="none"
+          stroke="#2E1A12"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      ) : emotion === 'angry' ? (
+        <path
+          d="M 117 136.5 Q 120.5 132.5 124 135.5 Q 127.5 132.5 131 136.5"
+          fill="none"
+          stroke="#2E1A12"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      ) : emotion === 'surprised' ? (
+        <ellipse cx="124" cy="136.5" rx="4.2" ry="5.2" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
+      ) : emotion === 'thinking' ? (
+        <path d="M 120 135.5 Q 125 135.5 128.5 133.2" fill="none" stroke="#2E1A12" strokeWidth="2.1" strokeLinecap="round" />
+      ) : emotion === 'sleepy' ? (
+        <motion.circle
+          cx="124"
+          cy="135.5"
+          r="2.7"
+          fill="#F06D78"
+          stroke="#2E1A12"
+          strokeWidth="1.6"
+          animate={{ r: [2.3, 3.1, 2.3] }}
+          transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+        />
+      ) : (
+        <path
+          d="M 115 132.5 Q 119.5 137.5 124 132.5 Q 128.5 137.5 133 132.5"
+          fill="none"
+          stroke="#2E1A12"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      )}
+    </g>
+  );
+}

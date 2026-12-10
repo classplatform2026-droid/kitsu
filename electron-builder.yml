@@ -1,0 +1,30 @@
+appId: com.kitsu.desktop.assistant
+productName: Kitsu Desktop Assistant
+copyright: Copyright © 2026 Kitsu Desktop Assistant
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - server.ts
+  - database/**/*
+  - src/types/**/*
+  - src/services/ai/**/*
+  - src/services/desktop/**/*
+  - package.json
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: Kitsu-Desktop-Assistant-Portable-${version}.exe
