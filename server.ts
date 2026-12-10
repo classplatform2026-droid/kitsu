@@ -106,6 +106,10 @@ import {
   attachLiveVoiceWebSocket,
   transcribeSpeechAudio,
 } from './src/services/voice/liveVoiceServer.ts';
+import {
+  attachPhoneMicWebSocket,
+  registerPhoneMicRoutes,
+} from './src/services/voice/phoneMicServer.ts';
 
 async function startServer(): Promise<void> {
   // Initialize SQLite database and run versioned migrations on startup
@@ -1121,8 +1125,11 @@ async function startServer(): Promise<void> {
     }
   });
 
+  registerPhoneMicRoutes(app);
+
   const httpServer = http.createServer(app);
   attachLiveVoiceWebSocket(httpServer);
+  attachPhoneMicWebSocket(httpServer);
 
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production';

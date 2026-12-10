@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Mic, MicOff, Play, Sliders, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import {
+  Loader2,
+  Mic,
+  MicOff,
+  Play,
+  QrCode,
+  Sliders,
+  Smartphone,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import { LiveVoicePanel } from '../../components/voice/LiveVoicePanel';
 import { api } from '../../services/apiClient';
@@ -68,6 +79,14 @@ export function VoicePage() {
     liveVoiceState,
     isLiveVoiceActive,
     isMicMuted,
+    phoneMicStatus,
+    phoneMicMuted,
+    phoneMicLevel,
+    isPhoneMicConnected,
+    setPhoneMicModalOpen,
+    startPhoneMicPairing,
+    disconnectPhoneMic,
+    togglePhoneMicMute,
   } = useKitsu();
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -770,22 +789,112 @@ export function VoicePage() {
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={handleTestMic}
-            disabled={!caps.sttSupported}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              isRecording
-                ? 'bg-[#F06D78] text-[#111318]'
-                : 'bg-[#368BFF] text-[#E8F0FF] hover:bg-[#5BA2FF]'
-            }`}
-          >
-            {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-            <span>{isRecording ? 'Stop Microphone' : 'Test Microphone'}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleTestMic}
+              disabled={!caps.sttSupported}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                isRecording
+                  ? 'bg-[#F06D78] text-[#111318]'
+                  : 'bg-[#368BFF] text-[#E8F0FF] hover:bg-[#5BA2FF]'
+              }`}
+            >
+              {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              <span>{isRecording ? 'Stop Microphone' : 'Test Microphone'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPhoneMicModalOpen(true);
+                if (phoneMicStatus === 'idle') {
+                  void startPhoneMicPairing();
+                }
+              }}
+              className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                isPhoneMicConnected
+                  ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                  : 'border-[#2C3340] bg-[#161A22] text-[#E8F0FF] hover:border-[#368BFF]'
+              }`}
+            >
+              {isPhoneMicConnected ? (
+                <Smartphone className="h-4 w-4" />
+              ) : (
+                <QrCode className="h-4 w-4 text-[#5BA2FF]" />
+              )}
+              <span>
+                {isPhoneMicConnected ? 'Phone Microphone Connected' : 'Connect Phone Microphone'}
+              </span>
+            </button>
+          </div>
           {micError && <span className="text-xs text-[#F06D78]">{micError}</span>}
         </div>
+
+        {/* Phone Microphone Live Status Bar */}
+        {phoneMicStatus !== 'idle' && (
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Smartphone
+                className={`h-4 w-4 shrink-0 ${
+                  isPhoneMicConnected ? 'text-[#42C98A]' : 'text-[#5BA2FF]'
+                }`}
+              />
+              <span className="font-medium text-[#E8F0FF] truncate">
+                {isPhoneMicConnected
+                  ? phoneMicMuted
+                    ? 'Phone Mic Connected (Muted)'
+                    : 'Phone Mic Streaming Live via WebRTC'
+                  : phoneMicStatus === 'waiting_scan'
+                    ? 'QR Pairing Active · Waiting for Phone'
+                    : phoneMicStatus === 'connecting'
+                      ? 'Connecting Phone Mic...'
+                      : 'Phone Mic Reconnecting...'}
+              </span>
+              {isPhoneMicConnected && (
+                <div className="hidden sm:flex h-2 w-20 overflow-hidden rounded-full bg-[#111318] border border-[#2C3340]">
+                  <div
+                    className="h-full bg-[#42C98A] transition-[width] duration-75"
+                    style={{
+                      width: `${phoneMicMuted ? 0 : Math.min(100, Math.round(phoneMicLevel * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPhoneMicModalOpen(true)}
+                className="rounded-md border border-[#2C3340] bg-[#1D222B] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+              >
+                {isPhoneMicConnected ? 'Details' : 'Show QR'}
+              </button>
+              {isPhoneMicConnected && (
+                <button
+                  type="button"
+                  onClick={togglePhoneMicMute}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                    phoneMicMuted
+                      ? 'border-[#EAB308]/60 bg-[#EAB308]/10 text-[#EAB308]'
+                      : 'border-[#2C3340] bg-[#1D222B] text-[#E8F0FF] hover:border-[#368BFF]'
+                  }`}
+                >
+                  {phoneMicMuted ? 'Unmute' : 'Mute'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={disconnectPhoneMic}
+                className="rounded-md border border-[#F06D78]/40 bg-[#F06D78]/10 px-2.5 py-1 text-[11px] font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+              >
+                Disconnect
+              </button>
+            </div>
+          </div>
+        )}
 
         <div>
           <label className="block text-xs font-medium text-[#8F9BAD] mb-1.5">

@@ -35,6 +35,11 @@ import {
   type LiveVoiceTransport,
   type MicPermissionStatus,
 } from '../services/voice/liveVoiceClient';
+import {
+  PhoneMicPcBridge,
+  type PhoneMicPairingSessionInfo,
+  type PhoneMicStatus,
+} from '../services/voice/phoneMicBridge';
 import { speakText, stopSpeaking } from '../services/voice/voiceEngine';
 import type {
   AIProviderConfig,
@@ -229,6 +234,18 @@ interface KitsuContextValue {
   endLiveConversation: () => void;
   toggleLiveMute: () => void;
   clearLiveVoiceError: () => void;
+  // QR Phone Microphone WebRTC Streaming
+  phoneMicStatus: PhoneMicStatus;
+  phoneMicSession: PhoneMicPairingSessionInfo | null;
+  phoneMicMuted: boolean;
+  phoneMicLevel: number;
+  phoneMicError: string | null;
+  isPhoneMicConnected: boolean;
+  phoneMicModalOpen: boolean;
+  setPhoneMicModalOpen: (open: boolean) => void;
+  startPhoneMicPairing: () => Promise<void>;
+  disconnectPhoneMic: () => void;
+  togglePhoneMicMute: () => void;
   // PWA Offline & Cache state
   isOnline: boolean;
   isUsingOfflineCache: boolean;
@@ -327,6 +344,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [liveVoiceError, setLiveVoiceError] = useState<string | null>(null);
   const [lastLiveTurnVersion, setLastLiveTurnVersion] = useState(0);
 
+  const [phoneMicStatus, setPhoneMicStatus] = useState<PhoneMicStatus>('idle');
+  const [phoneMicSession, setPhoneMicSession] = useState<PhoneMicPairingSessionInfo | null>(null);
+  const [phoneMicMuted, setPhoneMicMuted] = useState(false);
+  const [phoneMicLevel, setPhoneMicLevel] = useState(0);
+  const [phoneMicError, setPhoneMicError] = useState<string | null>(null);
+  const [phoneMicModalOpen, setPhoneMicModalOpen] = useState(false);
+
   const isOnline = useOnlineStatus();
   const [isUsingOfflineCache, setIsUsingOfflineCache] = useState(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState(0);
@@ -366,6 +390,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const pendingGameInviteRef = useRef(pendingGameInvite);
   const activeConversationIdRef = useRef(activeConversationId);
   const liveSessionRef = useRef<KitsuLiveVoiceSession | null>(null);
+  const phoneBridgeRef = useRef<PhoneMicPcBridge | null>(null);
+  const phoneMicStreamRef = useRef<MediaStream | null>(null);
+  const phoneMicMutedRef = useRef(phoneMicMuted);
   settingsRef.current = settings;
   emotionRef.current = emotion;
   pageRef.current = page;
@@ -373,6 +400,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   gameMemoryRef.current = gameMemory;
   pendingGameInviteRef.current = pendingGameInvite;
   activeConversationIdRef.current = activeConversationId;
+  phoneMicMutedRef.current = phoneMicMuted;
 
   const setEmotion = useCallback(
     (next: KitsuEmotion, options?: { persistent?: boolean; durationMs?: number }) => {
@@ -800,6 +828,62 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     return liveSessionRef.current;
   }, []);
 
+  const ensurePhoneBridge = useCallback(() => {
+    if (!phoneBridgeRef.current) {
+      phoneBridgeRef.current = new PhoneMicPcBridge({
+        onStatusChange: (next) => setPhoneMicStatus(next),
+        onSessionChange: (info) => setPhoneMicSession(info),
+        onRemoteStreamChange: (stream) => {
+          phoneMicStreamRef.current = stream;
+          const live = liveSessionRef.current;
+          if (live && live.isActive()) {
+            void live.setInputStream(stream, 'Phone Microphone');
+          }
+        },
+        onMutedChange: (muted) => {
+          setPhoneMicMuted(muted);
+          const live = liveSessionRef.current;
+          if (live && live.isActive() && live.isUsingExternalInput()) {
+            live.setMuted(muted);
+            setIsMicMuted(muted);
+          }
+        },
+        onAudioLevel: (lvl) => setPhoneMicLevel(lvl),
+        onError: (err) => setPhoneMicError(err),
+      });
+    }
+    return phoneBridgeRef.current;
+  }, []);
+
+  const startPhoneMicPairing = useCallback(async () => {
+    const bridge = ensurePhoneBridge();
+    setPhoneMicError(null);
+    await bridge.createPairing();
+  }, [ensurePhoneBridge]);
+
+  const disconnectPhoneMic = useCallback(() => {
+    phoneMicStreamRef.current = null;
+    phoneBridgeRef.current?.disconnect();
+    setPhoneMicLevel(0);
+    setPhoneMicMuted(false);
+    const live = liveSessionRef.current;
+    if (live && live.isActive() && live.isUsingExternalInput()) {
+      void live.setInputStream(null);
+    }
+  }, []);
+
+  const togglePhoneMicMute = useCallback(() => {
+    const bridge = phoneBridgeRef.current;
+    if (!bridge) return;
+    const next = !phoneMicMutedRef.current;
+    bridge.setMuted(next);
+    const live = liveSessionRef.current;
+    if (live && live.isActive() && live.isUsingExternalInput()) {
+      live.setMuted(next);
+      setIsMicMuted(next);
+    }
+  }, []);
+
   const startLiveConversation = useCallback(
     async (options?: { gameVoiceMode?: boolean }) => {
       const gameVoiceMode = Boolean(
@@ -814,13 +898,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       const session = ensureLiveSession();
       setLiveVoiceError(null);
       setLiveVoiceNotice(null);
-      setIsMicMuted(false);
+      const externalStream = phoneMicStreamRef.current;
+      const shouldStartMuted = Boolean(externalStream && phoneMicMutedRef.current);
+      setIsMicMuted(shouldStartMuted);
 
-      await session.start({
+      const started = await session.start({
         conversationId: activeConversationIdRef.current,
         voiceSettings: settingsRef.current.voice,
         getVoiceSettings: () => settingsRef.current.voice,
         localPipelineOnly: gameVoiceMode,
+        externalInputStream: externalStream,
+        externalInputLabel: externalStream ? 'Phone Microphone' : undefined,
         ensureConversation: async () => {
           if (activeConversationIdRef.current) return activeConversationIdRef.current;
           const created = await api.createConversation('Live Voice Chat');
@@ -829,6 +917,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           return created.conversation.id;
         },
       });
+      if (started && shouldStartMuted) {
+        session.setMuted(true);
+      }
     },
     [ensureLiveSession]
   );
@@ -849,6 +940,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     const next = !session.isMuted();
     session.setMuted(next);
     setIsMicMuted(next);
+    if (session.isUsingExternalInput() && phoneBridgeRef.current) {
+      phoneBridgeRef.current.setMuted(next);
+    }
   }, []);
 
   const clearLiveVoiceError = useCallback(() => setLiveVoiceError(null), []);
@@ -856,6 +950,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     return () => {
       liveSessionRef.current?.stop();
+      phoneBridgeRef.current?.disconnect();
     };
   }, []);
 
@@ -1205,6 +1300,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         endLiveConversation,
         toggleLiveMute,
         clearLiveVoiceError,
+        phoneMicStatus,
+        phoneMicSession,
+        phoneMicMuted,
+        phoneMicLevel,
+        phoneMicError,
+        isPhoneMicConnected: phoneMicStatus === 'connected',
+        phoneMicModalOpen,
+        setPhoneMicModalOpen,
+        startPhoneMicPairing,
+        disconnectPhoneMic,
+        togglePhoneMicMute,
         isOnline,
         isUsingOfflineCache,
         pendingOfflineCount,

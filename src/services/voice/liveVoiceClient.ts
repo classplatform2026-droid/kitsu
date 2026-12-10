@@ -54,6 +54,8 @@ export interface LiveVoiceStartOptions {
   getVoiceSettings: () => VoiceSettingsState;
   ensureConversation: () => Promise<string>;
   localPipelineOnly?: boolean;
+  externalInputStream?: MediaStream | null;
+  externalInputLabel?: string;
 }
 
 const INPUT_TARGET_SAMPLE_RATE = 16000;
@@ -173,6 +175,7 @@ export class KitsuLiveVoiceSession {
 
   // Persistent microphone session resources (kept open across turns)
   private mediaStream: MediaStream | null = null;
+  private ownsMediaStream = true;
   private inputCtx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
@@ -248,6 +251,87 @@ export class KitsuLiveVoiceSession {
     }
   }
 
+  public isUsingExternalInput(): boolean {
+    return this.active && !this.ownsMediaStream;
+  }
+
+  public async setInputStream(
+    externalStream: MediaStream | null,
+    label = 'Phone Microphone'
+  ): Promise<boolean> {
+    if (!this.active || !this.inputCtx || !this.processorNode) {
+      return false;
+    }
+
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sourceNode = null;
+    }
+
+    if (this.ownsMediaStream && this.mediaStream) {
+      this.mediaStream.getTracks().forEach((track) => track.stop());
+    }
+    this.mediaStream = null;
+    this.resetVadCapture();
+
+    if (externalStream && externalStream.getAudioTracks().length > 0) {
+      this.mediaStream = externalStream;
+      this.ownsMediaStream = false;
+      this.stopBrowserRec();
+      if (this.inputCtx.state === 'suspended') {
+        await this.inputCtx.resume().catch(() => {});
+      }
+      this.sourceNode = this.inputCtx.createMediaStreamSource(externalStream);
+      this.sourceNode.connect(this.processorNode);
+      this.callbacks.onMicPermissionChange('granted');
+      this.callbacks.onNotice?.(`Live voice is now using ${label}.`);
+      return true;
+    }
+
+    // Fallback back to local PC microphone if external source disconnected
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      this.callbacks.onError('Phone microphone disconnected and no local PC microphone is available.');
+      this.stopInternal('error');
+      return false;
+    }
+
+    try {
+      const localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      if (!this.active || !this.inputCtx || !this.processorNode) {
+        localStream.getTracks().forEach((t) => t.stop());
+        return false;
+      }
+      this.mediaStream = localStream;
+      this.ownsMediaStream = true;
+      this.sourceNode = this.inputCtx.createMediaStreamSource(localStream);
+      this.sourceNode.connect(this.processorNode);
+      if (this.transport === 'pipeline_fallback' && !this.muted) {
+        this.startBrowserRecIfAvailable();
+      }
+      this.callbacks.onNotice?.('Phone microphone disconnected. Switched back to PC microphone.');
+      return true;
+    } catch {
+      this.callbacks.onError('Phone microphone disconnected and PC microphone permission is unavailable.');
+      this.stopInternal('error');
+      return false;
+    }
+  }
+
   public async start(options: LiveVoiceStartOptions): Promise<boolean> {
     if (this.active) return true;
     this.active = true;
@@ -266,10 +350,16 @@ export class KitsuLiveVoiceSession {
     stopSpeaking();
     unlockAudioContext();
 
+    const externalStream =
+      options.externalInputStream && options.externalInputStream.getAudioTracks().length > 0
+        ? options.externalInputStream
+        : null;
+
     if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
+      !externalStream &&
+      (typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function')
     ) {
       this.callbacks.onMicPermissionChange('unavailable');
       this.callbacks.onError(
@@ -281,18 +371,27 @@ export class KitsuLiveVoiceSession {
     }
 
     try {
-      // Request mic permission ONCE and retain stream for the entire live conversation
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      let stream: MediaStream;
+      if (externalStream) {
+        stream = externalStream;
+        this.ownsMediaStream = false;
+      } else {
+        // Request mic permission ONCE and retain stream for the entire live conversation
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+        this.ownsMediaStream = true;
+      }
 
       if (!this.active) {
-        stream.getTracks().forEach((t) => t.stop());
+        if (this.ownsMediaStream) {
+          stream.getTracks().forEach((t) => t.stop());
+        }
         return false;
       }
 
@@ -334,8 +433,17 @@ export class KitsuLiveVoiceSession {
 
       // Connect Gemini Live primary transport unless local-only command mode requested
       if (this.localPipelineOnly) {
-        this.switchToPipelineFallback('Game voice mode active — speak commands in বাংলা বা English!');
+        this.switchToPipelineFallback(
+          externalStream
+            ? `Game voice mode active (${options.externalInputLabel || 'Phone Microphone'}) — speak commands!`
+            : 'Game voice mode active — speak commands in বাংলা বা English!'
+        );
       } else {
+        if (externalStream) {
+          this.callbacks.onNotice?.(
+            `Streaming live audio from ${options.externalInputLabel || 'Phone Microphone'}.`
+          );
+        }
         this.connectWebSocket();
       }
       return true;
@@ -359,7 +467,7 @@ export class KitsuLiveVoiceSession {
       this.callbacks.onMicLevel(0);
       this.resetVadCapture();
       this.stopBrowserRec();
-    } else if (this.active && this.transport === 'pipeline_fallback') {
+    } else if (this.active && this.transport === 'pipeline_fallback' && this.ownsMediaStream) {
       this.startBrowserRecIfAvailable();
     }
   }
@@ -436,9 +544,12 @@ export class KitsuLiveVoiceSession {
       this.inputCtx = null;
     }
     if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach((track) => track.stop());
+      if (this.ownsMediaStream) {
+        this.mediaStream.getTracks().forEach((track) => track.stop());
+      }
       this.mediaStream = null;
     }
+    this.ownsMediaStream = true;
 
     this.callbacks.onMicLevel(0);
     this.callbacks.onMouthLevel(0);
@@ -647,7 +758,7 @@ export class KitsuLiveVoiceSession {
   }
 
   private startBrowserRecIfAvailable(): void {
-    if (this.browserRec || this.muted || !this.active) return;
+    if (this.browserRec || this.muted || !this.active || !this.ownsMediaStream) return;
     const lang = this.getVoiceSettings?.().recognitionLang || 'bn-BD';
     const rec = createOptionalFallbackSpeechRec(lang);
     if (!rec) return;

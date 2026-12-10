@@ -3,10 +3,12 @@ import { FloatingCompanion } from './components/character/FloatingCompanion';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { OfflineBanner } from './components/pwa/OfflineBanner';
+import { PhoneMicModal } from './components/voice/PhoneMicModal';
 import { CharacterHubPage } from './pages/Character/CharacterHubPage';
 import { ChatsHubPage } from './pages/Chats/ChatsHubPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
+import { PhoneMicPage } from './pages/PhoneMic/PhoneMicPage';
 import { SettingsHubPage } from './pages/Settings/SettingsHubPage';
 import { ToolsHubPage } from './pages/Tools/ToolsHubPage';
 import { KitsuProvider, useKitsu } from './store/KitsuContext';
@@ -41,11 +43,17 @@ function MainShell() {
       </div>
 
       {floatingOverlayOpen && <FloatingCompanion mode="overlay" />}
+      <PhoneMicModal />
     </div>
   );
 }
 
 export default function App() {
+  const [isPhoneMicRoute] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).has('phone-mic');
+  });
+
   const [isCompanionRoute, setIsCompanionRoute] = useState(
     () => typeof window !== 'undefined' && window.location.hash === '#companion'
   );
@@ -55,6 +63,10 @@ export default function App() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  if (isPhoneMicRoute) {
+    return <PhoneMicPage />;
+  }
 
   return (
     <KitsuProvider>

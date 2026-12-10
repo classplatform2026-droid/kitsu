@@ -1,4 +1,4 @@
-import { Loader2, Mic, MicOff, PhoneCall, PhoneOff, Radio } from 'lucide-react';
+import { Loader2, Mic, MicOff, PhoneCall, PhoneOff, QrCode, Radio, Smartphone } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 
 interface LiveVoicePanelProps {
@@ -31,20 +31,30 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
     endLiveConversation,
     toggleLiveMute,
     clearLiveVoiceError,
+    phoneMicStatus,
+    phoneMicMuted,
+    isPhoneMicConnected,
+    setPhoneMicModalOpen,
+    startPhoneMicPairing,
+    disconnectPhoneMic,
   } = useKitsu();
 
   const statusMeta = STATE_LABELS[liveVoiceState] || STATE_LABELS.off;
-  const micStatusText = isLiveVoiceActive
-    ? isMicMuted
-      ? 'Muted (Session Open)'
-      : micPermission === 'granted'
-        ? 'Active · Continuous'
-        : micPermission
-    : micPermission === 'denied'
-      ? 'Permission Denied'
-      : micPermission === 'granted'
-        ? 'Ready'
-        : 'Standby';
+  const micStatusText = isPhoneMicConnected
+    ? phoneMicMuted || isMicMuted
+      ? 'Phone Mic · Muted'
+      : 'Phone Mic · WebRTC Live'
+    : isLiveVoiceActive
+      ? isMicMuted
+        ? 'Muted (Session Open)'
+        : micPermission === 'granted'
+          ? 'Active · Continuous'
+          : micPermission
+      : micPermission === 'denied'
+        ? 'Permission Denied'
+        : micPermission === 'granted'
+          ? 'Ready'
+          : 'Standby';
 
   const transportText =
     liveVoiceTransport === 'gemini_live'
@@ -154,6 +164,40 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => {
+                setPhoneMicModalOpen(true);
+                if (phoneMicStatus === 'idle') {
+                  void startPhoneMicPairing();
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                isPhoneMicConnected
+                  ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                  : 'border-[#2C3340] bg-[#161A22] text-[#E8F0FF] hover:border-[#368BFF]'
+              }`}
+            >
+              {isPhoneMicConnected ? (
+                <Smartphone className="h-3.5 w-3.5" />
+              ) : (
+                <QrCode className="h-3.5 w-3.5 text-[#5BA2FF]" />
+              )}
+              <span>{isPhoneMicConnected ? 'Phone Mic Active' : 'Connect Phone Mic'}</span>
+            </button>
+          )}
+
+          {isPhoneMicConnected && !isLiveVoiceActive && (
+            <button
+              type="button"
+              onClick={disconnectPhoneMic}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Disconnect Phone</span>
+            </button>
+          )}
+
           {isLiveVoiceActive && (
             <button
               type="button"
