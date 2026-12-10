@@ -1,0 +1,1292 @@
+import {
+  getSettings,
+  recordPcAction,
+  updatePcAction,
+} from '../../../database/db.ts';
+import type { PcControlCommandResponse, PcToolSummary } from '../../types/kitsu.ts';
+import {
+  closeApplicationGracefully,
+  controlAppWindow,
+  listRunningApps,
+  openApplicationByName,
+  searchInstalledApps,
+} from './appController.ts';
+import {
+  performKeyboardShortcut,
+  performKeyboardType,
+  performMouseAction,
+  type AllowedShortcut,
+} from './automationController.ts';
+import {
+  copyOrMoveSafeFile,
+  createSafeFolder,
+  openSafePathInOS,
+  organizeSafeFolder,
+  readSafeFileMetadata,
+  renameSafeItem,
+  searchFilesAndFolders,
+  sendSafeItemToRecycleBin,
+} from './fileController.ts';
+import {
+  analyzeScreenshotWithVision,
+  captureLocalScreenshot,
+  extractTextFromScreenshotLocal,
+  getActiveWindowInfo,
+} from './screenController.ts';
+import {
+  consumePendingConfirmation,
+  getAutomationAbortSignal,
+  isEmergencyStopped,
+  storePendingConfirmation,
+} from './securityEngine.ts';
+import {
+  controlSystemVolume,
+  executeSystemPowerAction,
+  getBatteryInfo,
+  getCpuUsagePct,
+  getDiskUsageStats,
+  getFormattedSystemTime,
+  getNetworkStatusInfo,
+  getRamUsageStats,
+  getSystemSnapshot,
+  listTopProcesses,
+} from './systemController.ts';
+import type { PcToolContext, PcToolDefinition } from './types.ts';
+
+const TOOLS: PcToolDefinition[] = [
+  {
+    name: 'OPEN_APPLICATION',
+    intent: 'OPEN_APPLICATION',
+    description: 'Open an installed application by name after verifying its executable path',
+    riskLevel: 'low',
+    validate: (p) => {
+      const app = String(p.application || p.app || '').trim();
+      if (!app) return { valid: false, normalized: {}, errorBangla: 'তুমি কোন অ্যাপটা চালু করতে চাচ্ছো?' };
+      return { valid: true, normalized: { application: app } };
+    },
+    execute: async (p) => {
+      const appName = String(p.application);
+      const res = await openApplicationByName(appName);
+      if (!res.ok || !res.app) {
+        return {
+          ok: false,
+          resultSummary: `App launch failed: ${appName}`,
+          bengaliResponse: res.error || `ওহ! "${appName}" চালু করতে একটু সমস্যা হয়েছে।`,
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Opened ${res.app.name} (${res.app.executablePath})`,
+        bengaliResponse: `হয়ে গেছে! ${res.app.name} খুলে দিয়েছি।`,
+        emotion: 'happy',
+        data: { app: res.app },
+      };
+    },
+  },
+  {
+    name: 'CLOSE_APPLICATION',
+    intent: 'CLOSE_APPLICATION',
+    description: 'Close a running application gracefully',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `"${p.application}" অ্যাপটি বন্ধ করার আগে তোমার অনুমতি লাগবে। বন্ধ করবো কি?`,
+    validate: (p) => {
+      const app = String(p.application || p.app || '').trim();
+      if (!app) return { valid: false, normalized: {}, errorBangla: 'কোন অ্যাপটি বন্ধ করতে চাচ্ছো?' };
+      return { valid: true, normalized: { application: app } };
+    },
+    execute: async (p) => {
+      const appName = String(p.application);
+      const res = await closeApplicationGracefully(appName);
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: `Close failed: ${appName}`,
+          bengaliResponse: res.error || `"${appName}" বন্ধ করা যায়নি।`,
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Closed ${res.closedName || appName}`,
+        bengaliResponse: `ঠিক আছে, ${res.closedName || appName} বন্ধ করে দিয়েছি।`,
+        emotion: 'happy',
+      };
+    },
+  },
+  {
+    name: 'LIST_RUNNING_APPS',
+    intent: 'LIST_RUNNING_APPS',
+    description: 'List currently running desktop applications',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const apps = await listRunningApps();
+      const names = apps.slice(0, 8).map((a) => a.name).join(', ');
+      return {
+        ok: true,
+        resultSummary: `Running apps count: ${apps.length}`,
+        bengaliResponse:
+          apps.length > 0
+            ? `এখন ${apps.length}টি অ্যাপ বা প্রসেস চলছে, যেমন: ${names}।`
+            : 'এখন কোনো সক্রিয় অ্যাপ পাওয়া যায়নি।',
+        emotion: 'happy',
+        data: { apps },
+      };
+    },
+  },
+  {
+    name: 'SEARCH_APPS',
+    intent: 'SEARCH_APPS',
+    description: 'Search installed applications on the system',
+    riskLevel: 'low',
+    validate: (p) => ({ valid: true, normalized: { query: String(p.query || p.application || '').trim() } }),
+    execute: async (p) => {
+      const q = String(p.query || '');
+      const apps = await searchInstalledApps(q);
+      const preview = apps.slice(0, 6).map((a) => a.name).join(', ');
+      return {
+        ok: true,
+        resultSummary: `Found ${apps.length} installed apps for "${q}"`,
+        bengaliResponse:
+          apps.length > 0
+            ? `${apps.length}টি অ্যাপ পাওয়া গেছে: ${preview}।`
+            : `"${q}" নামে কোনো ইনস্টল করা অ্যাপ খুঁজে পাইনি।`,
+        emotion: apps.length > 0 ? 'happy' : 'thinking',
+        data: { apps },
+      };
+    },
+  },
+  {
+    name: 'MANAGE_WINDOW',
+    intent: 'MANAGE_WINDOW',
+    description: 'Minimize, maximize, restore, or switch to a running application window',
+    riskLevel: 'low',
+    validate: (p) => {
+      const action = String(p.action || 'switch').toLowerCase();
+      const app = String(p.application || '').trim();
+      if (!['minimize', 'maximize', 'restore', 'switch'].includes(action)) {
+        return { valid: false, normalized: {}, errorBangla: 'উইন্ডো অ্যাকশনটি সঠিক নয়।' };
+      }
+      if (!app) {
+        return { valid: false, normalized: {}, errorBangla: 'কোন অ্যাপের উইন্ডো নিয়ন্ত্রণ করতে চাচ্ছো?' };
+      }
+      return { valid: true, normalized: { action, application: app } };
+    },
+    execute: async (p) => {
+      const res = await controlAppWindow(
+        p.action as 'minimize' | 'maximize' | 'restore' | 'switch',
+        String(p.application)
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: `Window action failed`,
+          bengaliResponse: res.error || 'উইন্ডো পরিবর্তন করতে সমস্যা হয়েছে।',
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Window ${p.action} on ${res.windowTitle}`,
+        bengaliResponse: `হয়ে গেছে! ${res.windowTitle} উইন্ডোটি ঠিক করে দিয়েছি।`,
+        emotion: 'happy',
+      };
+    },
+  },
+  {
+    name: 'SEARCH_FILES',
+    intent: 'SEARCH_FILES',
+    description: 'Search files and folders inside safe user or approved directories',
+    riskLevel: 'low',
+    validate: (p) => ({
+      valid: true,
+      normalized: {
+        query: String(p.query || '').trim(),
+        extension: String(p.extension || '').trim(),
+        folder: String(p.folder || '').trim(),
+      },
+    }),
+    execute: async (p, ctx) => {
+      const files = searchFilesAndFolders({
+        query: String(p.query || ''),
+        extension: String(p.extension || '') || undefined,
+        folder: String(p.folder || '') || undefined,
+        approvedFolders: ctx.approvedFolders,
+      });
+      const sample = files.slice(0, 4).map((f) => f.name).join(', ');
+      return {
+        ok: true,
+        resultSummary: `Found ${files.length} matching files`,
+        bengaliResponse:
+          files.length > 0
+            ? `${files.length}টি ফাইল বা ফোল্ডার পেয়েছি: ${sample}।`
+            : 'এই নামে কোনো ফাইল বা ফোল্ডার খুঁজে পাওয়া যায়নি।',
+        emotion: files.length > 0 ? 'happy' : 'thinking',
+        data: { files },
+      };
+    },
+  },
+  {
+    name: 'OPEN_FOLDER',
+    intent: 'OPEN_FOLDER',
+    description: 'Open an approved or user folder such as Downloads, Desktop, or Documents',
+    riskLevel: 'low',
+    validate: (p) => {
+      const folder = String(p.folder || p.path || '').trim();
+      if (!folder) return { valid: false, normalized: {}, errorBangla: 'তুমি কোন ফোল্ডারটা খুলতে চাচ্ছো?' };
+      return { valid: true, normalized: { folder } };
+    },
+    execute: async (p, ctx) => {
+      const res = openSafePathInOS(String(p.folder), ctx.approvedFolders, true);
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Open folder failed',
+          bengaliResponse: res.errorBangla || 'ফোল্ডারটি খোলা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Opened folder ${res.openedPath}`,
+        bengaliResponse: `হয়ে গেছে! ${p.folder} ফোল্ডার খুলে দিয়েছি।`,
+        emotion: 'happy',
+        data: { path: res.openedPath },
+      };
+    },
+  },
+  {
+    name: 'OPEN_FILE',
+    intent: 'OPEN_FILE',
+    description: 'Open a safe file inside allowed folders',
+    riskLevel: 'low',
+    validate: (p) => {
+      const file = String(p.path || p.file || '').trim();
+      if (!file) return { valid: false, normalized: {}, errorBangla: 'তুমি কোন ফাইলটা খুলতে চাচ্ছো?' };
+      return { valid: true, normalized: { path: file } };
+    },
+    execute: async (p, ctx) => {
+      const res = openSafePathInOS(String(p.path), ctx.approvedFolders, false);
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Open file failed',
+          bengaliResponse: res.errorBangla || 'ফাইলটি খোলা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Opened file ${res.openedPath}`,
+        bengaliResponse: `হয়ে গেছে! ফাইলটি খুলে দিয়েছি।`,
+        emotion: 'happy',
+        data: { path: res.openedPath },
+      };
+    },
+  },
+  {
+    name: 'FILE_METADATA',
+    intent: 'FILE_METADATA',
+    description: 'Read basic file or folder metadata safely',
+    riskLevel: 'low',
+    validate: (p) => {
+      const target = String(p.path || '').trim();
+      if (!target) return { valid: false, normalized: {}, errorBangla: 'কোন ফাইলের তথ্য দেখতে চাচ্ছো?' };
+      return { valid: true, normalized: { path: target } };
+    },
+    execute: async (p, ctx) => {
+      const res = readSafeFileMetadata(String(p.path), ctx.approvedFolders);
+      if (!res.ok || !res.metadata) {
+        return {
+          ok: false,
+          resultSummary: 'Metadata read failed',
+          bengaliResponse: res.errorBangla || 'ফাইলের তথ্য পড়া যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      const kb = (res.metadata.sizeBytes / 1024).toFixed(1);
+      return {
+        ok: true,
+        resultSummary: `Metadata read for ${res.metadata.name}`,
+        bengaliResponse: `${res.metadata.name}-এর সাইজ ${kb} KB।`,
+        emotion: 'happy',
+        data: { metadata: res.metadata },
+      };
+    },
+  },
+  {
+    name: 'CREATE_FOLDER',
+    intent: 'CREATE_FOLDER',
+    description: 'Create a new folder inside an allowed directory without overwriting',
+    riskLevel: 'low',
+    validate: (p) => {
+      const folderName = String(p.folderName || p.name || '').trim();
+      const parentFolder = String(p.parentFolder || 'Documents').trim();
+      if (!folderName) return { valid: false, normalized: {}, errorBangla: 'নতুন ফোল্ডারের নাম কী হবে?' };
+      return { valid: true, normalized: { folderName, parentFolder } };
+    },
+    execute: async (p, ctx) => {
+      const res = createSafeFolder({
+        parentFolder: String(p.parentFolder),
+        folderName: String(p.folderName),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Create folder failed',
+          bengaliResponse: res.errorBangla || 'নতুন ফোল্ডার তৈরি করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Created folder ${res.createdPath}`,
+        bengaliResponse: `হয়ে গেছে! "${p.folderName}" নামে নতুন ফোল্ডার তৈরি করেছি।`,
+        emotion: 'happy',
+        data: { path: res.createdPath },
+      };
+    },
+  },
+  {
+    name: 'RENAME_ITEM',
+    intent: 'RENAME_ITEM',
+    description: 'Rename a file or folder safely without overwriting',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `"${p.path}"-এর নাম পরিবর্তন করে "${p.newName}" রাখার আগে তোমার অনুমতি লাগবে। করবো কি?`,
+    validate: (p) => {
+      const targetPath = String(p.path || '').trim();
+      const newName = String(p.newName || '').trim();
+      if (!targetPath || !newName) {
+        return { valid: false, normalized: {}, errorBangla: 'কোন ফাইলের নাম পরিবর্তন করে কী রাখতে চাচ্ছো?' };
+      }
+      return { valid: true, normalized: { path: targetPath, newName } };
+    },
+    execute: async (p, ctx) => {
+      const res = renameSafeItem({
+        targetPath: String(p.path),
+        newName: String(p.newName),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Rename failed',
+          bengaliResponse: res.errorBangla || 'নাম পরিবর্তন করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Renamed to ${res.newPath}`,
+        bengaliResponse: `হয়ে গেছে! নাম পরিবর্তন করে "${p.newName}" রেখেছি।`,
+        emotion: 'happy',
+        data: { path: res.newPath },
+      };
+    },
+  },
+  {
+    name: 'COPY_FILE',
+    intent: 'COPY_FILE',
+    description: 'Copy a file to a safe destination folder without overwriting',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `"${p.sourcePath}" ফাইলটি "${p.destFolder}"-এ কপি করবো কি?`,
+    validate: (p) => {
+      const sourcePath = String(p.sourcePath || p.path || '').trim();
+      const destFolder = String(p.destFolder || '').trim();
+      if (!sourcePath || !destFolder) {
+        return { valid: false, normalized: {}, errorBangla: 'কোন ফাইল কোথায় কপি করবো?' };
+      }
+      return { valid: true, normalized: { sourcePath, destFolder } };
+    },
+    execute: async (p, ctx) => {
+      const res = copyOrMoveSafeFile({
+        mode: 'copy',
+        sourcePath: String(p.sourcePath),
+        destFolder: String(p.destFolder),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Copy failed',
+          bengaliResponse: res.errorBangla || 'ফাইল কপি করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Copied to ${res.destPath}`,
+        bengaliResponse: 'হয়ে গেছে! ফাইলটি নিরাপদভাবে কপি করে দিয়েছি।',
+        emotion: 'happy',
+        data: { path: res.destPath },
+      };
+    },
+  },
+  {
+    name: 'MOVE_FILE',
+    intent: 'MOVE_FILE',
+    description: 'Move a file to a safe destination folder without overwriting',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `"${p.sourcePath}" ফাইলটি "${p.destFolder}"-এ সরিয়ে নেবো কি?`,
+    validate: (p) => {
+      const sourcePath = String(p.sourcePath || p.path || '').trim();
+      const destFolder = String(p.destFolder || '').trim();
+      if (!sourcePath || !destFolder) {
+        return { valid: false, normalized: {}, errorBangla: 'কোন ফাইল কোথায় সরাবো?' };
+      }
+      return { valid: true, normalized: { sourcePath, destFolder } };
+    },
+    execute: async (p, ctx) => {
+      const res = copyOrMoveSafeFile({
+        mode: 'move',
+        sourcePath: String(p.sourcePath),
+        destFolder: String(p.destFolder),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Move failed',
+          bengaliResponse: res.errorBangla || 'ফাইলটি সরানো যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Moved to ${res.destPath}`,
+        bengaliResponse: 'হয়ে গেছে! ফাইলটি নতুন ফোল্ডারে সরিয়ে দিয়েছি।',
+        emotion: 'happy',
+        data: { path: res.destPath },
+      };
+    },
+  },
+  {
+    name: 'ORGANIZE_FOLDER',
+    intent: 'ORGANIZE_FOLDER',
+    description: 'Organize loose files in a folder into Documents, Images, Audio, Videos, Archives, and Code subfolders',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `"${p.folder}" ফোল্ডারের ফাইলগুলো ক্যাটাগরি অনুযায়ী গুছিয়ে দেবো কি?`,
+    validate: (p) => {
+      const folder = String(p.folder || '').trim();
+      if (!folder) return { valid: false, normalized: {}, errorBangla: 'কোন ফোল্ডারটি গুছিয়ে দিতে হবে?' };
+      return { valid: true, normalized: { folder } };
+    },
+    execute: async (p, ctx) => {
+      const res = organizeSafeFolder({
+        folder: String(p.folder),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Organize folder failed',
+          bengaliResponse: res.errorBangla || 'ফোল্ডারটি সাজানো যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Organized ${res.movedCount} files in ${p.folder}`,
+        bengaliResponse:
+          res.movedCount > 0
+            ? `হয়ে গেছে! ${res.movedCount}টি ফাইল সুন্দরভাবে আলাদা ফোল্ডারে গুছিয়ে দিয়েছি।`
+            : 'এই ফোল্ডারে সাজানোর মতো নতুন কোনো ফাইল নেই।',
+        emotion: 'happy',
+        data: { movedCount: res.movedCount, summary: res.summary },
+      };
+    },
+  },
+  {
+    name: 'DELETE_FILE',
+    intent: 'DELETE_FILE',
+    description: 'Move a single file or folder safely to the Windows Recycle Bin',
+    riskLevel: 'high',
+    confirmPromptBangla: (p) => `সতর্কতা: "${p.path}" রিসাইকেল বিনে পাঠানোর আগে তোমার চূড়ান্ত অনুমতি প্রয়োজন। পাঠাবো কি?`,
+    validate: (p) => {
+      const target = String(p.path || '').trim();
+      if (!target) return { valid: false, normalized: {}, errorBangla: 'কোন ফাইলটি রিসাইকেল বিনে পাঠাতে চাচ্ছো?' };
+      return { valid: true, normalized: { path: target } };
+    },
+    execute: async (p, ctx) => {
+      const res = await sendSafeItemToRecycleBin({
+        targetPath: String(p.path),
+        approvedFolders: ctx.approvedFolders,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Recycle Bin move failed',
+          bengaliResponse: res.errorBangla || 'ফাইলটি রিসাইকেল বিনে পাঠানো যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Moved ${p.path} to Recycle Bin`,
+        bengaliResponse: 'ফাইলটি নিরাপদভাবে রিসাইকেল বিনে পাঠিয়ে দিয়েছি।',
+        emotion: 'happy',
+        data: { recycledPath: res.recycledPath },
+      };
+    },
+  },
+  {
+    name: 'VOLUME_CONTROL',
+    intent: 'VOLUME_CONTROL',
+    description: 'Adjust Windows system volume up, down, set level, mute, or unmute',
+    riskLevel: 'low',
+    validate: (p) => {
+      const action = String(p.action || 'status').toLowerCase();
+      if (!['up', 'down', 'set', 'mute', 'unmute', 'status'].includes(action)) {
+        return { valid: false, normalized: {}, errorBangla: 'ভলিউম অ্যাকশনটি বুঝতে পারিনি।' };
+      }
+      const amount = p.amount !== undefined ? Number(p.amount) : undefined;
+      return { valid: true, normalized: { action, amount } };
+    },
+    execute: async (p) => {
+      const action = p.action as 'up' | 'down' | 'set' | 'mute' | 'unmute' | 'status';
+      const res = await controlSystemVolume({
+        action,
+        amount: typeof p.amount === 'number' ? p.amount : undefined,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Volume control unavailable',
+          bengaliResponse: res.error || 'ওহ! ভলিউম পরিবর্তন করতে একটু সমস্যা হয়েছে।',
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      const volText = res.volumePct !== undefined ? ` (${res.volumePct}%)` : '';
+      const msg =
+        action === 'mute'
+          ? 'হয়ে গেছে! সাউন্ড মিউট করে দিয়েছি।'
+          : action === 'unmute'
+            ? `হয়ে গেছে! সাউন্ড আনমিউট করে দিয়েছি${volText}।`
+            : action === 'up'
+              ? `হয়ে গেছে! ভলিউম বাড়িয়ে দিয়েছি${volText}।`
+              : action === 'down'
+                ? `হয়ে গেছে! ভলিউম কমিয়ে দিয়েছি${volText}।`
+                : `ভলিউম সেট করা হয়েছে${volText}।`;
+      return {
+        ok: true,
+        resultSummary: `Volume ${action}${volText}`,
+        bengaliResponse: msg,
+        emotion: 'happy',
+        data: res,
+      };
+    },
+  },
+  {
+    name: 'GET_RAM_USAGE',
+    intent: 'GET_RAM_USAGE',
+    description: 'Get real-time system RAM memory usage',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const ram = getRamUsageStats();
+      return {
+        ok: true,
+        resultSummary: `RAM ${ram.usedGb}/${ram.totalGb} GB (${ram.usagePct}%)`,
+        bengaliResponse: `তোমার কম্পিউটারে এখন ${ram.totalGb} GB-র মধ্যে ${ram.usedGb} GB RAM ব্যবহার হচ্ছে (${ram.usagePct}%)।`,
+        emotion: 'happy',
+        data: ram,
+      };
+    },
+  },
+  {
+    name: 'GET_CPU_USAGE',
+    intent: 'GET_CPU_USAGE',
+    description: 'Get live CPU usage percentage and core count',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const cpu = await getCpuUsagePct();
+      return {
+        ok: true,
+        resultSummary: `CPU ${cpu.usagePct}% (${cpu.cores} cores)`,
+        bengaliResponse: `এখন CPU ব্যবহার হচ্ছে ${cpu.usagePct}% এবং মোট ${cpu.cores}টি কোর চালু আছে।`,
+        emotion: 'happy',
+        data: cpu,
+      };
+    },
+  },
+  {
+    name: 'GET_DISK_USAGE',
+    intent: 'GET_DISK_USAGE',
+    description: 'Get primary disk storage usage and free space',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const disk = getDiskUsageStats();
+      return {
+        ok: true,
+        resultSummary: `Disk ${disk.usedGb}/${disk.totalGb} GB (${disk.usagePct}%)`,
+        bengaliResponse: `ডিস্কে মোট ${disk.totalGb} GB-র মধ্যে ${disk.freeGb} GB খালি আছে (${disk.usagePct}% ব্যবহৃত)।`,
+        emotion: 'happy',
+        data: disk,
+      };
+    },
+  },
+  {
+    name: 'GET_BATTERY_STATUS',
+    intent: 'GET_BATTERY_STATUS',
+    description: 'Check laptop battery percentage and charging status',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const bat = await getBatteryInfo();
+      return {
+        ok: true,
+        resultSummary: bat.available ? `Battery ${bat.percent}%` : 'No battery detected (AC desktop)',
+        bengaliResponse: bat.available
+          ? `ব্যাটারি চার্জ এখন ${bat.percent}%${bat.charging ? ' এবং চার্জিং চলছে' : ''}।`
+          : 'এই সিস্টেমটি সরাসরি পাওয়ারে চলছে, কোনো ব্যাটারি পাওয়া যায়নি।',
+        emotion: 'happy',
+        data: bat,
+      };
+    },
+  },
+  {
+    name: 'GET_NETWORK_STATUS',
+    intent: 'GET_NETWORK_STATUS',
+    description: 'Check network connectivity and active interfaces',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const net = getNetworkStatusInfo();
+      return {
+        ok: true,
+        resultSummary: net.online ? `Online (${net.interfaces.length} interfaces)` : 'Offline',
+        bengaliResponse: net.online
+          ? `নেটওয়ার্ক কানেকশন চালু আছে (${net.interfaces[0]?.name || 'Active'})।`
+          : 'এখন কোনো সক্রিয় ইন্টারনেট বা নেটওয়ার্ক কানেকশন দেখা যাচ্ছে না।',
+        emotion: net.online ? 'happy' : 'caring',
+        data: net,
+      };
+    },
+  },
+  {
+    name: 'GET_SYSTEM_TIME',
+    intent: 'GET_SYSTEM_TIME',
+    description: 'Read current local system time and date',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const t = getFormattedSystemTime();
+      return {
+        ok: true,
+        resultSummary: t.iso,
+        bengaliResponse: `${t.banglaReadable}।`,
+        emotion: 'happy',
+        data: t,
+      };
+    },
+  },
+  {
+    name: 'GET_SYSTEM_OVERVIEW',
+    intent: 'GET_SYSTEM_OVERVIEW',
+    description: 'Get full CPU, RAM, Disk, Battery, and Network snapshot',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const snap = await getSystemSnapshot();
+      return {
+        ok: true,
+        resultSummary: `CPU ${snap.cpuUsagePct}%, RAM ${snap.ramUsagePct}%, Disk ${snap.diskUsagePct}%`,
+        bengaliResponse: `কম্পিউটারের অবস্থা: CPU ${snap.cpuUsagePct}%, RAM ${snap.ramUsedGb}/${snap.ramTotalGb} GB (${snap.ramUsagePct}%), এবং ডিস্ক ${snap.diskFreeGb} GB খালি আছে।`,
+        emotion: 'happy',
+        data: snap as unknown as Record<string, unknown>,
+      };
+    },
+  },
+  {
+    name: 'LIST_PROCESSES',
+    intent: 'LIST_PROCESSES',
+    description: 'List top running system processes by memory usage',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const procs = await listTopProcesses(10);
+      const top3 = procs.slice(0, 3).map((p) => `${p.name} (${p.memoryMb} MB)`).join(', ');
+      return {
+        ok: true,
+        resultSummary: `Top ${procs.length} processes listed`,
+        bengaliResponse:
+          procs.length > 0
+            ? `সবচেয়ে বেশি মেমোরি ব্যবহার করছে: ${top3}।`
+            : 'প্রসেস তালিকা পাওয়া যায়নি।',
+        emotion: 'happy',
+        data: { processes: procs },
+      };
+    },
+  },
+  {
+    name: 'TAKE_SCREENSHOT',
+    intent: 'TAKE_SCREENSHOT',
+    description: 'Capture a local screenshot without uploading externally',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const shot = await captureLocalScreenshot();
+      if (!shot.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Screenshot unavailable in current runtime',
+          bengaliResponse: shot.errorBangla || 'ওহ! স্ক্রিনশট নিতে একটু সমস্যা হয়েছে।',
+          emotion: 'sad',
+          error: shot.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Saved local screenshot ${shot.filename}`,
+        bengaliResponse: 'হয়ে গেছে! একটা স্ক্রিনশট তুলে লোকালি সেভ করে রেখেছি।',
+        emotion: 'happy',
+        data: shot,
+      };
+    },
+  },
+  {
+    name: 'GET_ACTIVE_WINDOW',
+    intent: 'GET_ACTIVE_WINDOW',
+    description: 'Detect the currently focused application window title',
+    riskLevel: 'low',
+    validate: () => ({ valid: true, normalized: {} }),
+    execute: async () => {
+      const win = await getActiveWindowInfo();
+      if (!win.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Active window unavailable',
+          bengaliResponse: win.errorBangla || 'অ্যাক্টিভ উইন্ডো শনাক্ত করা যায়নি।',
+          emotion: 'thinking',
+          error: win.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Active window: ${win.title}`,
+        bengaliResponse: `এখন "${win.title}" উইন্ডোটি খোলা আছে।`,
+        emotion: 'happy',
+        data: win,
+      };
+    },
+  },
+  {
+    name: 'ANALYZE_SCREENSHOT',
+    intent: 'ANALYZE_SCREENSHOT',
+    description: 'Analyze a locally saved screenshot with Gemini Vision API (requires explicit user confirmation)',
+    riskLevel: 'high',
+    confirmPromptBangla: () =>
+      'স্ক্রিনশটের ছবিটি বিশ্লেষণের জন্য এক্সটার্নাল AI-তে পাঠানোর আগে তোমার অনুমতি লাগবে। পাঠাবো কি?',
+    validate: (p) => {
+      const filename = String(p.filename || '').trim();
+      if (!filename) return { valid: false, normalized: {}, errorBangla: 'বিশ্লেষণের জন্য স্ক্রিনশট ফাইল পাওয়া যায়নি।' };
+      return {
+        valid: true,
+        normalized: { filename, question: String(p.question || '').trim() },
+      };
+    },
+    execute: async (p) => {
+      const res = await analyzeScreenshotWithVision({
+        filename: String(p.filename),
+        question: String(p.question || '') || undefined,
+      });
+      if (!res.ok || !res.analysis) {
+        return {
+          ok: false,
+          resultSummary: 'Vision analysis failed',
+          bengaliResponse: res.errorBangla || 'স্ক্রিনশট বিশ্লেষণ করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: 'Analyzed screenshot with Vision AI',
+        bengaliResponse: res.analysis,
+        emotion: 'happy',
+        data: { analysis: res.analysis },
+      };
+    },
+  },
+  {
+    name: 'EXTRACT_SCREEN_OCR',
+    intent: 'EXTRACT_SCREEN_OCR',
+    description: 'Read visible text from a local screenshot using local OCR',
+    riskLevel: 'low',
+    validate: (p) => {
+      const filename = String(p.filename || '').trim();
+      if (!filename) return { valid: false, normalized: {}, errorBangla: 'কোন স্ক্রিনশট থেকে লেখা পড়বো?' };
+      return { valid: true, normalized: { filename } };
+    },
+    execute: async (p) => {
+      const res = await extractTextFromScreenshotLocal(String(p.filename));
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Local OCR unavailable',
+          bengaliResponse: res.errorBangla || 'স্ক্রিনশট থেকে লেখা পড়া যায়নি।',
+          emotion: 'thinking',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Extracted ${res.text?.length || 0} OCR characters`,
+        bengaliResponse: res.text
+          ? `স্ক্রিনশটে লেখা পেয়েছি: ${res.text.slice(0, 160)}`
+          : 'স্ক্রিনশটে স্পষ্ট কোনো লেখা পাওয়া যায়নি।',
+        emotion: 'happy',
+        data: { text: res.text || '' },
+      };
+    },
+  },
+  {
+    name: 'MOUSE_ACTION',
+    intent: 'MOUSE_ACTION',
+    description: 'Move mouse, click, double-click, or scroll safely within validated coordinates',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => `মাউস অ্যাকশন (${p.action}) চালানোর আগে তোমার অনুমতি লাগবে। চালাবো কি?`,
+    validate: (p) => {
+      const action = String(p.action || '').toLowerCase();
+      if (!['move', 'left_click', 'right_click', 'double_click', 'scroll'].includes(action)) {
+        return { valid: false, normalized: {}, errorBangla: 'মাউস অ্যাকশনটি সঠিক নয়।' };
+      }
+      return {
+        valid: true,
+        normalized: {
+          action,
+          x: p.x !== undefined ? Number(p.x) : undefined,
+          y: p.y !== undefined ? Number(p.y) : undefined,
+          scrollDirection: p.scrollDirection === 'up' ? 'up' : 'down',
+          scrollAmount: p.scrollAmount !== undefined ? Number(p.scrollAmount) : 3,
+        },
+      };
+    },
+    execute: async (p) => {
+      const res = await performMouseAction({
+        action: p.action as 'move' | 'left_click' | 'right_click' | 'double_click' | 'scroll',
+        x: typeof p.x === 'number' ? p.x : undefined,
+        y: typeof p.y === 'number' ? p.y : undefined,
+        scrollDirection: p.scrollDirection === 'up' ? 'up' : 'down',
+        scrollAmount: typeof p.scrollAmount === 'number' ? p.scrollAmount : 3,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Mouse action failed',
+          bengaliResponse: res.errorBangla || 'মাউস অ্যাকশন করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Mouse ${p.action} executed`,
+        bengaliResponse: 'হয়ে গেছে! মাউস অ্যাকশন করে দিয়েছি।',
+        emotion: 'happy',
+      };
+    },
+  },
+  {
+    name: 'KEYBOARD_ACTION',
+    intent: 'KEYBOARD_ACTION',
+    description: 'Type safe text or execute an allowlisted keyboard shortcut (copy, paste, select_all, switch_app, undo, save, find)',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) =>
+      p.shortcut
+        ? `কীবোর্ড শর্টকাট (${p.shortcut}) চালানোর অনুমতি দেবে কি?`
+        : 'কীবোর্ডে লেখা টাইপ করার অনুমতি দেবে কি?',
+    validate: (p) => {
+      if (p.shortcut) {
+        const sc = String(p.shortcut).toLowerCase() as AllowedShortcut;
+        if (!['copy', 'paste', 'select_all', 'switch_app', 'undo', 'save', 'find', 'new_tab', 'close_tab'].includes(sc)) {
+          return { valid: false, normalized: {}, errorBangla: 'এই কীবোর্ড শর্টকাটটি অনুমোদিত নয়।' };
+        }
+        return { valid: true, normalized: { shortcut: sc } };
+      }
+      const text = String(p.text || '').trim();
+      if (!text) return { valid: false, normalized: {}, errorBangla: 'কীবোর্ডে কী টাইপ করতে চাচ্ছো?' };
+      return { valid: true, normalized: { text } };
+    },
+    execute: async (p) => {
+      const res = p.shortcut
+        ? await performKeyboardShortcut(p.shortcut as AllowedShortcut)
+        : await performKeyboardType(String(p.text));
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Keyboard action blocked/failed',
+          bengaliResponse: res.errorBangla || 'কীবোর্ড অ্যাকশন করা যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: p.shortcut ? `Shortcut ${p.shortcut}` : 'Typed safe text',
+        bengaliResponse: 'হয়ে গেছে! কীবোর্ড কমান্ড সম্পন্ন করেছি।',
+        emotion: 'happy',
+      };
+    },
+  },
+  {
+    name: 'SYSTEM_POWER',
+    intent: 'SYSTEM_POWER',
+    description: 'Lock screen, sleep, restart, or shut down Windows with mandatory confirmation',
+    riskLevel: 'high',
+    confirmPromptBangla: (p) =>
+      `গুরুত্বপূর্ণ: কম্পিউটার "${p.action}" করার আগে তোমার চূড়ান্ত অনুমতি প্রয়োজন। নিশ্চিত করছো কি?`,
+    validate: (p) => {
+      const action = String(p.action || '').toLowerCase();
+      if (!['lock', 'sleep', 'restart', 'shutdown'].includes(action)) {
+        return { valid: false, normalized: {}, errorBangla: 'পাওয়ার কমান্ডটি সঠিক নয়।' };
+      }
+      return { valid: true, normalized: { action } };
+    },
+    execute: async (p) => {
+      const res = await executeSystemPowerAction(
+        p.action as 'lock' | 'sleep' | 'restart' | 'shutdown'
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'System power failed',
+          bengaliResponse: res.error || 'পাওয়ার কমান্ডটি সম্পন্ন করা যায়নি।',
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `System power ${p.action}`,
+        bengaliResponse: `ঠিক আছে, সিস্টেম ${p.action} শুরু করেছি।`,
+        emotion: 'caring',
+      };
+    },
+  },
+];
+
+const TOOL_MAP = new Map<string, PcToolDefinition>(TOOLS.map((t) => [t.name, t]));
+
+export function listRegisteredPcTools(): PcToolSummary[] {
+  return TOOLS.map((t) => ({
+    name: t.name,
+    intent: t.intent,
+    description: t.description,
+    riskLevel: t.riskLevel,
+  }));
+}
+
+export function getRegisteredPcTool(name: string): PcToolDefinition | undefined {
+  return TOOL_MAP.get(name);
+}
+
+export async function runPcToolWithSecurity(params: {
+  toolName: string;
+  rawParams: Record<string, unknown>;
+  source: 'voice' | 'chat' | 'ui';
+  skipConfirmation?: boolean;
+  usedAiRouter?: boolean;
+}): Promise<PcControlCommandResponse> {
+  if (isEmergencyStopped()) {
+    recordPcAction({
+      toolName: params.toolName,
+      intent: params.toolName,
+      riskLevel: 'high',
+      parameters: params.rawParams,
+      status: 'aborted',
+      errorMessage: 'Emergency stop active',
+      bengaliResponse: 'জরুরি স্টপ চালু আছে। আগে রিজিউম করো তারপর নতুন কমান্ড দাও।',
+      source: params.source,
+    });
+    return {
+      ok: false,
+      status: 'aborted',
+      toolName: params.toolName,
+      intent: params.toolName,
+      riskLevel: 'high',
+      emotion: 'sad',
+      bengaliResponse: 'জরুরি স্টপ চালু আছে। আগে রিজিউম করো তারপর নতুন কমান্ড দাও।',
+      error: 'Emergency stop active',
+    };
+  }
+
+  const tool = TOOL_MAP.get(params.toolName);
+  if (!tool) {
+    return {
+      ok: false,
+      status: 'failed',
+      intent: params.toolName,
+      riskLevel: 'low',
+      emotion: 'thinking',
+      bengaliResponse: 'দুঃখিত, এই কমান্ডটি অনুমোদিত টুল তালিকায় নেই।',
+      error: `Unknown tool: ${params.toolName}`,
+    };
+  }
+
+  const validation = tool.validate(params.rawParams || {});
+  if (!validation.valid) {
+    return {
+      ok: false,
+      status: 'clarification',
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'thinking',
+      needsClarification: true,
+      bengaliResponse: validation.errorBangla || 'আর একটু পরিষ্কার করে বলবে কি?',
+    };
+  }
+
+  const settings = getSettings();
+  if (settings.pc_control?.enabled === false) {
+    return {
+      ok: false,
+      status: 'aborted',
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'caring',
+      bengaliResponse: 'PC Control বর্তমানে বন্ধ করা আছে। সেটিংস থেকে চালু করে নাও।',
+    };
+  }
+
+  // Enforce permission levels: MEDIUM and HIGH require explicit confirmation unless already confirmed
+  if ((tool.riskLevel === 'medium' || tool.riskLevel === 'high') && !params.skipConfirmation) {
+    const promptBangla =
+      tool.confirmPromptBangla?.(validation.normalized) ??
+      'এই কাজটা করার আগে তোমার অনুমতি লাগবে। করবো কি?';
+
+    const logged = recordPcAction({
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      parameters: validation.normalized,
+      status: 'pending_confirmation',
+      confirmationState: 'pending',
+      bengaliResponse: promptBangla,
+      source: params.source,
+    });
+
+    const pending = storePendingConfirmation({
+      actionId: logged.id,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      parameters: validation.normalized,
+      confirmPromptBangla: promptBangla,
+      source: params.source,
+    });
+
+    return {
+      ok: true,
+      status: 'pending_confirmation',
+      actionId: logged.id,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'surprised',
+      requiresConfirmation: true,
+      confirmationId: pending.id,
+      confirmPromptBangla: promptBangla,
+      bengaliResponse: promptBangla,
+      usedAiRouter: params.usedAiRouter,
+    };
+  }
+
+  const ctx: PcToolContext = {
+    approvedFolders: settings.approved_folders || [],
+    allowScreenVisionUpload: Boolean(settings.pc_control?.allowScreenVisionUpload),
+    source: params.source,
+    signal: getAutomationAbortSignal(),
+  };
+
+  try {
+    const outcome = await tool.execute(validation.normalized, ctx);
+    const logged = recordPcAction({
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      parameters: validation.normalized,
+      status: outcome.ok ? 'executed' : 'failed',
+      confirmationState: params.skipConfirmation ? 'approved' : 'none',
+      resultSummary: outcome.resultSummary,
+      errorMessage: outcome.error || '',
+      bengaliResponse: outcome.bengaliResponse,
+      source: params.source,
+    });
+
+    return {
+      ok: outcome.ok,
+      status: outcome.ok ? 'executed' : 'failed',
+      actionId: logged.id,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: outcome.emotion,
+      bengaliResponse: outcome.bengaliResponse,
+      usedAiRouter: params.usedAiRouter,
+      data: outcome.data,
+      error: outcome.error,
+    };
+  } catch (err) {
+    const errText = err instanceof Error ? err.message : 'Execution failed.';
+    const logged = recordPcAction({
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      parameters: validation.normalized,
+      status: 'failed',
+      errorMessage: errText,
+      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+      source: params.source,
+    });
+    return {
+      ok: false,
+      status: 'failed',
+      actionId: logged.id,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'sad',
+      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+      error: errText,
+    };
+  }
+}
+
+export async function resolvePendingPcConfirmation(params: {
+  confirmationId: string;
+  approved: boolean;
+}): Promise<PcControlCommandResponse> {
+  const pending = consumePendingConfirmation(params.confirmationId);
+  if (!pending) {
+    return {
+      ok: false,
+      status: 'failed',
+      intent: 'CONFIRM_ACTION',
+      riskLevel: 'medium',
+      emotion: 'thinking',
+      bengaliResponse: 'এই অনুমতির অনুরোধটির মেয়াদ শেষ হয়ে গেছে বা পাওয়া যায়নি।',
+      error: 'Confirmation token expired or not found.',
+    };
+  }
+
+  if (!params.approved) {
+    const msg = 'ঠিক আছে, কাজটা বাতিল করে দিয়েছি।';
+    updatePcAction(pending.actionId, {
+      status: 'rejected',
+      confirmationState: 'denied',
+      resultSummary: 'Rejected by user',
+      bengaliResponse: msg,
+    });
+    return {
+      ok: true,
+      status: 'rejected',
+      actionId: pending.actionId,
+      toolName: pending.toolName,
+      intent: pending.intent,
+      riskLevel: pending.riskLevel,
+      emotion: 'caring',
+      bengaliResponse: msg,
+    };
+  }
+
+  if (isEmergencyStopped()) {
+    updatePcAction(pending.actionId, {
+      status: 'aborted',
+      confirmationState: 'denied',
+      errorMessage: 'Emergency stop active',
+      bengaliResponse: 'জরুরি স্টপ চালু থাকায় কাজটি চালানো হয়নি।',
+    });
+    return {
+      ok: false,
+      status: 'aborted',
+      actionId: pending.actionId,
+      toolName: pending.toolName,
+      intent: pending.intent,
+      riskLevel: pending.riskLevel,
+      emotion: 'sad',
+      bengaliResponse: 'জরুরি স্টপ চালু থাকায় কাজটি চালানো হয়নি।',
+    };
+  }
+
+  const tool = TOOL_MAP.get(pending.toolName);
+  if (!tool) {
+    return {
+      ok: false,
+      status: 'failed',
+      intent: pending.intent,
+      riskLevel: pending.riskLevel,
+      emotion: 'sad',
+      bengaliResponse: 'টুলটি পাওয়া যায়নি।',
+    };
+  }
+
+  const settings = getSettings();
+  const ctx: PcToolContext = {
+    approvedFolders: settings.approved_folders || [],
+    allowScreenVisionUpload: Boolean(settings.pc_control?.allowScreenVisionUpload),
+    source: pending.source,
+    signal: getAutomationAbortSignal(),
+  };
+
+  try {
+    const outcome = await tool.execute(pending.parameters, ctx);
+    updatePcAction(pending.actionId, {
+      status: outcome.ok ? 'confirmed' : 'failed',
+      confirmationState: 'approved',
+      resultSummary: outcome.resultSummary,
+      errorMessage: outcome.error || '',
+      bengaliResponse: outcome.bengaliResponse,
+    });
+    return {
+      ok: outcome.ok,
+      status: outcome.ok ? 'confirmed' : 'failed',
+      actionId: pending.actionId,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: outcome.emotion,
+      bengaliResponse: outcome.bengaliResponse,
+      data: outcome.data,
+      error: outcome.error,
+    };
+  } catch (err) {
+    const errText = err instanceof Error ? err.message : 'Execution error';
+    updatePcAction(pending.actionId, {
+      status: 'failed',
+      confirmationState: 'approved',
+      errorMessage: errText,
+      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+    });
+    return {
+      ok: false,
+      status: 'failed',
+      actionId: pending.actionId,
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'sad',
+      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+      error: errText,
+    };
+  }
+}

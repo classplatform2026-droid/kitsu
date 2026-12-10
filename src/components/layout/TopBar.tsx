@@ -9,6 +9,7 @@ interface TopBarProps {
 const PAGE_TITLES: Record<NavPage, string> = {
   dashboard: 'Dashboard',
   chat: 'AI Chat',
+  pc_control: 'PC Control',
   history: 'Chat History',
   memory: 'Memory Manager',
   studio: 'Character Studio',

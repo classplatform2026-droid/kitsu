@@ -241,6 +241,61 @@ export function SettingsPage() {
             </span>
           </button>
         </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-[#2C3340]">
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({
+                pc_control: {
+                  enabled: !(settings.pc_control?.enabled ?? true),
+                  wakeWordEnabled: settings.pc_control?.wakeWordEnabled ?? false,
+                  wakeWord: settings.pc_control?.wakeWord || 'kitsu',
+                  allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
+                  logRetentionDays: settings.pc_control?.logRetentionDays ?? 30,
+                },
+              })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Windows Voice PC Control</span>
+            <span
+              className={
+                settings.pc_control?.enabled !== false
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
+              }
+            >
+              {settings.pc_control?.enabled !== false ? 'Enabled' : 'Disabled'}
+            </span>
+          </button>
+
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-2 text-xs">
+            <label htmlFor="pc-log-retention" className="text-[#E8F0FF]">
+              PC Control Log Retention
+            </label>
+            <select
+              id="pc-log-retention"
+              value={settings.pc_control?.logRetentionDays ?? 30}
+              onChange={(e) =>
+                void updateAppSettings({
+                  pc_control: {
+                    enabled: settings.pc_control?.enabled ?? true,
+                    wakeWordEnabled: settings.pc_control?.wakeWordEnabled ?? false,
+                    wakeWord: settings.pc_control?.wakeWord || 'kitsu',
+                    allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
+                    logRetentionDays: Number(e.target.value) || 30,
+                  },
+                })
+              }
+              className="rounded border border-[#2C3340] bg-[#111318] px-2 py-1 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+            >
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+              <option value={90}>90 days</option>
+            </select>
+          </div>
+        </div>
       </section>
 
       {/* Approved Folders for Safe File Access */}

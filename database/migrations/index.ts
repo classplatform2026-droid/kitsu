@@ -296,4 +296,258 @@ export const migrations: Migration[] = [
       `).run(nowIso);
     },
   },
+  {
+    version: 4,
+    name: 'gemini_only_auto_model',
+    up: (db, nowIso) => {
+      db.prepare("DELETE FROM ai_providers WHERE type != 'gemini'").run();
+      db.prepare(
+        "UPDATE ai_providers SET name = 'Built-in Server Key', model = 'auto', updated_at = ? WHERE id = 'provider-gemini-default'"
+      ).run(nowIso);
+      db.prepare(
+        "UPDATE ai_providers SET model = 'auto', updated_at = ? WHERE type = 'gemini'"
+      ).run(nowIso);
+      db.prepare(`
+        INSERT INTO settings (key, value, updated_at) VALUES ('auto_failover', 'true', ?)
+        ON CONFLICT(key) DO UPDATE SET value = 'true', updated_at = excluded.updated_at
+      `).run(nowIso);
+    },
+  },
+  {
+    version: 5,
+    name: 'unlimited_custom_voice_default',
+    up: (db, nowIso) => {
+      const row = db.prepare("SELECT value FROM settings WHERE key = 'voice'").get() as
+        | { value: string }
+        | undefined;
+      if (row?.value) {
+        try {
+          const parsed = JSON.parse(row.value) as Record<string, unknown>;
+          if (!parsed.voiceEngine || parsed.voiceEngine === 'kitsu_neural') {
+            parsed.voiceEngine = 'kitsu_custom';
+            db.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = 'voice'").run(
+              JSON.stringify(parsed),
+              nowIso
+            );
+          }
+        } catch {
+          // ignore malformed voice JSON
+        }
+      }
+    },
+  },
+  {
+    version: 6,
+    name: 'human_like_memory_system',
+    up: (db, nowIso) => {
+      const memCols = db.prepare('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
+      const memColNames = new Set(memCols.map((c) => c.name));
+
+      const addCol = (col: string, defSql: string) => {
+        if (!memColNames.has(col)) {
+          db.exec(`ALTER TABLE memories ADD COLUMN ${col} ${defSql};`);
+        }
+      };
+
+      addCol('memory_type', "TEXT NOT NULL DEFAULT 'long_term'");
+      addCol('importance', 'INTEGER NOT NULL DEFAULT 5');
+      addCol('confidence', 'REAL NOT NULL DEFAULT 0.85');
+      addCol('topic', "TEXT NOT NULL DEFAULT 'general'");
+      addCol('emotional_valence', "TEXT NOT NULL DEFAULT 'neutral'");
+      addCol('is_sensitive', 'INTEGER NOT NULL DEFAULT 0');
+      addCol('consent_status', "TEXT NOT NULL DEFAULT 'approved'");
+      addCol('expires_at', 'TEXT');
+      addCol('last_accessed_at', 'TEXT');
+      addCol('access_count', 'INTEGER NOT NULL DEFAULT 0');
+      addCol('content_hash', "TEXT NOT NULL DEFAULT ''");
+      addCol('is_archived', 'INTEGER NOT NULL DEFAULT 0');
+
+      db.exec(`
+        UPDATE memories
+        SET memory_type = CASE category
+          WHEN 'user_preferences' THEN 'personal'
+          WHEN 'important_instructions' THEN 'long_term'
+          WHEN 'ongoing_projects' THEN 'long_term'
+          WHEN 'conversation_facts' THEN 'episodic'
+          ELSE 'long_term'
+        END
+        WHERE memory_type = 'long_term';
+
+        CREATE INDEX IF NOT EXISTS idx_memories_type ON memories(memory_type, is_enabled, is_archived);
+        CREATE INDEX IF NOT EXISTS idx_memories_importance ON memories(importance DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_memories_topic ON memories(topic);
+        CREATE INDEX IF NOT EXISTS idx_memories_source_conv ON memories(source_conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(content_hash);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+          memory_id UNINDEXED,
+          title,
+          content,
+          tags,
+          topic
+        );
+
+        CREATE TABLE IF NOT EXISTS memory_links (
+          id TEXT PRIMARY KEY,
+          source_memory_id TEXT NOT NULL,
+          target_memory_id TEXT NOT NULL,
+          relation_type TEXT NOT NULL CHECK(relation_type IN ('related_to', 'updates', 'supports', 'contradicts', 'part_of', 'emotional_context')),
+          strength REAL NOT NULL DEFAULT 0.7,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (source_memory_id) REFERENCES memories(id) ON DELETE CASCADE,
+          FOREIGN KEY (target_memory_id) REFERENCES memories(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_links_src ON memory_links(source_memory_id);
+        CREATE INDEX IF NOT EXISTS idx_memory_links_tgt ON memory_links(target_memory_id);
+
+        CREATE TABLE IF NOT EXISTS memory_events (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT,
+          event_type TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          emotion TEXT NOT NULL DEFAULT 'neutral',
+          importance INTEGER NOT NULL DEFAULT 5,
+          event_date TEXT NOT NULL,
+          source_message_id TEXT,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_events_conv ON memory_events(conversation_id, event_date DESC);
+
+        CREATE TABLE IF NOT EXISTS memory_summaries (
+          id TEXT PRIMARY KEY,
+          level TEXT NOT NULL CHECK(level IN ('conversation', 'topic', 'long_term')),
+          scope_key TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary_text TEXT NOT NULL,
+          source_hash TEXT NOT NULL DEFAULT '',
+          source_refs_json TEXT NOT NULL DEFAULT '[]',
+          token_estimate INTEGER NOT NULL DEFAULT 0,
+          is_dirty INTEGER NOT NULL DEFAULT 0,
+          generated_by TEXT NOT NULL DEFAULT 'local',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_summaries_unique ON memory_summaries(level, scope_key);
+        CREATE INDEX IF NOT EXISTS idx_memory_summaries_level ON memory_summaries(level, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS memory_topics (
+          id TEXT PRIMARY KEY,
+          slug TEXT UNIQUE NOT NULL,
+          label TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          memory_count INTEGER NOT NULL DEFAULT 0,
+          importance INTEGER NOT NULL DEFAULT 5,
+          last_active_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_topics_slug ON memory_topics(slug);
+
+        CREATE TABLE IF NOT EXISTS memory_processing_queue (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT,
+          message_id TEXT UNIQUE NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('pending', 'processed_local', 'queued_ai', 'processed_ai', 'skipped', 'failed')),
+          reason TEXT NOT NULL DEFAULT '',
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          processed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_queue_status ON memory_processing_queue(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS memory_permissions (
+          scope TEXT PRIMARY KEY,
+          allowed INTEGER NOT NULL DEFAULT 1,
+          requires_confirmation INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS memory_audit_logs (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          details_json TEXT NOT NULL DEFAULT '{}',
+          retrieved_count INTEGER NOT NULL DEFAULT 0,
+          context_tokens_est INTEGER NOT NULL DEFAULT 0,
+          measured_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+          measured_completion_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_hit INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_audit_created ON memory_audit_logs(created_at DESC, operation);
+      `);
+
+      const defaultPermissions = [
+        { scope: 'working', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'episodic', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'personal', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'emotional', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'associative', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'long_term', allowed: 1, requiresConfirmation: 0 },
+        { scope: 'sensitive_pii', allowed: 0, requiresConfirmation: 1 },
+      ];
+      const insertPerm = db.prepare(`
+        INSERT OR IGNORE INTO memory_permissions (scope, allowed, requires_confirmation, updated_at)
+        VALUES (?, ?, ?, ?)
+      `);
+      for (const p of defaultPermissions) {
+        insertPerm.run(p.scope, p.allowed, p.requiresConfirmation, nowIso);
+      }
+
+      db.prepare(`
+        INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('memory_context_budget', '240', ?)
+      `).run(nowIso);
+
+      // Backfill existing memories into FTS5 index
+      db.exec('DELETE FROM memories_fts;');
+      const existingMemories = db
+        .prepare('SELECT id, title, content, tags, topic FROM memories')
+        .all() as Array<{ id: string; title: string; content: string; tags: string; topic: string }>;
+      const insertFts = db.prepare(
+        'INSERT INTO memories_fts (memory_id, title, content, tags, topic) VALUES (?, ?, ?, ?, ?)'
+      );
+      for (const m of existingMemories) {
+        insertFts.run(m.id, m.title, m.content, m.tags, m.topic || 'general');
+      }
+    },
+  },
+  {
+    version: 7,
+    name: 'pc_control_actions_and_settings',
+    up: (db, nowIso) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS pc_control_actions (
+          id TEXT PRIMARY KEY,
+          tool_name TEXT NOT NULL,
+          intent TEXT NOT NULL,
+          risk_level TEXT NOT NULL CHECK(risk_level IN ('low', 'medium', 'high')),
+          parameters_json TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL CHECK(status IN ('executed', 'pending_confirmation', 'confirmed', 'rejected', 'failed', 'aborted')),
+          confirmation_state TEXT NOT NULL DEFAULT 'none' CHECK(confirmation_state IN ('none', 'pending', 'approved', 'denied')),
+          result_summary TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          bengali_response TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'voice' CHECK(source IN ('voice', 'chat', 'ui')),
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pc_actions_created ON pc_control_actions(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_pc_actions_status ON pc_control_actions(status, created_at DESC);
+      `);
+
+      db.prepare(`
+        INSERT OR IGNORE INTO settings (key, value, updated_at)
+        VALUES ('pc_control', ?, ?)
+      `).run(
+        JSON.stringify({
+          enabled: true,
+          wakeWordEnabled: false,
+          wakeWord: 'kitsu',
+          allowScreenVisionUpload: false,
+          logRetentionDays: 30,
+        }),
+        nowIso
+      );
+    },
+  },
 ];

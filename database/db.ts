@@ -13,8 +13,22 @@ import type {
   ChatMessage,
   Conversation,
   KitsuEmotion,
+  MemoryAuditLog,
   MemoryCategory,
+  MemoryConsentStatus,
+  MemoryDiagnostics,
+  MemoryEvent,
   MemoryItem,
+  MemoryLayerType,
+  MemoryLink,
+  MemoryPermission,
+  MemorySummary,
+  MemoryTopic,
+  PcActionRecord,
+  PcActionStatus,
+  PcConfirmationState,
+  PcControlSettings,
+  PcRiskLevel,
   TokenUsageSummary,
 } from '../src/types/kitsu.ts';
 
@@ -306,30 +320,149 @@ export function deleteLastAssistantMessage(conversationId: string): void {
   }
 }
 
-// Memories
-export function listMemories(search?: string, category?: string): MemoryItem[] {
+// Memories & Human-Like Memory Store
+let memoryCacheRevision = 1;
+
+export function getMemoryRevision(): number {
+  return memoryCacheRevision;
+}
+
+export function bumpMemoryRevision(): void {
+  memoryCacheRevision += 1;
+}
+
+export function computeMemoryHash(title: string, content: string): string {
+  const normalized = `${title} ${content}`
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
+}
+
+export function inferMemoryLayerFromCategory(category: MemoryCategory): MemoryLayerType {
+  switch (category) {
+    case 'user_preferences':
+      return 'personal';
+    case 'conversation_facts':
+      return 'episodic';
+    case 'important_instructions':
+    case 'ongoing_projects':
+    case 'user_approved':
+    default:
+      return 'long_term';
+  }
+}
+
+function syncMemoryFtsRow(db: DatabaseSync, mem: MemoryItem): void {
+  db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(mem.id);
+  db.prepare(
+    'INSERT INTO memories_fts (memory_id, title, content, tags, topic) VALUES (?, ?, ?, ?, ?)'
+  ).run(mem.id, mem.title, mem.content, mem.tags || '', mem.topic || 'general');
+}
+
+function upsertMemoryTopicCount(db: DatabaseSync, topicSlug: string, nowIso: string): void {
+  const cleanSlug = (topicSlug || 'general')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-|-$/g, '') || 'general';
+  const label = cleanSlug
+    .split('-')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE topic = ? AND is_archived = 0')
+    .get(cleanSlug) as { cnt: number };
+
+  db.prepare(`
+    INSERT INTO memory_topics (id, slug, label, description, memory_count, importance, last_active_at, created_at, updated_at)
+    VALUES (?, ?, ?, '', ?, 5, ?, ?, ?)
+    ON CONFLICT(slug) DO UPDATE SET
+      memory_count = excluded.memory_count,
+      last_active_at = excluded.last_active_at,
+      updated_at = excluded.updated_at
+  `).run(crypto.randomUUID(), cleanSlug, label, countRow.cnt, nowIso, nowIso, nowIso);
+}
+
+const MEMORY_SELECT_COLS = `
+  id, category, memory_type, title, content, tags,
+  importance, confidence, topic, emotional_valence,
+  is_sensitive, consent_status, expires_at, last_accessed_at,
+  access_count, is_archived, is_enabled, source_conversation_id,
+  created_at, updated_at
+`;
+
+export function listMemories(search?: string, category?: string, memoryType?: string): MemoryItem[] {
   const db = getDb();
   const q = search?.trim() ? `%${search.trim()}%` : null;
   const cat = category && category !== 'all' ? category : null;
+  const layer = memoryType && memoryType !== 'all' ? memoryType : null;
   return db
     .prepare(
       `
-      SELECT id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at
+      SELECT ${MEMORY_SELECT_COLS}
       FROM memories
-      WHERE (? IS NULL OR category = ?)
-        AND (? IS NULL OR title LIKE ? OR content LIKE ? OR tags LIKE ?)
-      ORDER BY updated_at DESC
+      WHERE is_archived = 0
+        AND (? IS NULL OR category = ?)
+        AND (? IS NULL OR memory_type = ?)
+        AND (? IS NULL OR title LIKE ? OR content LIKE ? OR tags LIKE ? OR topic LIKE ?)
+      ORDER BY importance DESC, updated_at DESC
     `
     )
-    .all(cat, cat, q, q, q, q) as unknown as MemoryItem[];
+    .all(cat, cat, layer, layer, q, q, q, q, q) as unknown as MemoryItem[];
+}
+
+export function searchMemoriesFts(queryText: string, limit = 16): Array<MemoryItem & { fts_rank: number }> {
+  const db = getDb();
+  const terms = queryText
+    .toLowerCase()
+    .split(/\s+/)
+    .map((t) => t.replace(/[^\p{L}\p{N}_]/gu, ''))
+    .filter((t) => t.length >= 2)
+    .slice(0, 10);
+
+  if (terms.length === 0) return [];
+  const ftsQuery = terms.map((t) => `"${t}"*`).join(' OR ');
+
+  try {
+    return db
+      .prepare(
+        `
+        SELECT m.id, m.category, m.memory_type, m.title, m.content, m.tags,
+               m.importance, m.confidence, m.topic, m.emotional_valence,
+               m.is_sensitive, m.consent_status, m.expires_at, m.last_accessed_at,
+               m.access_count, m.is_archived, m.is_enabled, m.source_conversation_id,
+               m.created_at, m.updated_at,
+               bm25(memories_fts) AS fts_rank
+        FROM memories_fts f
+        JOIN memories m ON m.id = f.memory_id
+        WHERE memories_fts MATCH ?
+          AND m.is_enabled = 1
+          AND m.is_archived = 0
+          AND m.consent_status = 'approved'
+        ORDER BY fts_rank ASC, m.importance DESC
+        LIMIT ?
+      `
+      )
+      .all(ftsQuery, limit) as unknown as Array<MemoryItem & { fts_rank: number }>;
+  } catch {
+    return [];
+  }
 }
 
 export function findRelevantMemories(queryText: string, limit = 5): MemoryItem[] {
   const db = getDb();
+  const ftsHits = searchMemoriesFts(queryText, limit * 2);
+  if (ftsHits.length > 0) {
+    return ftsHits.slice(0, limit);
+  }
   const enabled = db
     .prepare(
-      `SELECT id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at
-       FROM memories WHERE is_enabled = 1 ORDER BY updated_at DESC`
+      `SELECT ${MEMORY_SELECT_COLS}
+       FROM memories
+       WHERE is_enabled = 1 AND is_archived = 0 AND consent_status = 'approved'
+       ORDER BY importance DESC, updated_at DESC
+       LIMIT 60`
     )
     .all() as unknown as MemoryItem[];
 
@@ -341,7 +474,7 @@ export function findRelevantMemories(queryText: string, limit = 5): MemoryItem[]
     .filter((t) => t.length >= 2);
 
   const scored = enabled.map((item) => {
-    const haystack = `${item.title} ${item.content} ${item.tags}`.toLowerCase();
+    const haystack = `${item.title} ${item.content} ${item.tags} ${item.topic || ''}`.toLowerCase();
     let score = item.category === 'important_instructions' ? 2 : 0;
     for (const tok of tokens) {
       if (haystack.includes(tok)) score += 3;
@@ -358,65 +491,523 @@ export function findRelevantMemories(queryText: string, limit = 5): MemoryItem[]
 
 export function createMemory(input: {
   category: MemoryCategory;
+  memory_type?: MemoryLayerType;
   title: string;
   content: string;
   tags?: string;
+  importance?: number;
+  confidence?: number;
+  topic?: string;
+  emotional_valence?: string;
+  is_sensitive?: boolean;
+  consent_status?: MemoryConsentStatus;
+  expires_at?: string | null;
   isEnabled?: boolean;
   sourceConversationId?: string | null;
 }): MemoryItem {
   const db = getDb();
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
+  const cleanTitle = input.title.trim().slice(0, 120);
+  const cleanContent = input.content.trim().slice(0, 2000);
+  const cleanTags = (input.tags || '').trim().slice(0, 200);
+  const cleanTopic =
+    (input.topic || 'general')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60) || 'general';
+  const memType = input.memory_type ?? inferMemoryLayerFromCategory(input.category);
+  const importance = Math.min(10, Math.max(1, Math.round(input.importance ?? 5)));
+  const confidence = Math.min(1, Math.max(0.1, Number(input.confidence ?? 0.85)));
   const isEnabled = input.isEnabled === false ? 0 : 1;
+  const isSensitive = input.is_sensitive ? 1 : 0;
+  const consentStatus = input.consent_status ?? 'approved';
+  const contentHash = computeMemoryHash(cleanTitle, cleanContent);
+
   db.prepare(`
-    INSERT INTO memories (id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO memories (
+      id, category, memory_type, title, content, tags,
+      importance, confidence, topic, emotional_valence,
+      is_sensitive, consent_status, expires_at, content_hash,
+      is_enabled, source_conversation_id, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     input.category,
-    input.title.trim().slice(0, 120),
-    input.content.trim().slice(0, 2000),
-    (input.tags || '').trim().slice(0, 200),
+    memType,
+    cleanTitle,
+    cleanContent,
+    cleanTags,
+    importance,
+    confidence,
+    cleanTopic,
+    input.emotional_valence || 'neutral',
+    isSensitive,
+    consentStatus,
+    input.expires_at ?? null,
+    contentHash,
     isEnabled,
     input.sourceConversationId ?? null,
     now,
     now
   );
-  return db
-    .prepare('SELECT id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at FROM memories WHERE id = ?')
+
+  const created = db
+    .prepare(`SELECT ${MEMORY_SELECT_COLS} FROM memories WHERE id = ?`)
     .get(id) as unknown as MemoryItem;
+  syncMemoryFtsRow(db, created);
+  upsertMemoryTopicCount(db, cleanTopic, now);
+  bumpMemoryRevision();
+  return created;
 }
 
 export function updateMemory(
   id: string,
-  updates: Partial<{ category: MemoryCategory; title: string; content: string; tags: string; is_enabled: number }>
+  updates: Partial<{
+    category: MemoryCategory;
+    memory_type: MemoryLayerType;
+    title: string;
+    content: string;
+    tags: string;
+    importance: number;
+    confidence: number;
+    topic: string;
+    emotional_valence: string;
+    consent_status: MemoryConsentStatus;
+    is_archived: number;
+    is_enabled: number;
+  }>
 ): MemoryItem | null {
   const db = getDb();
   const existing = db
-    .prepare('SELECT id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at FROM memories WHERE id = ?')
+    .prepare(`SELECT ${MEMORY_SELECT_COLS} FROM memories WHERE id = ?`)
     .get(id) as unknown as MemoryItem | undefined;
   if (!existing) return null;
   const now = new Date().toISOString();
+  const nextTitle = (updates.title ?? existing.title).trim().slice(0, 120);
+  const nextContent = (updates.content ?? existing.content).trim().slice(0, 2000);
+  const nextTags = (updates.tags ?? existing.tags).trim().slice(0, 200);
+  const nextTopic =
+    (updates.topic ?? existing.topic ?? 'general')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60) || 'general';
+  const nextHash = computeMemoryHash(nextTitle, nextContent);
+
   db.prepare(`
-    UPDATE memories SET category = ?, title = ?, content = ?, tags = ?, is_enabled = ?, updated_at = ? WHERE id = ?
+    UPDATE memories
+    SET category = ?, memory_type = ?, title = ?, content = ?, tags = ?,
+        importance = ?, confidence = ?, topic = ?, emotional_valence = ?,
+        consent_status = ?, is_archived = ?, is_enabled = ?, content_hash = ?, updated_at = ?
+    WHERE id = ?
   `).run(
     updates.category ?? existing.category,
-    (updates.title ?? existing.title).trim().slice(0, 120),
-    (updates.content ?? existing.content).trim().slice(0, 2000),
-    (updates.tags ?? existing.tags).trim().slice(0, 200),
+    updates.memory_type ?? existing.memory_type ?? inferMemoryLayerFromCategory(updates.category ?? existing.category),
+    nextTitle,
+    nextContent,
+    nextTags,
+    Math.min(10, Math.max(1, Math.round(updates.importance ?? existing.importance ?? 5))),
+    Math.min(1, Math.max(0.1, Number(updates.confidence ?? existing.confidence ?? 0.85))),
+    nextTopic,
+    updates.emotional_valence ?? existing.emotional_valence ?? 'neutral',
+    updates.consent_status ?? existing.consent_status ?? 'approved',
+    updates.is_archived ?? existing.is_archived ?? 0,
     updates.is_enabled ?? existing.is_enabled,
+    nextHash,
     now,
     id
   );
-  return db
-    .prepare('SELECT id, category, title, content, tags, is_enabled, source_conversation_id, created_at, updated_at FROM memories WHERE id = ?')
+
+  const updated = db
+    .prepare(`SELECT ${MEMORY_SELECT_COLS} FROM memories WHERE id = ?`)
     .get(id) as unknown as MemoryItem;
+  syncMemoryFtsRow(db, updated);
+  upsertMemoryTopicCount(db, nextTopic, now);
+  bumpMemoryRevision();
+  return updated;
 }
 
 export function deleteMemory(id: string): boolean {
   const db = getDb();
+  const existing = db.prepare('SELECT topic FROM memories WHERE id = ?').get(id) as { topic?: string } | undefined;
+  db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(id);
   const res = db.prepare('DELETE FROM memories WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+  if (Number(res.changes) > 0) {
+    if (existing?.topic) {
+      upsertMemoryTopicCount(db, existing.topic, new Date().toISOString());
+    }
+    bumpMemoryRevision();
+    return true;
+  }
+  return false;
+}
+
+export function clearAllMemories(): number {
+  const db = getDb();
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM memories').get() as { cnt: number };
+  db.exec(`
+    DELETE FROM memory_links;
+    DELETE FROM memories_fts;
+    DELETE FROM memories;
+    DELETE FROM memory_events;
+    DELETE FROM memory_summaries;
+    DELETE FROM memory_topics;
+    DELETE FROM memory_processing_queue;
+  `);
+  recordMemoryAudit({
+    operation: 'purge',
+    details: { clearedMemories: countRow.cnt },
+  });
+  bumpMemoryRevision();
+  return countRow.cnt;
+}
+
+export function touchMemoryAccess(memoryIds: string[]): void {
+  if (memoryIds.length === 0) return;
+  const db = getDb();
+  const now = new Date().toISOString();
+  const stmt = db.prepare(
+    'UPDATE memories SET last_accessed_at = ?, access_count = access_count + 1 WHERE id = ?'
+  );
+  for (const id of memoryIds) {
+    stmt.run(now, id);
+  }
+}
+
+export function createMemoryLink(params: {
+  sourceMemoryId: string;
+  targetMemoryId: string;
+  relationType: MemoryLink['relation_type'];
+  strength?: number;
+}): MemoryLink | null {
+  if (params.sourceMemoryId === params.targetMemoryId) return null;
+  const db = getDb();
+  const existing = db
+    .prepare(
+      `SELECT id, source_memory_id, target_memory_id, relation_type, strength, created_at
+       FROM memory_links
+       WHERE source_memory_id = ? AND target_memory_id = ? AND relation_type = ?`
+    )
+    .get(params.sourceMemoryId, params.targetMemoryId, params.relationType) as unknown as MemoryLink | undefined;
+  if (existing) return existing;
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const strength = Math.min(1, Math.max(0.1, params.strength ?? 0.75));
+  db.prepare(`
+    INSERT INTO memory_links (id, source_memory_id, target_memory_id, relation_type, strength, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, params.sourceMemoryId, params.targetMemoryId, params.relationType, strength, now);
+  bumpMemoryRevision();
+  return {
+    id,
+    source_memory_id: params.sourceMemoryId,
+    target_memory_id: params.targetMemoryId,
+    relation_type: params.relationType,
+    strength,
+    created_at: now,
+  };
+}
+
+export function listMemoryLinks(limit = 80): MemoryLink[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT l.id, l.source_memory_id, l.target_memory_id, l.relation_type, l.strength, l.created_at,
+              ms.title AS source_title, mt.title AS target_title
+       FROM memory_links l
+       LEFT JOIN memories ms ON ms.id = l.source_memory_id
+       LEFT JOIN memories mt ON mt.id = l.target_memory_id
+       ORDER BY l.created_at DESC
+       LIMIT ?`
+    )
+    .all(limit) as unknown as MemoryLink[];
+}
+
+export function recordMemoryEvent(params: {
+  conversationId?: string | null;
+  eventType: string;
+  summary: string;
+  emotion?: KitsuEmotion;
+  importance?: number;
+  eventDate?: string;
+  sourceMessageId?: string | null;
+}): MemoryEvent {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const eventDate = params.eventDate || now.slice(0, 10);
+  const emotion = params.emotion || 'neutral';
+  const importance = Math.min(10, Math.max(1, Math.round(params.importance ?? 5)));
+  db.prepare(`
+    INSERT INTO memory_events (id, conversation_id, event_type, summary, emotion, importance, event_date, source_message_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    params.conversationId ?? null,
+    params.eventType.slice(0, 60),
+    params.summary.trim().slice(0, 500),
+    emotion,
+    importance,
+    eventDate,
+    params.sourceMessageId ?? null,
+    now
+  );
+  return {
+    id,
+    conversation_id: params.conversationId ?? null,
+    event_type: params.eventType,
+    summary: params.summary.trim().slice(0, 500),
+    emotion,
+    importance,
+    event_date: eventDate,
+    source_message_id: params.sourceMessageId ?? null,
+    created_at: now,
+  };
+}
+
+export function listMemoryEvents(limit = 50): MemoryEvent[] {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM memory_events ORDER BY event_date DESC, created_at DESC LIMIT ?')
+    .all(limit) as unknown as MemoryEvent[];
+}
+
+export function listMemorySummaries(level?: MemorySummary['level']): MemorySummary[] {
+  const db = getDb();
+  if (level) {
+    return db
+      .prepare('SELECT * FROM memory_summaries WHERE level = ? ORDER BY updated_at DESC')
+      .all(level) as unknown as MemorySummary[];
+  }
+  return db.prepare('SELECT * FROM memory_summaries ORDER BY level ASC, updated_at DESC').all() as unknown as MemorySummary[];
+}
+
+export function listMemoryTopics(): MemoryTopic[] {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM memory_topics ORDER BY memory_count DESC, last_active_at DESC')
+    .all() as unknown as MemoryTopic[];
+}
+
+export function listMemoryPermissions(): MemoryPermission[] {
+  const db = getDb();
+  return db.prepare('SELECT * FROM memory_permissions ORDER BY scope ASC').all() as unknown as MemoryPermission[];
+}
+
+export function updateMemoryPermission(
+  scope: string,
+  updates: { allowed?: boolean; requires_confirmation?: boolean }
+): MemoryPermission | null {
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT * FROM memory_permissions WHERE scope = ?')
+    .get(scope) as unknown as MemoryPermission | undefined;
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  const allowed = typeof updates.allowed === 'boolean' ? (updates.allowed ? 1 : 0) : existing.allowed;
+  const requiresConf =
+    typeof updates.requires_confirmation === 'boolean'
+      ? updates.requires_confirmation
+        ? 1
+        : 0
+      : existing.requires_confirmation;
+  db.prepare(
+    'UPDATE memory_permissions SET allowed = ?, requires_confirmation = ?, updated_at = ? WHERE scope = ?'
+  ).run(allowed, requiresConf, now, scope);
+  recordMemoryAudit({
+    operation: 'permission_change',
+    details: { scope, allowed: Boolean(allowed), requires_confirmation: Boolean(requiresConf) },
+  });
+  bumpMemoryRevision();
+  return db
+    .prepare('SELECT * FROM memory_permissions WHERE scope = ?')
+    .get(scope) as unknown as MemoryPermission;
+}
+
+export function isMemoryScopeAllowed(scope: string): { allowed: boolean; requiresConfirmation: boolean } {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT allowed, requires_confirmation FROM memory_permissions WHERE scope = ?')
+    .get(scope) as { allowed: number; requires_confirmation: number } | undefined;
+  if (!row) return { allowed: true, requiresConfirmation: false };
+  return {
+    allowed: row.allowed === 1,
+    requiresConfirmation: row.requires_confirmation === 1,
+  };
+}
+
+export function recordMemoryAudit(params: {
+  operation: string;
+  details?: Record<string, unknown>;
+  retrievedCount?: number;
+  contextTokensEst?: number;
+  measuredPromptTokens?: number;
+  measuredCompletionTokens?: number;
+  cacheHit?: boolean;
+}): void {
+  try {
+    const db = getDb();
+    db.prepare(`
+      INSERT INTO memory_audit_logs (
+        id, operation, details_json, retrieved_count, context_tokens_est,
+        measured_prompt_tokens, measured_completion_tokens, cache_hit, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.randomUUID(),
+      params.operation,
+      JSON.stringify(params.details || {}),
+      params.retrievedCount ?? 0,
+      params.contextTokensEst ?? 0,
+      params.measuredPromptTokens ?? 0,
+      params.measuredCompletionTokens ?? 0,
+      params.cacheHit ? 1 : 0,
+      new Date().toISOString()
+    );
+  } catch {
+    // avoid cascading errors from audit logging
+  }
+}
+
+export function exportAllMemoryData(): {
+  exportedAt: string;
+  memories: MemoryItem[];
+  links: MemoryLink[];
+  events: MemoryEvent[];
+  summaries: MemorySummary[];
+  topics: MemoryTopic[];
+  permissions: MemoryPermission[];
+} {
+  const db = getDb();
+  const memories = db
+    .prepare(`SELECT ${MEMORY_SELECT_COLS} FROM memories ORDER BY created_at ASC`)
+    .all() as unknown as MemoryItem[];
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    memories,
+    links: listMemoryLinks(500),
+    events: listMemoryEvents(500),
+    summaries: listMemorySummaries(),
+    topics: listMemoryTopics(),
+    permissions: listMemoryPermissions(),
+  };
+  recordMemoryAudit({
+    operation: 'export',
+    details: { memoryCount: memories.length },
+  });
+  return payload;
+}
+
+export function getMemoryDiagnostics(): MemoryDiagnostics {
+  const db = getDb();
+  const totalRow = db.prepare('SELECT COUNT(*) AS cnt FROM memories').get() as { cnt: number };
+  const activeRow = db
+    .prepare("SELECT COUNT(*) AS cnt FROM memories WHERE is_enabled = 1 AND is_archived = 0 AND consent_status = 'approved'")
+    .get() as { cnt: number };
+  const archivedRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE is_archived = 1')
+    .get() as { cnt: number };
+
+  const layerRows = db
+    .prepare('SELECT memory_type, COUNT(*) AS cnt FROM memories WHERE is_archived = 0 GROUP BY memory_type')
+    .all() as Array<{ memory_type: string; cnt: number }>;
+  const byLayer: Record<string, number> = {};
+  for (const r of layerRows) {
+    byLayer[r.memory_type || 'long_term'] = r.cnt;
+  }
+
+  const linksRow = db.prepare('SELECT COUNT(*) AS cnt FROM memory_links').get() as { cnt: number };
+  const eventsRow = db.prepare('SELECT COUNT(*) AS cnt FROM memory_events').get() as { cnt: number };
+  const summariesRow = db.prepare('SELECT COUNT(*) AS cnt FROM memory_summaries').get() as { cnt: number };
+
+  const queueRows = db
+    .prepare('SELECT status, COUNT(*) AS cnt FROM memory_processing_queue GROUP BY status')
+    .all() as Array<{ status: string; cnt: number }>;
+  const queueMap = new Map(queueRows.map((r) => [r.status, r.cnt]));
+
+  const retrievalStats = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS cnt,
+        COALESCE(AVG(retrieved_count), 0) AS avg_ret,
+        COALESCE(AVG(context_tokens_est), 0) AS avg_tok,
+        COALESCE(SUM(cache_hit), 0) AS hits
+       FROM memory_audit_logs
+       WHERE operation = 'retrieve'`
+    )
+    .get() as { cnt: number; avg_ret: number; avg_tok: number; hits: number };
+
+  const aiExtractRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(measured_prompt_tokens), 0) AS pt,
+              COALESCE(SUM(measured_completion_tokens), 0) AS ct
+       FROM memory_audit_logs WHERE operation = 'extract_ai'`
+    )
+    .get() as { cnt: number; pt: number; ct: number };
+
+  const aiSumRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt,
+              COALESCE(SUM(measured_prompt_tokens), 0) AS pt,
+              COALESCE(SUM(measured_completion_tokens), 0) AS ct
+       FROM memory_audit_logs WHERE operation = 'summarize'`
+    )
+    .get() as { cnt: number; pt: number; ct: number };
+
+  const byOperation = db
+    .prepare(
+      `SELECT operation,
+              COUNT(*) AS count,
+              COALESCE(SUM(measured_prompt_tokens + measured_completion_tokens), 0) AS measured_tokens,
+              COALESCE(SUM(context_tokens_est), 0) AS estimated_context_tokens
+       FROM memory_audit_logs
+       GROUP BY operation
+       ORDER BY count DESC`
+    )
+    .all() as MemoryDiagnostics['byOperation'];
+
+  const recentAudits = db
+    .prepare('SELECT * FROM memory_audit_logs ORDER BY created_at DESC LIMIT 20')
+    .all() as unknown as MemoryAuditLog[];
+
+  // Estimate tokens avoided by selective retrieval vs dumping all active memories on every retrieval
+  const allMemoriesCharsRow = db
+    .prepare("SELECT COALESCE(SUM(length(title) + length(content) + 16), 0) AS total_chars FROM memories WHERE is_enabled = 1 AND is_archived = 0")
+    .get() as { total_chars: number };
+  const fullDumpEstPerReq = Math.ceil((allMemoriesCharsRow.total_chars || 0) / 4);
+  const actualAvgPerReq = Math.round(retrievalStats.avg_tok || 0);
+  const estimatedTokensSaved =
+    retrievalStats.cnt > 0 && fullDumpEstPerReq > actualAvgPerReq
+      ? (fullDumpEstPerReq - actualAvgPerReq) * retrievalStats.cnt
+      : 0;
+
+  return {
+    totalMemories: totalRow.cnt,
+    activeMemories: activeRow.cnt,
+    archivedMemories: archivedRow.cnt,
+    byLayer,
+    linksCount: linksRow.cnt,
+    eventsCount: eventsRow.cnt,
+    summariesCount: summariesRow.cnt,
+    queuePending: (queueMap.get('pending') ?? 0) + (queueMap.get('queued_ai') ?? 0),
+    queueProcessedLocal: queueMap.get('processed_local') ?? 0,
+    queueProcessedAi: queueMap.get('processed_ai') ?? 0,
+    retrievalRequests: retrievalStats.cnt,
+    avgMemoriesRetrieved: Number((retrievalStats.avg_ret || 0).toFixed(2)),
+    avgContextTokensEstimated: Math.round(retrievalStats.avg_tok || 0),
+    cacheHitRatePct:
+      retrievalStats.cnt > 0 ? Math.round(((retrievalStats.hits || 0) / retrievalStats.cnt) * 100) : 0,
+    aiExtractionRequests: aiExtractRow.cnt,
+    aiSummarizationRequests: aiSumRow.cnt,
+    measuredPromptTokens: (aiExtractRow.pt || 0) + (aiSumRow.pt || 0),
+    measuredCompletionTokens: (aiExtractRow.ct || 0) + (aiSumRow.ct || 0),
+    estimatedTokensSaved,
+    byOperation,
+    recentAudits,
+  };
 }
 
 // AI Providers
@@ -441,7 +1032,7 @@ interface RawProviderRow {
 }
 
 function toSafeProvider(row: RawProviderRow): AIProviderConfig {
-  const usesServerEnv = row.type === 'gemini';
+  const usesServerEnv = row.id === 'provider-gemini-default';
   const hasServerKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
   const status =
     row.last_status === 'ok' || row.last_status === 'error' ? row.last_status : 'unknown';
@@ -450,10 +1041,14 @@ function toSafeProvider(row: RawProviderRow): AIProviderConfig {
     name: row.name,
     type: row.type,
     base_url: row.base_url,
-    api_key_preview: usesServerEnv ? (hasServerKey ? 'Server Secret Configured' : 'Server Secret Missing') : row.api_key_preview,
+    api_key_preview: usesServerEnv
+      ? hasServerKey
+        ? 'Server Secret Configured'
+        : 'Not Set'
+      : row.api_key_preview,
     has_api_key: usesServerEnv ? hasServerKey : Boolean(row.api_key_encrypted),
     uses_server_env: usesServerEnv,
-    model: row.model,
+    model: row.model || 'auto',
     temperature: row.temperature,
     max_tokens: row.max_tokens,
     is_active: row.is_active,
@@ -467,8 +1062,15 @@ function toSafeProvider(row: RawProviderRow): AIProviderConfig {
   };
 }
 
+function getRowApiKey(row: RawProviderRow): string {
+  if (row.id === 'provider-gemini-default') {
+    return (process.env.GEMINI_API_KEY || '').trim();
+  }
+  return decryptSecret(row.api_key_encrypted).trim();
+}
+
 function isProviderReadyForChain(row: RawProviderRow, decryptedApiKey: string): boolean {
-  if (row.type === 'gemini') {
+  if (row.id === 'provider-gemini-default') {
     return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
   }
   if (row.type === 'ollama') {
@@ -480,54 +1082,85 @@ function isProviderReadyForChain(row: RawProviderRow, decryptedApiKey: string): 
 export function listProviders(): AIProviderConfig[] {
   const db = getDb();
   const rows = db
-    .prepare('SELECT * FROM ai_providers ORDER BY is_active DESC, priority ASC, created_at ASC')
+    .prepare("SELECT * FROM ai_providers WHERE type = 'gemini' ORDER BY is_active DESC, priority ASC, created_at ASC")
     .all() as unknown as RawProviderRow[];
   return rows.map(toSafeProvider);
 }
 
 export function getActiveProviderRaw(): { config: AIProviderConfig; decryptedApiKey: string } | null {
   const db = getDb();
-  const row = (db.prepare('SELECT * FROM ai_providers WHERE is_active = 1 LIMIT 1').get() ??
-    db.prepare('SELECT * FROM ai_providers ORDER BY priority ASC, created_at ASC LIMIT 1').get()) as unknown as RawProviderRow | undefined;
-  if (!row) return null;
+  const rows = db
+    .prepare("SELECT * FROM ai_providers WHERE type = 'gemini' ORDER BY is_active DESC, priority ASC, created_at ASC")
+    .all() as unknown as RawProviderRow[];
+  if (rows.length === 0) return null;
+
+  const activeRow = rows.find((r) => r.is_active === 1);
+  if (activeRow && isProviderReadyForChain(activeRow, getRowApiKey(activeRow))) {
+    return { config: toSafeProvider(activeRow), decryptedApiKey: getRowApiKey(activeRow) };
+  }
+  const firstReady = rows.find((r) => isProviderReadyForChain(r, getRowApiKey(r)));
+  const chosen = firstReady ?? activeRow ?? rows[0];
   return {
-    config: toSafeProvider(row),
-    decryptedApiKey: row.type === 'gemini' ? process.env.GEMINI_API_KEY || '' : decryptSecret(row.api_key_encrypted),
+    config: toSafeProvider(chosen),
+    decryptedApiKey: getRowApiKey(chosen),
   };
 }
 
 export function getOrderedFailoverChain(includeBackups = true): Array<{ config: AIProviderConfig; decryptedApiKey: string }> {
   const db = getDb();
   const rows = db
-    .prepare('SELECT * FROM ai_providers ORDER BY is_active DESC, priority ASC, created_at ASC')
+    .prepare("SELECT * FROM ai_providers WHERE type = 'gemini' ORDER BY is_active DESC, priority ASC, created_at ASC")
     .all() as unknown as RawProviderRow[];
   if (rows.length === 0) return [];
 
-  const primary = rows.find((r) => r.is_active === 1) ?? rows[0];
-  const chain: Array<{ config: AIProviderConfig; decryptedApiKey: string }> = [
-    {
-      config: toSafeProvider(primary),
-      decryptedApiKey:
-        primary.type === 'gemini' ? process.env.GEMINI_API_KEY || '' : decryptSecret(primary.api_key_encrypted),
-    },
-  ];
+  const activeRow = rows.find((r) => r.is_active === 1) ?? rows[0];
+  const activeKey = getRowApiKey(activeRow);
+  const activeReady = isProviderReadyForChain(activeRow, activeKey);
 
-  if (!includeBackups) {
-    return chain;
+  const chain: Array<{ config: AIProviderConfig; decryptedApiKey: string }> = [];
+  if (activeReady) {
+    chain.push({ config: toSafeProvider(activeRow), decryptedApiKey: activeKey });
   }
 
-  for (const row of rows) {
-    if (row.id === primary.id) continue;
-    if ((row.failover_enabled ?? 1) !== 1) continue;
-    const key = row.type === 'gemini' ? process.env.GEMINI_API_KEY || '' : decryptSecret(row.api_key_encrypted);
-    if (!isProviderReadyForChain(row, key)) continue;
-    chain.push({
-      config: toSafeProvider(row),
-      decryptedApiKey: key,
-    });
+  if (includeBackups || !activeReady) {
+    for (const row of rows) {
+      if (row.id === activeRow.id) continue;
+      if (activeReady && (row.failover_enabled ?? 1) !== 1) continue;
+      const key = getRowApiKey(row);
+      if (!isProviderReadyForChain(row, key)) continue;
+      chain.push({
+        config: toSafeProvider(row),
+        decryptedApiKey: key,
+      });
+      if (!includeBackups && !activeReady) {
+        break;
+      }
+    }
+  }
+
+  if (chain.length === 0) {
+    return [{ config: toSafeProvider(activeRow), decryptedApiKey: activeKey }];
   }
 
   return chain;
+}
+
+export function getGeminiKeyPool(): string[] {
+  const chain = getOrderedFailoverChain(true);
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const item of chain) {
+    const k = item.decryptedApiKey.trim();
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      keys.push(k);
+    }
+  }
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (envKey && !seen.has(envKey)) {
+    keys.push(envKey);
+  }
+  return keys;
 }
 
 export function getProviderRawById(id: string): { config: AIProviderConfig; decryptedApiKey: string } | null {
@@ -536,17 +1169,17 @@ export function getProviderRawById(id: string): { config: AIProviderConfig; decr
   if (!row) return null;
   return {
     config: toSafeProvider(row),
-    decryptedApiKey: row.type === 'gemini' ? process.env.GEMINI_API_KEY || '' : decryptSecret(row.api_key_encrypted),
+    decryptedApiKey: getRowApiKey(row),
   };
 }
 
 export function upsertProvider(input: {
   id?: string;
-  name: string;
-  type: AIProviderConfig['type'];
+  name?: string;
+  type?: AIProviderConfig['type'];
   base_url?: string;
   api_key?: string;
-  model: string;
+  model?: string;
   temperature?: number;
   max_tokens?: number;
   is_active?: boolean;
@@ -555,19 +1188,39 @@ export function upsertProvider(input: {
 }): AIProviderConfig {
   const db = getDb();
   const now = new Date().toISOString();
-  const id = input.id || `provider-${crypto.randomUUID().slice(0, 8)}`;
+  const id = input.id || `provider-gemini-${crypto.randomUUID().slice(0, 8)}`;
   const existing = db.prepare('SELECT * FROM ai_providers WHERE id = ?').get(id) as unknown as RawProviderRow | undefined;
+  const isDefaultServerKey = id === 'provider-gemini-default';
+  const providerType: AIProviderConfig['type'] = input.type || existing?.type || 'gemini';
 
   let encryptedKey = existing?.api_key_encrypted || '';
   let preview = existing?.api_key_preview || '';
-  if (input.type !== 'gemini' && typeof input.api_key === 'string' && input.api_key.trim().length > 0) {
+  if (!isDefaultServerKey && typeof input.api_key === 'string' && input.api_key.trim().length > 0) {
     encryptedKey = encryptSecret(input.api_key.trim());
     preview = maskApiKey(input.api_key.trim());
   }
 
-  if (input.is_active) {
+  let autoName = input.name?.trim() || existing?.name || '';
+  if (!autoName) {
+    const userCountRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM ai_providers WHERE id != 'provider-gemini-default'")
+      .get() as { cnt: number };
+    autoName = `Gemini Key ${(userCountRow?.cnt ?? 0) + 1}`;
+  }
+
+  let shouldActivate = input.is_active;
+  if (shouldActivate === undefined && !existing) {
+    const currActive = db.prepare('SELECT * FROM ai_providers WHERE is_active = 1 LIMIT 1').get() as unknown as RawProviderRow | undefined;
+    if (!currActive || !isProviderReadyForChain(currActive, getRowApiKey(currActive))) {
+      shouldActivate = true;
+    }
+  }
+
+  if (shouldActivate) {
     db.prepare('UPDATE ai_providers SET is_active = 0').run();
   }
+
+  const resolvedModel = (input.model ?? existing?.model ?? 'auto').trim() || 'auto';
 
   if (existing) {
     db.prepare(`
@@ -577,15 +1230,15 @@ export function upsertProvider(input: {
           priority = ?, failover_enabled = ?, updated_at = ?
       WHERE id = ?
     `).run(
-      input.name.trim(),
-      input.type,
+      autoName,
+      providerType,
       (input.base_url ?? existing.base_url).trim(),
       encryptedKey,
       preview,
-      input.model.trim(),
+      resolvedModel,
       input.temperature ?? existing.temperature,
       input.max_tokens ?? existing.max_tokens,
-      input.is_active !== undefined ? (input.is_active ? 1 : 0) : existing.is_active,
+      shouldActivate !== undefined ? (shouldActivate ? 1 : 0) : existing.is_active,
       typeof input.priority === 'number' ? input.priority : existing.priority ?? 10,
       typeof input.failover_enabled === 'boolean'
         ? input.failover_enabled
@@ -608,15 +1261,15 @@ export function upsertProvider(input: {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
-      input.name.trim(),
-      input.type,
+      autoName,
+      providerType,
       (input.base_url ?? '').trim(),
       encryptedKey,
       preview,
-      input.model.trim(),
+      resolvedModel,
       input.temperature ?? 0.7,
       input.max_tokens ?? 2048,
-      input.is_active ? 1 : 0,
+      shouldActivate ? 1 : 0,
       nextPriority,
       failoverFlag,
       now,
@@ -691,9 +1344,15 @@ export function deleteProvider(id: string): boolean {
   if (id === 'provider-gemini-default') return false;
   const db = getDb();
   const res = db.prepare('DELETE FROM ai_providers WHERE id = ?').run(id);
-  const active = db.prepare('SELECT id FROM ai_providers WHERE is_active = 1 LIMIT 1').get();
+  const active = db.prepare('SELECT * FROM ai_providers WHERE is_active = 1 LIMIT 1').get() as unknown as RawProviderRow | undefined;
   if (!active) {
-    db.prepare('UPDATE ai_providers SET is_active = 1 WHERE id = ?').run('provider-gemini-default');
+    const all = db
+      .prepare("SELECT * FROM ai_providers WHERE type = 'gemini' ORDER BY priority ASC, created_at ASC")
+      .all() as unknown as RawProviderRow[];
+    const nextReady = all.find((r) => isProviderReadyForChain(r, getRowApiKey(r))) ?? all[0];
+    if (nextReady) {
+      db.prepare('UPDATE ai_providers SET is_active = 1 WHERE id = ?').run(nextReady.id);
+    }
   }
   return Number(res.changes) > 0;
 }
@@ -820,11 +1479,13 @@ export function getSettings(): AppSettings {
     minimize_to_tray: map.get('minimize_to_tray') !== 'false',
     memory_enabled: map.get('memory_enabled') !== 'false',
     auto_suggest_memory: map.get('auto_suggest_memory') !== 'false',
+    memory_context_budget: Math.min(800, Math.max(80, Number(map.get('memory_context_budget')) || 240)),
     auto_failover: map.get('auto_failover') !== 'false',
     voice: {
-      voiceEngine: 'kitsu_neural',
+      voiceEngine: 'kitsu_custom',
       kitsuPersona: 'kitsune_sweet',
-      cutePitchBoost: 110,
+      voiceEqPreset: 'anime_studio',
+      cutePitchBoost: 75,
       studioMastering: true,
       expressiveDelivery: true,
       autoSpeakReplies: true,
@@ -835,10 +1496,18 @@ export function getSettings(): AppSettings {
       speechRate: 1.0,
       speechPitch: 1.05,
       volume: 0.9,
-      recognitionLang: 'en-US',
+      recognitionLang: 'bn-BD',
       ...parseJson(map.get('voice'), {}),
     },
     approved_folders: parseJson(map.get('approved_folders'), []),
+    pc_control: {
+      enabled: true,
+      wakeWordEnabled: false,
+      wakeWord: 'kitsu',
+      allowScreenVisionUpload: false,
+      logRetentionDays: 30,
+      ...parseJson<Partial<PcControlSettings>>(map.get('pc_control'), {}),
+    },
   };
 }
 
@@ -860,9 +1529,15 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (typeof updates.memory_enabled === 'boolean') {
     upsert.run('memory_enabled', String(updates.memory_enabled), now);
+    bumpMemoryRevision();
   }
   if (typeof updates.auto_suggest_memory === 'boolean') {
     upsert.run('auto_suggest_memory', String(updates.auto_suggest_memory), now);
+  }
+  if (typeof updates.memory_context_budget === 'number' && Number.isFinite(updates.memory_context_budget)) {
+    const clampedBudget = Math.min(800, Math.max(80, Math.round(updates.memory_context_budget)));
+    upsert.run('memory_context_budget', String(clampedBudget), now);
+    bumpMemoryRevision();
   }
   if (typeof updates.auto_failover === 'boolean') {
     upsert.run('auto_failover', String(updates.auto_failover), now);
@@ -873,8 +1548,155 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   if (Array.isArray(updates.approved_folders)) {
     upsert.run('approved_folders', JSON.stringify(updates.approved_folders), now);
   }
+  if (updates.pc_control) {
+    const current = getSettings().pc_control ?? {
+      enabled: true,
+      wakeWordEnabled: false,
+      wakeWord: 'kitsu',
+      allowScreenVisionUpload: false,
+      logRetentionDays: 30,
+    };
+    const merged: PcControlSettings = {
+      ...current,
+      ...updates.pc_control,
+      logRetentionDays: Math.min(
+        365,
+        Math.max(1, Math.round(updates.pc_control.logRetentionDays ?? current.logRetentionDays))
+      ),
+    };
+    upsert.run('pc_control', JSON.stringify(merged), now);
+  }
 
   return getSettings();
+}
+
+// PC Control Action History & Retention
+function sanitizePcParametersForLog(params: Record<string, unknown>): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (/pass|secret|token|key|pin|otp|cred/i.test(k)) {
+      sanitized[k] = '[REDACTED]';
+    } else if (typeof v === 'string') {
+      sanitized[k] = v.slice(0, 300);
+    } else {
+      sanitized[k] = v;
+    }
+  }
+  return sanitized;
+}
+
+export function recordPcAction(input: {
+  id?: string;
+  toolName: string;
+  intent: string;
+  riskLevel: PcRiskLevel;
+  parameters: Record<string, unknown>;
+  status: PcActionStatus;
+  confirmationState?: PcConfirmationState;
+  resultSummary?: string;
+  errorMessage?: string;
+  bengaliResponse?: string;
+  source?: 'voice' | 'chat' | 'ui';
+}): PcActionRecord {
+  const db = getDb();
+  const id = input.id || crypto.randomUUID();
+  const now = new Date().toISOString();
+  const safeParams = JSON.stringify(sanitizePcParametersForLog(input.parameters || {}));
+  const confirmationState: PcConfirmationState = input.confirmationState || 'none';
+  const resultSummary = (input.resultSummary || '').slice(0, 600);
+  const errorMessage = (input.errorMessage || '').slice(0, 600);
+  const bengaliResponse = (input.bengaliResponse || '').slice(0, 600);
+  const source = input.source || 'voice';
+
+  db.prepare(`
+    INSERT INTO pc_control_actions (
+      id, tool_name, intent, risk_level, parameters_json, status,
+      confirmation_state, result_summary, error_message, bengali_response, source, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    input.toolName,
+    input.intent,
+    input.riskLevel,
+    safeParams,
+    input.status,
+    confirmationState,
+    resultSummary,
+    errorMessage,
+    bengaliResponse,
+    source,
+    now
+  );
+
+  const retentionDays = getSettings().pc_control?.logRetentionDays ?? 30;
+  pruneOldPcActions(retentionDays);
+
+  return {
+    id,
+    tool_name: input.toolName,
+    intent: input.intent,
+    risk_level: input.riskLevel,
+    parameters_json: safeParams,
+    status: input.status,
+    confirmation_state: confirmationState,
+    result_summary: resultSummary,
+    error_message: errorMessage,
+    bengali_response: bengaliResponse,
+    source,
+    created_at: now,
+  };
+}
+
+export function updatePcAction(
+  id: string,
+  updates: {
+    status: PcActionStatus;
+    confirmationState?: PcConfirmationState;
+    resultSummary?: string;
+    errorMessage?: string;
+    bengaliResponse?: string;
+  }
+): PcActionRecord | null {
+  const db = getDb();
+  const existing = getPcActionById(id);
+  if (!existing) return null;
+  db.prepare(`
+    UPDATE pc_control_actions
+    SET status = ?, confirmation_state = ?, result_summary = ?, error_message = ?, bengali_response = ?
+    WHERE id = ?
+  `).run(
+    updates.status,
+    updates.confirmationState ?? existing.confirmation_state,
+    (updates.resultSummary ?? existing.result_summary).slice(0, 600),
+    (updates.errorMessage ?? existing.error_message).slice(0, 600),
+    (updates.bengaliResponse ?? existing.bengali_response).slice(0, 600),
+    id
+  );
+  return getPcActionById(id);
+}
+
+export function getPcActionById(id: string): PcActionRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM pc_control_actions WHERE id = ?')
+    .get(id) as unknown as PcActionRecord | undefined;
+  return row ?? null;
+}
+
+export function listPcActions(limit = 50): PcActionRecord[] {
+  const db = getDb();
+  const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 200);
+  return db
+    .prepare('SELECT * FROM pc_control_actions ORDER BY created_at DESC LIMIT ?')
+    .all(safeLimit) as unknown as PcActionRecord[];
+}
+
+export function pruneOldPcActions(retentionDays = 30): number {
+  const db = getDb();
+  const safeDays = Math.min(365, Math.max(1, Math.floor(retentionDays)));
+  const cutoff = new Date(Date.now() - safeDays * 86_400_000).toISOString();
+  const res = db.prepare('DELETE FROM pc_control_actions WHERE created_at < ?').run(cutoff);
+  return Number(res.changes || 0);
 }
 
 // Backup and Restore

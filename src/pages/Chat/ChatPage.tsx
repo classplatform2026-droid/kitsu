@@ -42,6 +42,8 @@ export function ChatPage() {
     refreshProviders,
     refreshUsage,
     createNewChat,
+    pendingChatPrompt,
+    clearPendingChatPrompt,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -80,8 +82,18 @@ export function ChatPage() {
   }, [activeConversationId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    bottomRef.current?.scrollIntoView({ behavior: streamingText ? 'auto' : 'smooth' });
   }, [messages, streamingText]);
+
+  const handleSendRef = useRef<(overrideText?: string) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    if (pendingChatPrompt && !isStreaming) {
+      const textToSend = pendingChatPrompt;
+      clearPendingChatPrompt();
+      void handleSendRef.current(textToSend);
+    }
+  }, [pendingChatPrompt, isStreaming, clearPendingChatPrompt]);
 
   const ensureConversation = async (): Promise<string> => {
     if (activeConversationId) return activeConversationId;
@@ -170,6 +182,7 @@ export function ChatPage() {
       abortRef.current = null;
     }
   };
+  handleSendRef.current = handleSend;
 
   const handleRegenerate = async () => {
     if (!activeConversationId || isStreaming) return;
@@ -280,14 +293,12 @@ export function ChatPage() {
     setIsRecording(true);
     let latestTranscript = '';
     const stop = startSpeechRecognition({
-      lang: settings.voice.recognitionLang || 'en-US',
+      lang: settings.voice.recognitionLang || 'bn-BD',
       onInterimOrFinal: (text, isFinal) => {
         latestTranscript = text;
         setInput(text);
         if (isFinal && autoSpeakRef.current && text.trim()) {
-          window.setTimeout(() => {
-            void handleSend(text.trim());
-          }, 200);
+          void handleSend(text.trim());
         }
       },
       onError: (err) => {

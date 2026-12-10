@@ -1,45 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, MicOff, Play, Sliders, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import { api } from '../../services/apiClient';
 import {
   getSpeechCapabilities,
   listAvailableVoices,
   startSpeechRecognition,
   unlockAudioContext,
 } from '../../services/voice/voiceEngine';
-import { KITSU_VOICE_PERSONAS } from '../../services/voice/voicePersonas';
+import {
+  KITSU_EIGHT_EMOTIONS,
+  KITSU_VOICE_PERSONAS,
+  VOICE_EQ_PRESETS,
+} from '../../services/voice/voicePersonas';
 import { useKitsu } from '../../store/KitsuContext';
-import type { KitsuEmotion, KitsuVoicePersona, VoiceEngineMode } from '../../types/kitsu';
-
-const PREVIEW_EMOTIONS: Array<{ id: KitsuEmotion; label: string }> = [
-  { id: 'happy', label: 'Happy' },
-  { id: 'excited', label: 'Excited' },
-  { id: 'caring', label: 'Caring' },
-  { id: 'shy', label: 'Shy' },
-  { id: 'sleepy', label: 'Sleepy' },
-  { id: 'neutral', label: 'Neutral' },
-];
+import type {
+  KitsuEmotion,
+  KitsuVoicePersona,
+  VoiceEngineMode,
+  VoiceEqPreset,
+} from '../../types/kitsu';
 
 const QUICK_PHRASES: Array<{ label: string; text: string; emotion: KitsuEmotion }> = [
   {
-    label: 'Banglish',
-    text: 'Konichiwa! Ami Kitsu, tomar cute desktop companion! Ajke amra ki niye kaj korbo?',
+    label: 'পরিচয় (Bangla)',
+    text: 'কেমন আছো? আমি কিৎসু, তোমার সাথেই আছি। আজকে আমরা কী নিয়ে কথা বলবো?',
     emotion: 'happy',
   },
   {
-    label: 'English',
-    text: 'Hello there! Everything is ready on your desktop. Just tell me what you need!',
-    emotion: 'excited',
-  },
-  {
-    label: 'Cozy',
-    text: 'Hey, take a short breather whenever you need. I am always cheering for you!',
+    label: 'যত্ন ও সান্ত্বনা',
+    text: 'তুমি একটু বিশ্রাম নাও, কোনো চিন্তা করো না। আমি সবসময় তোমার পাশে আছি।',
     emotion: 'caring',
   },
   {
-    label: 'Playful',
-    text: 'Hehe, wait a second! Did you just poke my fluffy fox ears again?',
-    emotion: 'shy',
+    label: 'অভিমানী',
+    text: 'হুহ, এতক্ষণ আমাকে ভুলে ছিলে? আমি কিন্তু একটু অভিমান করেছি।',
+    emotion: 'angry',
+  },
+  {
+    label: 'কৌতূহলী',
+    text: 'আচ্ছা, বলো তো এটা কীভাবে হলো? আমার কিন্তু খুব জানতে ইচ্ছে করছে!',
+    emotion: 'thinking',
+  },
+  {
+    label: 'টেক ও বাংলা',
+    text: 'সব কোড আর মেমোরি ঠিকমতো তৈরি আছে, এখন আমরা কাজ শুরু করতে পারি।',
+    emotion: 'excited',
   },
 ];
 
@@ -61,19 +67,62 @@ export function VoicePage() {
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [previewEmotion, setPreviewEmotion] = useState<KitsuEmotion>('happy');
-  const [sampleText, setSampleText] = useState(QUICK_PHRASES[0].text);
+  const [sampleText, setSampleText] = useState(KITSU_EIGHT_EMOTIONS[0].sampleBangla);
   const [micTranscript, setMicTranscript] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [customStatus, setCustomStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [cachedCount, setCachedCount] = useState(0);
+  const [warmingUp, setWarmingUp] = useState(false);
 
   const stopMicRef = useRef<(() => void) | null>(null);
   const caps = getSpeechCapabilities();
 
-  const voiceEngine: VoiceEngineMode = settings.voice.voiceEngine || 'kitsu_neural';
+  const voiceEngine: VoiceEngineMode = settings.voice.voiceEngine || 'kitsu_custom';
+  const isStudioNeuralMode = voiceEngine === 'kitsu_custom' || voiceEngine === 'kitsu_neural';
   const activePersona: KitsuVoicePersona = settings.voice.kitsuPersona || 'kitsune_sweet';
-  const cutePitchBoost = settings.voice.cutePitchBoost ?? 110;
+  const activeEqPreset: VoiceEqPreset = settings.voice.voiceEqPreset || 'anime_studio';
+  const cutePitchBoost = settings.voice.cutePitchBoost ?? 75;
   const studioMastering = settings.voice.studioMastering !== false;
   const expressiveDelivery = settings.voice.expressiveDelivery !== false;
+  const activeEmotionMeta =
+    KITSU_EIGHT_EMOTIONS.find((item) => item.id === previewEmotion) ?? KITSU_EIGHT_EMOTIONS[0];
+
+  useEffect(() => {
+    let active = true;
+    let timer: number | null = null;
+    const pollStatus = async () => {
+      try {
+        const res = await api.getVoiceStatus();
+        if (!active) return;
+        setCustomStatus(res.status);
+        setCachedCount(res.cachedCount ?? 0);
+        if (res.status === 'idle' || res.status === 'loading') {
+          timer = window.setTimeout(() => void pollStatus(), 2000);
+        }
+      } catch {
+        // ignore transient status poll error
+      }
+    };
+    void pollStatus();
+    return () => {
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleWarmUp = async () => {
+    setWarmingUp(true);
+    try {
+      const res = await api.warmupVoice();
+      setCustomStatus(res.status);
+      setCachedCount(res.cachedCount ?? 0);
+    } catch {
+      setCustomStatus('error');
+    } finally {
+      setWarmingUp(false);
+    }
+  };
 
   useEffect(() => {
     const load = () => setVoices(listAvailableVoices());
@@ -100,10 +149,12 @@ export function VoicePage() {
 
   const handleSelectPersona = (personaId: KitsuVoicePersona) => {
     const profile = KITSU_VOICE_PERSONAS.find((p) => p.id === personaId);
+    const targetEngine: VoiceEngineMode =
+      voiceEngine === 'kitsu_neural' ? 'kitsu_neural' : 'kitsu_custom';
     updateVoice({
-      voiceEngine: 'kitsu_neural',
+      voiceEngine: targetEngine,
       kitsuPersona: personaId,
-      cutePitchBoost: profile?.defaultPitchCents ?? 110,
+      cutePitchBoost: profile?.defaultPitchCents ?? 75,
     });
   };
 
@@ -111,13 +162,15 @@ export function VoicePage() {
     unlockAudioContext();
     const profile = KITSU_VOICE_PERSONAS.find((p) => p.id === personaId);
     if (!profile) return;
+    const targetEngine: VoiceEngineMode =
+      voiceEngine === 'kitsu_neural' ? 'kitsu_neural' : 'kitsu_custom';
     updateVoice({
-      voiceEngine: 'kitsu_neural',
+      voiceEngine: targetEngine,
       kitsuPersona: personaId,
       cutePitchBoost: profile.defaultPitchCents,
     });
     void speakMessage(profile.sampleLine, previewEmotion, {
-      voiceEngine: 'kitsu_neural',
+      voiceEngine: targetEngine,
       kitsuPersona: personaId,
       cutePitchBoost: profile.defaultPitchCents,
       ttsEnabled: true,
@@ -139,7 +192,7 @@ export function VoicePage() {
     setMicError(null);
     setIsRecording(true);
     const stop = startSpeechRecognition({
-      lang: settings.voice.recognitionLang || 'en-US',
+      lang: settings.voice.recognitionLang || 'bn-BD',
       onInterimOrFinal: (text) => {
         setMicTranscript(text);
       },
@@ -167,19 +220,53 @@ export function VoicePage() {
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#368BFF] shrink-0" />
               <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
-                Kitsu Voice Studio
+                Kitsu Signature Voice Studio · বাংলাদেশি বাংলা
               </h2>
             </div>
             <p className="text-xs text-[#8F9BAD] max-w-xl leading-relaxed">
-              Studio-mastered anime voice synthesis powered by Gemini 3.8 Voice Design, broadcast
-              EQ &amp; compression, and real-time audio-reactive lip-sync.
+              Consistent sweet, feminine Bangladeshi Bengali companion voice across 8 emotional
+              variations — smooth conversational delivery with unlimited local synthesis and zero quota limits.
             </p>
 
             <dl className="pt-2 divide-y divide-[#2C3340] border-t border-[#2C3340] text-xs">
               <div className="flex items-center justify-between gap-4 py-2">
-                <dt className="text-[#8F9BAD]">Kitsu Neural Cute Voice</dt>
+                <dt className="text-[#8F9BAD]">Custom Unlimited Engine</dt>
+                <dd className="flex items-center gap-2.5 text-right">
+                  <span
+                    className={`font-semibold ${
+                      customStatus === 'error'
+                        ? 'text-[#F06D78]'
+                        : customStatus === 'ready'
+                          ? 'text-[#42C98A]'
+                          : 'text-[#5BA2FF]'
+                    }`}
+                  >
+                    {customStatus === 'ready'
+                      ? `Bangladeshi Bengali DSP Ready · ${cachedCount} cached`
+                      : customStatus === 'loading'
+                        ? 'Warming up local voice...'
+                        : customStatus === 'error'
+                          ? 'Fallback Active'
+                          : 'On-Demand Ready'}
+                  </span>
+                  {customStatus !== 'ready' && (
+                    <button
+                      type="button"
+                      disabled={warmingUp || customStatus === 'loading'}
+                      onClick={() => void handleWarmUp()}
+                      className="rounded-md border border-[#2C3340] bg-[#161A22] px-2 py-0.5 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer"
+                    >
+                      {warmingUp || customStatus === 'loading' ? 'Loading...' : 'Pre-Warm'}
+                    </button>
+                  )}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-4 py-2">
+                <dt className="text-[#8F9BAD]">Audio Mastering</dt>
                 <dd className="font-semibold text-[#42C98A] text-right">
-                  {studioMastering ? 'Studio Mastering + Lip-Sync' : 'Standard WAV Playback'}
+                  {studioMastering
+                    ? `${VOICE_EQ_PRESETS.find((p) => p.id === activeEqPreset)?.label || 'Anime Studio'} + DSP`
+                    : 'Direct Playback'}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-4 pt-2">
@@ -257,7 +344,22 @@ export function VoicePage() {
         </div>
 
         {/* Engine Switcher */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => updateVoice({ voiceEngine: 'kitsu_custom' })}
+            className={`rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
+              voiceEngine === 'kitsu_custom'
+                ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <div className="text-xs font-semibold">Kitsu Custom Engine (Unlimited)</div>
+            <div className="mt-1 text-[11px] opacity-80">
+              Local neural voice with zero API limits, zero quota errors &amp; live lip-sync.
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={() => updateVoice({ voiceEngine: 'kitsu_neural' })}
@@ -267,9 +369,9 @@ export function VoicePage() {
                 : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
             }`}
           >
-            <div className="text-xs font-semibold">Kitsu Neural Cute Voice (Recommended)</div>
+            <div className="text-xs font-semibold">Gemini Cloud (Auto-Fallback)</div>
             <div className="mt-1 text-[11px] opacity-80">
-              Custom expressive anime fox voice model with emotion styling &amp; live lip-sync.
+              Uses Gemini TTS when available and auto-switches to Custom Engine on quota limit.
             </div>
           </button>
 
@@ -284,16 +386,18 @@ export function VoicePage() {
           >
             <div className="text-xs font-semibold">System Browser Voice (Offline)</div>
             <div className="mt-1 text-[11px] opacity-80">
-              Uses local Windows / Chromium speech synthesis voices without network requests.
+              Uses local Windows / Chromium speech synthesis voices without server processing.
             </div>
           </button>
         </div>
 
         {/* Kitsu Persona Cards */}
-        {voiceEngine === 'kitsu_neural' ? (
+        {isStudioNeuralMode ? (
           <div className="space-y-4">
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-[#8F9BAD]">Select Kitsu Voice Persona</div>
+              <div className="text-xs font-medium text-[#8F9BAD]">
+                Signature Voice Identity &amp; Subtle Mood Tones
+              </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {KITSU_VOICE_PERSONAS.map((persona) => {
                   const selected = activePersona === persona.id;
@@ -311,7 +415,10 @@ export function VoicePage() {
                         onClick={() => handleSelectPersona(persona.id)}
                         className="flex-1 text-left cursor-pointer min-w-0"
                       >
-                        <div className="text-xs font-semibold text-[#E8F0FF]">{persona.name}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[#E8F0FF]">{persona.name}</span>
+                          <span className="text-[10px] text-[#5BA2FF]">{persona.gradeLabel}</span>
+                        </div>
                         <div className="mt-0.5 text-[11px] text-[#8F9BAD] truncate">
                           {persona.tagline}
                         </div>
@@ -343,7 +450,7 @@ export function VoicePage() {
                   <div className="min-w-0">
                     <div className="font-medium text-[#E8F0FF]">Studio Vocal Mastering</div>
                     <div className="text-[10px] text-[#8F9BAD] truncate">
-                      Presence EQ, sparkle air &amp; loudness leveling
+                      Soft vocal warmth, de-harsh notch &amp; gentle studio ambience
                     </div>
                   </div>
                 </div>
@@ -360,9 +467,9 @@ export function VoicePage() {
                 <div className="flex items-center gap-2 text-left min-w-0">
                   <Sparkles className="h-3.5 w-3.5 text-[#368BFF] shrink-0" />
                   <div className="min-w-0">
-                    <div className="font-medium text-[#E8F0FF]">Expressive Breath &amp; Emotion</div>
+                    <div className="font-medium text-[#E8F0FF]">8-Emotion Bengali Prosody</div>
                     <div className="text-[10px] text-[#8F9BAD] truncate">
-                      Natural vocal breaths, giggles &amp; inflection
+                      Smooth emotional tone shifts &amp; Bangladeshi Bengali phonetics
                     </div>
                   </div>
                 </div>
@@ -371,6 +478,33 @@ export function VoicePage() {
                 </span>
               </button>
             </div>
+
+            {/* Studio Sound Profile (EQ Preset) */}
+            {studioMastering && (
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-[#8F9BAD]">Studio Sound Profile</div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {VOICE_EQ_PRESETS.map((preset) => {
+                    const active = activeEqPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => updateVoice({ voiceEqPreset: preset.id })}
+                        className={`rounded-lg border p-2.5 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#368BFF] bg-[#223552]/80 text-[#E8F0FF]'
+                            : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{preset.label}</div>
+                        <div className="mt-0.5 text-[10px] opacity-80 leading-snug">{preset.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div>
@@ -435,19 +569,19 @@ export function VoicePage() {
             />
           </div>
 
-          {voiceEngine === 'kitsu_neural' ? (
+          {isStudioNeuralMode ? (
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-[#8F9BAD]">Cute Timbre Lift</span>
+                <span className="text-[#8F9BAD]">Gentle Timbre Lift</span>
                 <span className="font-mono text-[#E8F0FF] tabular-nums">
                   {cutePitchBoost >= 0 ? `+${cutePitchBoost}` : cutePitchBoost} ct
                 </span>
               </div>
               <input
                 type="range"
-                min="-150"
-                max="350"
-                step="10"
+                min="-120"
+                max="240"
+                step="5"
                 value={cutePitchBoost}
                 onChange={(e) => updateVoice({ cutePitchBoost: Number(e.target.value) })}
                 className="w-full accent-[#368BFF]"
@@ -492,28 +626,43 @@ export function VoicePage() {
           </div>
         </div>
 
-        {/* Emotion Tone + Quick Phrases + Preview Input */}
+        {/* 8 Emotional Voice Variations + Quick Phrases + Preview Input */}
         <div className="space-y-3 border-t border-[#2C3340] pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-medium text-[#8F9BAD]">
-              Preview Emotion &amp; Sample Phrase
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {PREVIEW_EMOTIONS.map((item) => (
+            <div>
+              <label className="text-xs font-medium text-[#8F9BAD]">
+                8 Emotional Voice Variations (বাংলাদেশি বাংলা)
+              </label>
+              <div className="mt-0.5 text-[11px] text-[#6F7B8F]">
+                {activeEmotionMeta.label} ({activeEmotionMeta.bengaliLabel}): {activeEmotionMeta.description}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {KITSU_EIGHT_EMOTIONS.map((item) => {
+              const selected = previewEmotion === item.id;
+              return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setPreviewEmotion(item.id)}
-                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-                    previewEmotion === item.id
+                  onClick={() => {
+                    setPreviewEmotion(item.id);
+                    setSampleText(item.sampleBangla);
+                  }}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer ${
+                    selected
                       ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
                       : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
                   }`}
                 >
-                  {item.label}
+                  <div className="flex items-center justify-between gap-1 text-xs font-semibold">
+                    <span>{item.label}</span>
+                    <span className="text-[11px] font-normal text-[#5BA2FF]">{item.bengaliLabel}</span>
+                  </div>
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap gap-1.5">
@@ -527,7 +676,7 @@ export function VoicePage() {
                 }}
                 className="rounded-md border border-[#2C3340] bg-[#111318] px-2.5 py-1 text-[11px] text-[#8F9BAD] hover:border-[#368BFF] hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap shrink-0"
               >
-                {phrase.label} Sample
+                {phrase.label}
               </button>
             ))}
           </div>
@@ -594,9 +743,9 @@ export function VoicePage() {
             onChange={(e) => updateVoice({ recognitionLang: e.target.value })}
             className="rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-1.5 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
           >
+            <option value="bn-BD">Bangla (Bangladesh)</option>
             <option value="en-US">English (US)</option>
             <option value="en-GB">English (UK)</option>
-            <option value="bn-BD">Bangla (Bangladesh)</option>
             <option value="bn-IN">Bangla (India)</option>
           </select>
         </div>

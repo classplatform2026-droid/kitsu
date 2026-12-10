@@ -8,7 +8,20 @@ import type {
   Conversation,
   KitsuEmotion,
   MemoryCategory,
+  MemoryConsentStatus,
+  MemoryDiagnostics,
+  MemoryEvent,
   MemoryItem,
+  MemoryLayerType,
+  MemoryLink,
+  MemoryPermission,
+  MemorySummary,
+  MemoryTopic,
+  PcActionRecord,
+  PcAppEntry,
+  PcControlCommandResponse,
+  PcSystemSnapshot,
+  PcToolSummary,
   TokenUsageSummary,
 } from '../types/kitsu';
 
@@ -70,19 +83,24 @@ export const api = {
       `/api/conversations/${conversationId}/messages`
     ),
 
-  listMemories: (search?: string, category?: string) => {
+  listMemories: (search?: string, category?: string, memoryType?: string) => {
     const params = new URLSearchParams();
     if (search) params.set('search', search);
     if (category) params.set('category', category);
+    if (memoryType) params.set('memory_type', memoryType);
     const qs = params.toString();
     return requestJson<{ memories: MemoryItem[] }>(`/api/memories${qs ? `?${qs}` : ''}`);
   },
 
   createMemory: (input: {
     category: MemoryCategory;
+    memory_type?: MemoryLayerType;
     title: string;
     content: string;
     tags?: string;
+    importance?: number;
+    topic?: string;
+    emotional_valence?: string;
     is_enabled?: boolean;
     source_conversation_id?: string | null;
   }) =>
@@ -95,9 +113,14 @@ export const api = {
     id: string,
     updates: Partial<{
       category: MemoryCategory;
+      memory_type: MemoryLayerType;
       title: string;
       content: string;
       tags: string;
+      importance: number;
+      topic: string;
+      consent_status: MemoryConsentStatus;
+      is_archived: number;
       is_enabled: number;
     }>
   ) =>
@@ -111,15 +134,91 @@ export const api = {
       method: 'DELETE',
     }),
 
+  clearAllMemories: () =>
+    requestJson<{ ok: boolean; deletedCount: number }>('/api/memories', {
+      method: 'DELETE',
+    }),
+
+  exportMemories: () =>
+    requestJson<{
+      exportedAt: string;
+      memories: MemoryItem[];
+      links: MemoryLink[];
+      events: MemoryEvent[];
+      summaries: MemorySummary[];
+      topics: MemoryTopic[];
+      permissions: MemoryPermission[];
+    }>('/api/memories/export'),
+
+  getMemoryDiagnostics: () =>
+    requestJson<{ diagnostics: MemoryDiagnostics }>('/api/memories/diagnostics'),
+
+  getMemoryLayers: () =>
+    requestJson<{
+      links: MemoryLink[];
+      events: MemoryEvent[];
+      summaries: MemorySummary[];
+      topics: MemoryTopic[];
+      permissions: MemoryPermission[];
+    }>('/api/memories/layers'),
+
+  updateMemoryPermission: (
+    scope: string,
+    updates: { allowed?: boolean; requires_confirmation?: boolean }
+  ) =>
+    requestJson<{ permission: MemoryPermission }>(
+      `/api/memories/permissions/${encodeURIComponent(scope)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      }
+    ),
+
+  consolidateMemories: (options?: { runAiBatch?: boolean; conversationId?: string }) =>
+    requestJson<{
+      result: {
+        expired: number;
+        merged: number;
+        linked: number;
+        summariesUpdated: number;
+        aiProcessed: number;
+        aiSaved: number;
+      };
+    }>('/api/memories/consolidate', {
+      method: 'POST',
+      body: JSON.stringify(options || {}),
+    }),
+
+  testMemoryRetrieval: (query: string, budgetTokens?: number, conversationId?: string) =>
+    requestJson<{
+      built: {
+        contextText: string;
+        selectedMemories: MemoryItem[];
+        estimatedTokens: number;
+        budgetTokens: number;
+        cacheHit: boolean;
+        queryType: 'greeting_skip' | 'standard' | 'memory_deep';
+      };
+    }>('/api/memories/test-retrieval', {
+      method: 'POST',
+      body: JSON.stringify({ query, budgetTokens, conversationId }),
+    }),
+
+  resolveMemoryConflict: (linkId: string, action: 'keep_new' | 'keep_old' | 'dismiss') =>
+    requestJson<{ ok: boolean }>('/api/memories/resolve-conflict', {
+      method: 'POST',
+      body: JSON.stringify({ linkId, action }),
+    }),
+
   listProviders: () => requestJson<{ providers: AIProviderConfig[] }>('/api/providers'),
 
   saveProvider: (input: {
     id?: string;
-    name: string;
-    type: AIProviderConfig['type'];
+    name?: string;
+    type?: AIProviderConfig['type'];
     base_url?: string;
     api_key?: string;
-    model: string;
+    model?: string;
     temperature?: number;
     max_tokens?: number;
     is_active?: boolean;
@@ -180,6 +279,24 @@ export const api = {
 
   getLogs: (limit = 40) => requestJson<{ logs: ApplicationLog[] }>(`/api/logs?limit=${limit}`),
 
+  getVoiceStatus: () =>
+    requestJson<{
+      status: 'idle' | 'loading' | 'ready' | 'error';
+      error: string;
+      cachedCount: number;
+      modelName?: string;
+      dspPipeline?: string;
+    }>('/api/voice/status'),
+
+  warmupVoice: () =>
+    requestJson<{
+      status: 'idle' | 'loading' | 'ready' | 'error';
+      error: string;
+      cachedCount: number;
+      modelName?: string;
+      dspPipeline?: string;
+    }>('/api/voice/warmup', { method: 'POST' }),
+
   getSystemInfo: () =>
     requestJson<{
       systemInfo: {
@@ -233,6 +350,52 @@ export const api = {
     requestJson<{ ok: boolean; safetyBackup: string }>('/api/backups/restore-file', {
       method: 'POST',
       body: JSON.stringify({ filename }),
+    }),
+
+  getPcTools: () => requestJson<{ tools: PcToolSummary[] }>('/api/pc/tools'),
+
+  getPcStatus: () =>
+    requestJson<{
+      snapshot: PcSystemSnapshot;
+      volume?: { ok: boolean; volumePct?: number; muted?: boolean; error?: string };
+      runningApps: Array<{ pid: number; name: string; windowTitle: string }>;
+    }>('/api/pc/status'),
+
+  getPcApps: (query?: string) =>
+    requestJson<{
+      installedApps: PcAppEntry[];
+      runningApps: Array<{ pid: number; name: string; windowTitle: string }>;
+    }>(`/api/pc/apps${query ? `?q=${encodeURIComponent(query)}` : ''}`),
+
+  getPcHistory: (limit = 50) =>
+    requestJson<{ actions: PcActionRecord[] }>(`/api/pc/history?limit=${limit}`),
+
+  runPcCommand: (text: string, source: 'voice' | 'chat' | 'ui' = 'voice') =>
+    requestJson<PcControlCommandResponse>('/api/pc/command', {
+      method: 'POST',
+      body: JSON.stringify({ text, source }),
+    }),
+
+  runPcToolDirect: (
+    toolName: string,
+    parameters: Record<string, unknown> = {},
+    source: 'voice' | 'chat' | 'ui' = 'ui'
+  ) =>
+    requestJson<PcControlCommandResponse>('/api/pc/tool', {
+      method: 'POST',
+      body: JSON.stringify({ toolName, parameters, source }),
+    }),
+
+  confirmPcAction: (confirmationId: string, approved: boolean) =>
+    requestJson<PcControlCommandResponse>('/api/pc/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ confirmationId, approved }),
+    }),
+
+  setPcEmergencyStop: (active: boolean) =>
+    requestJson<{ emergencyStopped: boolean; abortedAt?: string }>('/api/pc/emergency-stop', {
+      method: 'POST',
+      body: JSON.stringify({ active }),
     }),
 };
 

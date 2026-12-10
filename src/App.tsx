@@ -7,6 +7,7 @@ import { ChatPage } from './pages/Chat/ChatPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
 import { HistoryPage } from './pages/History/HistoryPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
+import { PcControlPage } from './pages/PcControl/PcControlPage';
 import { ProvidersPage } from './pages/Providers/ProvidersPage';
 import { SettingsPage } from './pages/Settings/SettingsPage';
 import { VoicePage } from './pages/Voice/VoicePage';
@@ -31,6 +32,7 @@ function MainShell() {
             <>
               {page === 'dashboard' && <DashboardPage />}
               {page === 'chat' && <ChatPage />}
+              {page === 'pc_control' && <PcControlPage />}
               {page === 'history' && <HistoryPage />}
               {page === 'memory' && <MemoryPage />}
               {page === 'studio' && <CharacterStudioPage />}

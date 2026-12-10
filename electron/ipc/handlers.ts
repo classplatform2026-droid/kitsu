@@ -53,4 +53,81 @@ export function registerIpcHandlers(params: {
   ipcMain.on('kitsu:quit', () => {
     params.quitApp();
   });
+
+  const serverBaseUrl = process.env.KITSU_SERVER_URL || 'http://127.0.0.1:3000';
+
+  ipcMain.handle('kitsu:memory-diagnostics', async () => {
+    const resp = await fetch(`${serverBaseUrl}/api/memories/diagnostics`);
+    if (!resp.ok) throw new Error(`Diagnostics request failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:memory-search', async (_event, query: string) => {
+    const q = typeof query === 'string' ? query.slice(0, 200) : '';
+    const resp = await fetch(`${serverBaseUrl}/api/memories?search=${encodeURIComponent(q)}`);
+    if (!resp.ok) throw new Error(`Memory search failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:memory-consolidate', async (_event, runAiBatch?: boolean) => {
+    const resp = await fetch(`${serverBaseUrl}/api/memories/consolidate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runAiBatch: Boolean(runAiBatch) }),
+    });
+    if (!resp.ok) throw new Error(`Memory consolidation failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:memory-export', async () => {
+    const resp = await fetch(`${serverBaseUrl}/api/memories/export`);
+    if (!resp.ok) throw new Error(`Memory export failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:pc-status', async () => {
+    const resp = await fetch(`${serverBaseUrl}/api/pc/status`);
+    if (!resp.ok) throw new Error(`PC status failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:pc-command', async (_event, payload: { text: string; source?: string }) => {
+    const text = typeof payload?.text === 'string' ? payload.text.slice(0, 600) : '';
+    const source = payload?.source === 'chat' || payload?.source === 'ui' ? payload.source : 'voice';
+    const resp = await fetch(`${serverBaseUrl}/api/pc/command`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, source }),
+    });
+    if (!resp.ok) throw new Error(`PC command failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:pc-confirm', async (_event, payload: { confirmationId: string; approved: boolean }) => {
+    const confirmationId = typeof payload?.confirmationId === 'string' ? payload.confirmationId : '';
+    const resp = await fetch(`${serverBaseUrl}/api/pc/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ confirmationId, approved: Boolean(payload?.approved) }),
+    });
+    if (!resp.ok) throw new Error(`PC confirmation failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:pc-emergency-stop', async (_event, active: boolean) => {
+    const resp = await fetch(`${serverBaseUrl}/api/pc/emergency-stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: Boolean(active) }),
+    });
+    if (!resp.ok) throw new Error(`Emergency stop toggle failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:pc-history', async (_event, limit?: number) => {
+    const safeLimit = typeof limit === 'number' && Number.isFinite(limit) ? Math.min(200, Math.max(1, limit)) : 50;
+    const resp = await fetch(`${serverBaseUrl}/api/pc/history?limit=${safeLimit}`);
+    if (!resp.ok) throw new Error(`PC history failed (${resp.status})`);
+    return resp.json();
+  });
 }

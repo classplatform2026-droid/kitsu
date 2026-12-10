@@ -24,6 +24,19 @@ interface KitsuElectronBridge {
   saveCompanionPosition?: (x: number, y: number) => void;
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
+  memory?: {
+    getDiagnostics: () => Promise<unknown>;
+    search: (query: string) => Promise<unknown>;
+    consolidate: (runAiBatch?: boolean) => Promise<unknown>;
+    exportAll: () => Promise<unknown>;
+  };
+  pc?: {
+    getStatus: () => Promise<unknown>;
+    runCommand: (text: string, source?: 'voice' | 'chat' | 'ui') => Promise<unknown>;
+    confirmAction: (confirmationId: string, approved: boolean) => Promise<unknown>;
+    emergencyStop: (active: boolean) => Promise<unknown>;
+    getHistory: (limit?: number) => Promise<unknown>;
+  };
 }
 
 declare global {
@@ -57,11 +70,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   minimize_to_tray: true,
   memory_enabled: true,
   auto_suggest_memory: true,
+  memory_context_budget: 240,
   auto_failover: true,
   voice: {
-    voiceEngine: 'kitsu_neural',
+    voiceEngine: 'kitsu_custom',
     kitsuPersona: 'kitsune_sweet',
-    cutePitchBoost: 110,
+    voiceEqPreset: 'anime_studio',
+    cutePitchBoost: 75,
     studioMastering: true,
     expressiveDelivery: true,
     autoSpeakReplies: true,
@@ -72,10 +87,25 @@ const DEFAULT_SETTINGS: AppSettings = {
     speechRate: 1.0,
     speechPitch: 1.05,
     volume: 0.9,
-    recognitionLang: 'en-US',
+    recognitionLang: 'bn-BD',
   },
   approved_folders: [],
+  pc_control: {
+    enabled: true,
+    wakeWordEnabled: false,
+    wakeWord: 'kitsu',
+    allowScreenVisionUpload: false,
+    logRetentionDays: 30,
+  },
 };
+
+export interface RelationshipStats {
+  level: number;
+  title: string;
+  progressPct: number;
+  points: number;
+  nextLevelPoints: number;
+}
 
 interface KitsuContextValue {
   page: NavPage;
@@ -108,6 +138,11 @@ interface KitsuContextValue {
   isLoading: boolean;
   floatingOverlayOpen: boolean;
   setFloatingOverlayOpen: (open: boolean) => void;
+  relationship: RelationshipStats;
+  recordInteraction: () => void;
+  pendingChatPrompt: string | null;
+  clearPendingChatPrompt: () => void;
+  launchChatWithPrompt: (promptText: string) => void;
   refreshAll: () => Promise<void>;
   refreshConversations: () => Promise<void>;
   refreshMemories: () => Promise<void>;
@@ -139,6 +174,15 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [dataDir, setDataDir] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
   const [floatingOverlayOpen, setFloatingOverlayOpen] = useState(false);
+  const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
+  const [bondInteractions, setBondInteractions] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem('kitsu_bond_interactions_v1');
+      return saved ? Math.max(0, Number(saved) || 0) : 0;
+    } catch {
+      return 0;
+    }
+  });
 
   const emotionResetTimer = useRef<number | null>(null);
   const settingsRef = useRef(settings);
@@ -294,7 +338,46 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const recordInteraction = useCallback(() => {
+    setBondInteractions((prev) => {
+      const next = prev + 1;
+      try {
+        window.localStorage.setItem('kitsu_bond_interactions_v1', String(next));
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
+  const clearPendingChatPrompt = useCallback(() => setPendingChatPrompt(null), []);
+
+  const launchChatWithPrompt = useCallback((promptText: string) => {
+    const cleaned = promptText.trim();
+    if (!cleaned) return;
+    setPendingChatPrompt(cleaned);
+    setPage('chat');
+  }, []);
+
   const activeProvider = providers.find((p) => p.is_active === 1) ?? providers[0] ?? null;
+
+  const totalBondPoints =
+    conversations.length * 10 +
+    memories.length * 8 +
+    (usage?.request_count ?? 0) * 5 +
+    bondInteractions * 4;
+  const level = Math.max(1, Math.floor(totalBondPoints / 60) + 1);
+  const levelStart = (level - 1) * 60;
+  const nextLevelPoints = level * 60;
+  const progressPct = Math.min(100, Math.max(6, Math.round(((totalBondPoints - levelStart) / 60) * 100)));
+  const bondTitles = ['New Friend', 'Curious Buddy', 'Trusted Companion', 'Close Partner', 'Kindred Spirit'];
+  const relationship: RelationshipStats = {
+    level,
+    title: bondTitles[Math.min(bondTitles.length - 1, level - 1)],
+    progressPct,
+    points: totalBondPoints,
+    nextLevelPoints,
+  };
 
   return (
     <KitsuContext.Provider
@@ -325,6 +408,11 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         floatingOverlayOpen,
         setFloatingOverlayOpen,
+        relationship,
+        recordInteraction,
+        pendingChatPrompt,
+        clearPendingChatPrompt,
+        launchChatWithPrompt,
         refreshAll,
         refreshConversations,
         refreshMemories,

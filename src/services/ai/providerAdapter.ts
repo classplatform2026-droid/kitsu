@@ -39,10 +39,12 @@ export function sanitizeEmotion(raw: unknown): KitsuEmotion {
 export function buildStructuredSystemPrompt(
   baseSystemPrompt: string,
   relevantMemories: MemoryItem[],
-  autoSuggestMemory: boolean
+  autoSuggestMemory: boolean,
+  compactMemoryContext?: string
 ): string {
-  const memoryBlock =
-    relevantMemories.length > 0
+  const memoryBlock = compactMemoryContext?.trim()
+    ? `\n\n${compactMemoryContext.trim()}`
+    : relevantMemories.length > 0
       ? `\n\nRelevant saved memories about the user (use naturally when helpful):\n${relevantMemories
           .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
           .join('\n')}`
@@ -69,10 +71,12 @@ ${suggestionInstruction}`;
 export function buildFastStreamSystemPrompt(
   baseSystemPrompt: string,
   relevantMemories: MemoryItem[],
-  autoSuggestMemory: boolean
+  autoSuggestMemory: boolean,
+  compactMemoryContext?: string
 ): string {
-  const memoryBlock =
-    relevantMemories.length > 0
+  const memoryBlock = compactMemoryContext?.trim()
+    ? `\n\n${compactMemoryContext.trim()}`
+    : relevantMemories.length > 0
       ? `\n\nRelevant saved memories:\n${relevantMemories
           .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
           .join('\n')}`
@@ -293,19 +297,32 @@ function extractNestedErrorMessage(raw: string): string {
   return current.replace(/\s+/g, ' ').slice(0, 240);
 }
 
+function resolveAutoGeminiModel(configuredModel: string): string {
+  const cleaned = configuredModel.trim();
+  if (
+    !cleaned ||
+    cleaned === 'auto' ||
+    cleaned === 'gemini-3.1-flash-lite' ||
+    cleaned === 'gemini-4-hydrogen'
+  ) {
+    return 'gemini-3.5-flash-lite';
+  }
+  return cleaned;
+}
+
 export function toFriendlyGeminiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|\b403\b/i.test(raw)) {
-    return 'Gemini API key is invalid or lacks permission. Please verify it in Settings > Secrets.';
+    return 'Gemini API key is invalid or lacks permission. Please check the key in AI Providers.';
   }
   if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
-    return 'Gemini rate/quota limit reached (429). Please retry in a moment or check Settings > Secrets.';
+    return 'Gemini rate/quota limit reached (429). Add another API key in AI Providers for automatic switching, or retry in a moment.';
   }
   if (/503|UNAVAILABLE|Service Unavailable|high demand|overloaded/i.test(raw)) {
     return 'Gemini is temporarily experiencing high demand (503). Please click Retry in a moment.';
   }
   if (/404|NOT_FOUND/i.test(raw)) {
-    return 'Selected Gemini model was not found (404). Please check the model name in AI Provider Settings.';
+    return 'Selected Gemini model was not found (404). Switching back to automatic model selection.';
   }
   return extractNestedErrorMessage(raw) || 'AI request failed.';
 }
@@ -333,17 +350,20 @@ export async function runAIChatStream(params: {
   systemPrompt: string;
   history: ChatMessage[];
   userMessage: string;
+  allowModelFallback?: boolean;
   callbacks: StreamCallbacks;
 }): Promise<AdapterResult> {
   const { provider, apiKey, systemPrompt, history, userMessage, callbacks } = params;
+  const allowModelFallback = params.allowModelFallback !== false;
 
   if (provider.type === 'gemini') {
     if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured in server secrets.');
+      throw new Error('No Gemini API key configured. Add an API key in AI Providers.');
     }
     const ai = createGeminiClient(apiKey);
+    const primaryModel = resolveAutoGeminiModel(provider.model);
     const contents = [
-      ...history.slice(-16).map((m) => ({
+      ...history.slice(-8).map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
         parts: [{ text: m.content }],
       })),
@@ -354,14 +374,11 @@ export async function runAIChatStream(params: {
     ];
 
     const attempts: Array<{ model: string; backoffMs: number }> = [
-      { model: provider.model, backoffMs: 0 },
-      { model: provider.model, backoffMs: 400 },
+      { model: primaryModel, backoffMs: 0 },
+      { model: primaryModel, backoffMs: 120 },
     ];
-    if (provider.model !== 'gemini-3.1-flash-lite') {
-      attempts.push(
-        { model: 'gemini-3.1-flash-lite', backoffMs: 0 },
-        { model: 'gemini-3.1-flash-lite', backoffMs: 550 }
-      );
+    if (allowModelFallback && primaryModel !== 'gemini-4-hydrogen') {
+      attempts.push({ model: 'gemini-4-hydrogen', backoffMs: 0 });
     }
 
     let lastError: unknown = null;
@@ -383,8 +400,6 @@ export async function runAIChatStream(params: {
       };
       if (isGemini4Model(attempt.model)) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      } else if (attempt.model !== 'gemini-3.1-flash-lite') {
-        config.temperature = provider.temperature;
       }
 
       let rawBuffer = '';
@@ -441,6 +456,10 @@ export async function runAIChatStream(params: {
         lastError = err;
         if (!emittedVisibleDelta && isQuotaGeminiError(err)) {
           exhaustedModels.add(attempt.model);
+          if (!allowModelFallback) {
+            // Hand back immediately so server failover switches to the next Gemini API key
+            throw new Error(toFriendlyGeminiError(err));
+          }
           continue;
         }
         if (!emittedVisibleDelta && isTransientGeminiError(err)) {
@@ -462,7 +481,7 @@ export async function runAIChatStream(params: {
 
     const messages = [
       { role: 'system', content: systemPrompt },
-      ...history.slice(-16).map((m) => ({
+      ...history.slice(-8).map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
         content: m.content,
       })),
@@ -565,7 +584,7 @@ export async function runAIChatStream(params: {
     validateProviderEndpoint(baseUrl, false);
 
     const messages = [
-      ...history.slice(-16).map((m) => ({
+      ...history.slice(-8).map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
         content: m.content,
       })),
@@ -674,18 +693,19 @@ export async function testProviderConnection(
         return {
           ok: false,
           latencyMs: 0,
-          message: 'GEMINI_API_KEY is not set in server environment secrets.',
+          message: 'No API key configured for this Gemini entry.',
         };
       }
+      const targetModel = resolveAutoGeminiModel(provider.model);
       const ai = createGeminiClient(apiKey);
       const res = await ai.models.generateContent({
-        model: provider.model,
+        model: targetModel,
         contents: 'Reply with OK.',
       });
       return {
         ok: true,
         latencyMs: Date.now() - start,
-        message: `Connected to ${provider.model} (${(res.text || 'OK').trim().slice(0, 40)})`,
+        message: `Connected · ${targetModel} (${(res.text || 'OK').trim().slice(0, 40)})`,
       };
     }
 

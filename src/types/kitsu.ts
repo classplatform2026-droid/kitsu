@@ -13,6 +13,7 @@ export type KitsuEmotion =
 export type NavPage =
   | 'dashboard'
   | 'chat'
+  | 'pc_control'
   | 'history'
   | 'memory'
   | 'studio'
@@ -60,16 +61,133 @@ export interface ChatMessage {
   created_at: string;
 }
 
+export type MemoryLayerType =
+  | 'working'
+  | 'episodic'
+  | 'personal'
+  | 'emotional'
+  | 'associative'
+  | 'long_term';
+
+export type MemoryConsentStatus = 'approved' | 'pending' | 'denied';
+
 export interface MemoryItem {
   id: string;
   category: MemoryCategory;
+  memory_type?: MemoryLayerType;
   title: string;
   content: string;
   tags: string;
+  importance?: number;
+  confidence?: number;
+  topic?: string;
+  emotional_valence?: string;
+  is_sensitive?: number;
+  consent_status?: MemoryConsentStatus;
+  expires_at?: string | null;
+  last_accessed_at?: string | null;
+  access_count?: number;
+  is_archived?: number;
   is_enabled: number;
   source_conversation_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface MemoryLink {
+  id: string;
+  source_memory_id: string;
+  target_memory_id: string;
+  relation_type: 'related_to' | 'updates' | 'supports' | 'contradicts' | 'part_of' | 'emotional_context';
+  strength: number;
+  created_at: string;
+  target_title?: string;
+  source_title?: string;
+}
+
+export interface MemoryEvent {
+  id: string;
+  conversation_id: string | null;
+  event_type: string;
+  summary: string;
+  emotion: KitsuEmotion;
+  importance: number;
+  event_date: string;
+  source_message_id: string | null;
+  created_at: string;
+}
+
+export interface MemorySummary {
+  id: string;
+  level: 'conversation' | 'topic' | 'long_term';
+  scope_key: string;
+  title: string;
+  summary_text: string;
+  source_hash: string;
+  source_refs_json: string;
+  token_estimate: number;
+  is_dirty: number;
+  generated_by: 'local' | 'ai';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryTopic {
+  id: string;
+  slug: string;
+  label: string;
+  description: string;
+  memory_count: number;
+  importance: number;
+  last_active_at: string;
+}
+
+export interface MemoryPermission {
+  scope: string;
+  allowed: number;
+  requires_confirmation: number;
+  updated_at: string;
+}
+
+export interface MemoryAuditLog {
+  id: string;
+  operation: string;
+  details_json: string;
+  retrieved_count: number;
+  context_tokens_est: number;
+  measured_prompt_tokens: number;
+  measured_completion_tokens: number;
+  cache_hit: number;
+  created_at: string;
+}
+
+export interface MemoryDiagnostics {
+  totalMemories: number;
+  activeMemories: number;
+  archivedMemories: number;
+  byLayer: Record<string, number>;
+  linksCount: number;
+  eventsCount: number;
+  summariesCount: number;
+  queuePending: number;
+  queueProcessedLocal: number;
+  queueProcessedAi: number;
+  retrievalRequests: number;
+  avgMemoriesRetrieved: number;
+  avgContextTokensEstimated: number;
+  cacheHitRatePct: number;
+  aiExtractionRequests: number;
+  aiSummarizationRequests: number;
+  measuredPromptTokens: number;
+  measuredCompletionTokens: number;
+  estimatedTokensSaved: number;
+  byOperation: Array<{
+    operation: string;
+    count: number;
+    measured_tokens: number;
+    estimated_context_tokens: number;
+  }>;
+  recentAudits: MemoryAuditLog[];
 }
 
 export interface AIProviderConfig {
@@ -124,7 +242,7 @@ export interface CharacterPreferences {
   updated_at: string;
 }
 
-export type VoiceEngineMode = 'kitsu_neural' | 'browser_tts';
+export type VoiceEngineMode = 'kitsu_custom' | 'kitsu_neural' | 'browser_tts';
 
 export type KitsuVoicePersona =
   | 'kitsune_sweet'
@@ -132,9 +250,12 @@ export type KitsuVoicePersona =
   | 'velvet_cozy'
   | 'spark_genki';
 
+export type VoiceEqPreset = 'anime_studio' | 'warm_cozy' | 'crisp_broadcast' | 'raw';
+
 export interface VoiceSettingsState {
   voiceEngine?: VoiceEngineMode;
   kitsuPersona?: KitsuVoicePersona;
+  voiceEqPreset?: VoiceEqPreset;
   cutePitchBoost?: number;
   studioMastering?: boolean;
   expressiveDelivery?: boolean;
@@ -149,6 +270,14 @@ export interface VoiceSettingsState {
   recognitionLang: string;
 }
 
+export interface PcControlSettings {
+  enabled: boolean;
+  wakeWordEnabled: boolean;
+  wakeWord: string;
+  allowScreenVisionUpload: boolean;
+  logRetentionDays: number;
+}
+
 export interface AppSettings {
   system_prompt: string;
   language: string;
@@ -157,9 +286,11 @@ export interface AppSettings {
   minimize_to_tray: boolean;
   memory_enabled: boolean;
   auto_suggest_memory: boolean;
+  memory_context_budget?: number;
   auto_failover: boolean;
   voice: VoiceSettingsState;
   approved_folders: string[];
+  pc_control?: PcControlSettings;
 }
 
 export interface ApplicationLog {
@@ -187,4 +318,87 @@ export interface StructuredAIResponse {
     category: MemoryCategory;
     content: string;
   } | null;
+}
+
+export type PcRiskLevel = 'low' | 'medium' | 'high';
+
+export type PcActionStatus =
+  | 'executed'
+  | 'pending_confirmation'
+  | 'confirmed'
+  | 'rejected'
+  | 'failed'
+  | 'aborted';
+
+export type PcConfirmationState = 'none' | 'pending' | 'approved' | 'denied';
+
+export interface PcActionRecord {
+  id: string;
+  tool_name: string;
+  intent: string;
+  risk_level: PcRiskLevel;
+  parameters_json: string;
+  status: PcActionStatus;
+  confirmation_state: PcConfirmationState;
+  result_summary: string;
+  error_message: string;
+  bengali_response: string;
+  source: 'voice' | 'chat' | 'ui';
+  created_at: string;
+}
+
+export interface PcToolSummary {
+  name: string;
+  intent: string;
+  description: string;
+  riskLevel: PcRiskLevel;
+}
+
+export interface PcSystemSnapshot {
+  platform: string;
+  arch: string;
+  hostname: string;
+  osRelease: string;
+  cpuUsagePct: number;
+  cpuCores: number;
+  cpuModel: string;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramFreeGb: number;
+  ramUsagePct: number;
+  diskUsedGb: number;
+  diskTotalGb: number;
+  diskFreeGb: number;
+  diskUsagePct: number;
+  batteryPct: number | null;
+  batteryCharging: boolean | null;
+  networkOnline: boolean;
+  networkInterfaces: Array<{ name: string; ip: string }>;
+  localTimeText: string;
+  uptimeSeconds: number;
+  emergencyStopped: boolean;
+}
+
+export interface PcAppEntry {
+  name: string;
+  executablePath: string;
+  source: string;
+}
+
+export interface PcControlCommandResponse {
+  ok: boolean;
+  status: PcActionStatus | 'clarification';
+  actionId?: string;
+  toolName?: string;
+  intent: string;
+  riskLevel: PcRiskLevel;
+  emotion: KitsuEmotion;
+  bengaliResponse: string;
+  requiresConfirmation?: boolean;
+  confirmationId?: string;
+  confirmPromptBangla?: string;
+  needsClarification?: boolean;
+  usedAiRouter?: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
 }

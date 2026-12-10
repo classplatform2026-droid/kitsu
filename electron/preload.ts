@@ -48,4 +48,19 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
   setStartWithWindows: (enabled: boolean) => {
     ipcRenderer.send('kitsu:set-startup', Boolean(enabled));
   },
+  memory: {
+    getDiagnostics: () => ipcRenderer.invoke('kitsu:memory-diagnostics'),
+    search: (query: string) => ipcRenderer.invoke('kitsu:memory-search', query),
+    consolidate: (runAiBatch?: boolean) => ipcRenderer.invoke('kitsu:memory-consolidate', Boolean(runAiBatch)),
+    exportAll: () => ipcRenderer.invoke('kitsu:memory-export'),
+  },
+  pc: {
+    getStatus: () => ipcRenderer.invoke('kitsu:pc-status'),
+    runCommand: (text: string, source: 'voice' | 'chat' | 'ui' = 'voice') =>
+      ipcRenderer.invoke('kitsu:pc-command', { text, source }),
+    confirmAction: (confirmationId: string, approved: boolean) =>
+      ipcRenderer.invoke('kitsu:pc-confirm', { confirmationId, approved }),
+    emergencyStop: (active: boolean) => ipcRenderer.invoke('kitsu:pc-emergency-stop', Boolean(active)),
+    getHistory: (limit?: number) => ipcRenderer.invoke('kitsu:pc-history', limit),
+  },
 });

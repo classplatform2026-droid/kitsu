@@ -1,0 +1,1221 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  AppWindow,
+  BatteryCharging,
+  Camera,
+  Check,
+  Copy,
+  Cpu,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  History,
+  Keyboard,
+  Mic,
+  MicOff,
+  Monitor,
+  MousePointerClick,
+  OctagonAlert,
+  Play,
+  Power,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import { api } from '../../services/apiClient';
+import {
+  getSpeechCapabilities,
+  startSpeechRecognition,
+  unlockAudioContext,
+} from '../../services/voice/voiceEngine';
+import { useKitsu } from '../../store/KitsuContext';
+import type {
+  PcActionRecord,
+  PcAppEntry,
+  PcControlCommandResponse,
+  PcSystemSnapshot,
+} from '../../types/kitsu';
+
+type PcTab = 'system' | 'apps' | 'files' | 'automation';
+
+const SAMPLE_COMMANDS = [
+  'Kitsu, Chrome চালু করো।',
+  'Downloads folder খোলো।',
+  'আমার কম্পিউটারের RAM কত ব্যবহার হচ্ছে?',
+  'Volume কমিয়ে দাও।',
+  'একটা Screenshot নাও।',
+];
+
+const RISK_BADGE: Record<'low' | 'medium' | 'high', string> = {
+  low: 'border-[#42C98A]/40 bg-[#42C98A]/10 text-[#42C98A]',
+  medium: 'border-[#F5B74F]/40 bg-[#F5B74F]/10 text-[#F5B74F]',
+  high: 'border-[#F06D78]/40 bg-[#F06D78]/10 text-[#F06D78]',
+};
+
+export function PcControlPage() {
+  const {
+    emotion,
+    setEmotion,
+    isSpeaking,
+    mouthLevel,
+    characterPrefs,
+    settings,
+    updateAppSettings,
+    speakMessage,
+    stopVoicePlayback,
+  } = useKitsu();
+
+  const [activeTab, setActiveTab] = useState<PcTab>('system');
+  const [commandInput, setCommandInput] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [isWakeListening, setIsWakeListening] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [kitsuReply, setKitsuReply] = useState<string>(
+    'হ্যালো! বলো, তোমার Windows পিসিতে এখন কী কাজ করে দিতে হবে?'
+  );
+  const [lastResult, setLastResult] = useState<PcControlCommandResponse | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PcControlCommandResponse | null>(null);
+
+  const [snapshot, setSnapshot] = useState<PcSystemSnapshot | null>(null);
+  const [volumePct, setVolumePct] = useState<number | null>(null);
+  const [volumeMuted, setVolumeMuted] = useState<boolean>(false);
+  const [runningApps, setRunningApps] = useState<
+    Array<{ pid: number; name: string; windowTitle: string }>
+  >([]);
+  const [installedApps, setInstalledApps] = useState<PcAppEntry[]>([]);
+  const [appSearch, setAppSearch] = useState('');
+
+  const [fileQuery, setFileQuery] = useState('');
+  const [fileExt, setFileExt] = useState('');
+  const [fileFolder, setFileFolder] = useState('Downloads');
+  const [newFolderName, setNewFolderName] = useState('');
+  const [fileResults, setFileResults] = useState<
+    Array<{ name: string; fullPath: string; isDirectory: boolean; sizeBytes: number }>
+  >([]);
+
+  const [latestScreenshot, setLatestScreenshot] = useState<string | null>(null);
+  const [ocrText, setOcrText] = useState<string | null>(null);
+  const [visionAnalysis, setVisionAnalysis] = useState<string | null>(null);
+
+  const [typeText, setTypeText] = useState('');
+  const [mouseX, setMouseX] = useState('400');
+  const [mouseY, setMouseY] = useState('400');
+
+  const [history, setHistory] = useState<PcActionRecord[]>([]);
+
+  const stopPttRef = useRef<(() => void) | null>(null);
+  const stopWakeRef = useRef<(() => void) | null>(null);
+  const wakeActiveRef = useRef(false);
+  const lastTranscriptRef = useRef('');
+
+  const speechCaps = getSpeechCapabilities();
+  const wakeWordEnabled = Boolean(settings.pc_control?.wakeWordEnabled);
+  const wakeWord = (settings.pc_control?.wakeWord || 'kitsu').trim().toLowerCase();
+
+  const refreshStatusAndHistory = useCallback(async () => {
+    try {
+      const [statusRes, histRes] = await Promise.all([api.getPcStatus(), api.getPcHistory(40)]);
+      setSnapshot(statusRes.snapshot);
+      setRunningApps(statusRes.runningApps || []);
+      if (statusRes.volume?.ok) {
+        if (typeof statusRes.volume.volumePct === 'number') setVolumePct(statusRes.volume.volumePct);
+        if (typeof statusRes.volume.muted === 'boolean') setVolumeMuted(statusRes.volume.muted);
+      }
+      setHistory(histRes.actions || []);
+    } catch {
+      // keep existing UI state if refresh briefly fails
+    }
+  }, []);
+
+  const refreshApps = useCallback(async (query = '') => {
+    try {
+      const res = await api.getPcApps(query);
+      setInstalledApps(res.installedApps || []);
+      setRunningApps(res.runningApps || []);
+    } catch {
+      // ignore app scan failures
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStatusAndHistory();
+    void refreshApps('');
+    const timer = window.setInterval(() => {
+      void refreshStatusAndHistory();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [refreshStatusAndHistory, refreshApps]);
+
+  const applyCommandResponse = useCallback(
+    async (res: PcControlCommandResponse, shouldSpeak = true) => {
+      setLastResult(res);
+      setKitsuReply(res.bengaliResponse);
+      setEmotion(res.emotion || (res.ok ? 'happy' : 'sad'), { durationMs: 4200 });
+
+      if (res.requiresConfirmation && res.confirmationId) {
+        setPendingConfirm(res);
+      } else {
+        setPendingConfirm(null);
+      }
+
+      if (res.toolName === 'TAKE_SCREENSHOT' && res.data?.filename) {
+        setLatestScreenshot(String(res.data.filename));
+        setOcrText(null);
+        setVisionAnalysis(null);
+      }
+      if (res.toolName === 'SEARCH_FILES' && Array.isArray(res.data?.files)) {
+        setFileResults(
+          res.data.files as Array<{
+            name: string;
+            fullPath: string;
+            isDirectory: boolean;
+            sizeBytes: number;
+          }>
+        );
+      }
+      if (res.toolName === 'EXTRACT_SCREEN_OCR' && typeof res.data?.text === 'string') {
+        setOcrText(res.data.text);
+      }
+      if (res.toolName === 'ANALYZE_SCREENSHOT' && typeof res.data?.analysis === 'string') {
+        setVisionAnalysis(res.data.analysis);
+      }
+
+      if (shouldSpeak && settings.voice.autoSpeakReplies !== false && res.bengaliResponse) {
+        void speakMessage(res.bengaliResponse, res.emotion || 'happy');
+      }
+
+      await refreshStatusAndHistory();
+    },
+    [refreshStatusAndHistory, setEmotion, settings.voice.autoSpeakReplies, speakMessage]
+  );
+
+  const executeVoiceOrTextCommand = useCallback(
+    async (text: string, source: 'voice' | 'ui' = 'voice') => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      unlockAudioContext();
+      setBusy(true);
+      setVoiceError(null);
+      try {
+        const res = await api.runPcCommand(cleaned, source);
+        await applyCommandResponse(res, true);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'PC command failed.';
+        setVoiceError(msg);
+        setKitsuReply('ওহ! কমান্ডটা চালাতে একটু সমস্যা হয়েছে।');
+        setEmotion('sad');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyCommandResponse, setEmotion]
+  );
+
+  const runDirectTool = useCallback(
+    async (toolName: string, parameters: Record<string, unknown> = {}) => {
+      unlockAudioContext();
+      setBusy(true);
+      setVoiceError(null);
+      try {
+        const res = await api.runPcToolDirect(toolName, parameters, 'ui');
+        await applyCommandResponse(res, true);
+      } catch (err) {
+        setVoiceError(err instanceof Error ? err.message : 'Action failed.');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyCommandResponse]
+  );
+
+  const handleConfirmDecision = async (approved: boolean) => {
+    if (!pendingConfirm?.confirmationId) return;
+    unlockAudioContext();
+    setBusy(true);
+    try {
+      const res = await api.confirmPcAction(pendingConfirm.confirmationId, approved);
+      await applyCommandResponse(res, true);
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Confirmation failed.');
+      setPendingConfirm(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleEmergencyStop = async () => {
+    unlockAudioContext();
+    const nextActive = !snapshot?.emergencyStopped;
+    if (nextActive) {
+      stopVoicePlayback();
+    }
+    const res = await api.setPcEmergencyStop(nextActive);
+    setPendingConfirm(null);
+    setKitsuReply(
+      res.emergencyStopped
+        ? 'জরুরি স্টপ চালু হয়েছে! সব অটোমেশন ও ভয়েস অ্যাকশন থামানো হয়েছে।'
+        : 'জরুরি স্টপ বন্ধ হয়েছে! এখন আবার নিরাপদভাবে কমান্ড দিতে পারো।'
+    );
+    setEmotion(res.emergencyStopped ? 'caring' : 'happy', { durationMs: 3600 });
+    await refreshStatusAndHistory();
+  };
+
+  const handlePushToTalkToggle = () => {
+    unlockAudioContext();
+    if (isListening) {
+      stopPttRef.current?.();
+      stopPttRef.current = null;
+      setIsListening(false);
+      return;
+    }
+
+    if (!speechCaps.sttSupported) {
+      setVoiceError(
+        'এই ব্রাউজার/পরিবেশে সরাসরি মাইক্রোফোন STT সাপোর্ট নেই; নিচের বাংলা ইনপুট বক্স বা কুইক কমান্ড ব্যবহার করতে পারো।'
+      );
+      return;
+    }
+
+    lastTranscriptRef.current = '';
+    setVoiceError(null);
+    setIsListening(true);
+
+    const stopFn = startSpeechRecognition({
+      lang: settings.voice.recognitionLang || 'bn-BD',
+      onInterimOrFinal: (transcript, isFinal) => {
+        lastTranscriptRef.current = transcript;
+        setCommandInput(transcript);
+        if (isFinal && transcript.trim()) {
+          stopPttRef.current?.();
+          stopPttRef.current = null;
+          setIsListening(false);
+          void executeVoiceOrTextCommand(transcript, 'voice');
+        }
+      },
+      onError: (err) => {
+        setVoiceError(err);
+        setIsListening(false);
+      },
+      onEnd: () => {
+        setIsListening(false);
+        stopPttRef.current = null;
+      },
+    });
+    stopPttRef.current = stopFn;
+  };
+
+  // Optional opt-in wake word ("Kitsu") continuous loop — disabled by default unless user consents
+  useEffect(() => {
+    wakeActiveRef.current = wakeWordEnabled && !isListening && !snapshot?.emergencyStopped;
+    if (!wakeActiveRef.current || !speechCaps.sttSupported) {
+      stopWakeRef.current?.();
+      stopWakeRef.current = null;
+      setIsWakeListening(false);
+      return;
+    }
+
+    let cancelled = false;
+    const launchLoop = () => {
+      if (cancelled || !wakeActiveRef.current) return;
+      setIsWakeListening(true);
+      const stop = startSpeechRecognition({
+        lang: settings.voice.recognitionLang || 'bn-BD',
+        onInterimOrFinal: (transcript, isFinal) => {
+          if (!isFinal || !transcript.trim()) return;
+          const lower = transcript.toLowerCase();
+          if (
+            lower.includes(wakeWord) ||
+            transcript.includes('কিৎসু') ||
+            transcript.includes('কিটসু')
+          ) {
+            setCommandInput(transcript);
+            void executeVoiceOrTextCommand(transcript, 'voice');
+          }
+        },
+        onError: () => {
+          setIsWakeListening(false);
+        },
+        onEnd: () => {
+          setIsWakeListening(false);
+          if (!cancelled && wakeActiveRef.current) {
+            window.setTimeout(launchLoop, 450);
+          }
+        },
+      });
+      stopWakeRef.current = stop;
+    };
+
+    launchLoop();
+    return () => {
+      cancelled = true;
+      stopWakeRef.current?.();
+      stopWakeRef.current = null;
+      setIsWakeListening(false);
+    };
+  }, [
+    wakeWordEnabled,
+    wakeWord,
+    isListening,
+    snapshot?.emergencyStopped,
+    speechCaps.sttSupported,
+    settings.voice.recognitionLang,
+    executeVoiceOrTextCommand,
+  ]);
+
+  const emergencyActive = Boolean(snapshot?.emergencyStopped);
+
+  return (
+    <div className="mx-auto flex max-w-6xl flex-col gap-5">
+      {/* Top Voice Command Bar + Emergency Stop */}
+      <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 md:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#343B48] bg-[#2B3240]">
+              <Monitor className="h-5 w-5 text-[#368BFF]" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+                Voice Windows PC Control
+              </h2>
+              <p className="text-xs text-[#929DAD]">
+                Natural Bangladeshi Bengali voice commands with 3-tier safety confirmation
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void updateAppSettings({
+                  pc_control: {
+                    enabled: settings.pc_control?.enabled ?? true,
+                    wakeWordEnabled: !wakeWordEnabled,
+                    wakeWord: settings.pc_control?.wakeWord || 'kitsu',
+                    allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
+                    logRetentionDays: settings.pc_control?.logRetentionDays ?? 30,
+                  },
+                })
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                wakeWordEnabled
+                  ? 'border-[#368BFF] bg-[#2B3240] text-[#E8F0FF]'
+                  : 'border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF]'
+              }`}
+              title="Opt-in local microphone wake-word detection for 'Kitsu'"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#5BA2FF]" />
+              <span>
+                Wake Word (&quot;Kitsu&quot;): {wakeWordEnabled ? (isWakeListening ? 'Listening' : 'On') : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleEmergencyStop()}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                emergencyActive
+                  ? 'border-[#42C98A]/60 bg-[#42C98A]/15 text-[#42C98A] hover:bg-[#42C98A]/25'
+                  : 'border-[#F06D78]/60 bg-[#F06D78]/15 text-[#F06D78] hover:bg-[#F06D78]/25'
+              }`}
+            >
+              <OctagonAlert className="h-4 w-4" />
+              <span>{emergencyActive ? 'Resume Automation' : 'Emergency Stop'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive Kitsu Voice Stage + Push-to-Talk */}
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-center">
+          <div className="lg:col-span-4 flex items-center gap-3 rounded-xl border border-[#343B48] bg-[#191D25] p-3">
+            <div className="shrink-0">
+              <KitsuCharacter
+                emotion={emotion}
+                isSpeaking={isSpeaking}
+                mouthLevel={mouthLevel}
+                preferences={{ ...characterPrefs, gentle_floating: 0 }}
+                sizePx={96}
+              />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex items-center gap-2 text-[11px] font-medium text-[#929DAD]">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#42C98A]" />
+                <span>{emergencyActive ? 'Emergency Stop Active' : 'Safe Guard Ready'}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[#E8F0FF]">{kitsuReply}</p>
+              {lastResult && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${RISK_BADGE[lastResult.riskLevel]}`}
+                  >
+                    {lastResult.riskLevel} risk
+                  </span>
+                  <span className="font-mono text-[10px] text-[#929DAD]">
+                    {lastResult.intent} · {lastResult.usedAiRouter ? 'AI router' : '0-token local'}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-8 space-y-2.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void executeVoiceOrTextCommand(commandInput, 'ui');
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={handlePushToTalkToggle}
+                disabled={busy || emergencyActive}
+                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  isListening
+                    ? 'bg-[#F06D78] text-[#E8F0FF]'
+                    : 'bg-[#368BFF] text-[#E8F0FF] hover:bg-[#5BA2FF]'
+                } disabled:opacity-50`}
+              >
+                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                <span>{isListening ? 'Stop Mic' : 'Push to Talk (বাংলা)'}</span>
+              </button>
+
+              <input
+                type="text"
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                placeholder='বলো বা লেখো: "Kitsu, Chrome চালু করো" বা "RAM কত ব্যবহার হচ্ছে?"'
+                className="min-w-[220px] flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2.5 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/70 focus:border-[#368BFF] focus:outline-none"
+              />
+
+              <button
+                type="submit"
+                disabled={busy || !commandInput.trim() || emergencyActive}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-4 py-2.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <Send className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                <span>{busy ? 'Running...' : 'Run'}</span>
+              </button>
+            </form>
+
+            {/* Quick Bangladeshi Bengali sample voice phrases */}
+            <div className="flex flex-wrap gap-1.5">
+              {SAMPLE_COMMANDS.map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  disabled={busy || emergencyActive}
+                  onClick={() => {
+                    setCommandInput(sample);
+                    void executeVoiceOrTextCommand(sample, 'voice');
+                  }}
+                  className="rounded-lg border border-[#343B48] bg-[#191D25] px-2.5 py-1 text-[11px] text-[#929DAD] hover:border-[#368BFF]/60 hover:text-[#E8F0FF] disabled:opacity-50 cursor-pointer"
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
+
+            {voiceError && (
+              <p className="text-xs text-[#F06D78]">{voiceError}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Pending Confirmation Banner for MEDIUM / HIGH Risk Actions */}
+        {pendingConfirm && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F5B74F]/60 bg-[#F5B74F]/10 p-3.5">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-[#F5B74F] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-[#E8F0FF]">
+                  অনুমতি প্রয়োজন ({pendingConfirm.riskLevel.toUpperCase()} Risk · {pendingConfirm.toolName})
+                </div>
+                <p className="text-xs text-[#E8F0FF]/90">
+                  {pendingConfirm.confirmPromptBangla || pendingConfirm.bengaliResponse}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDecision(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>হ্যাঁ, করো (Approve)</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmDecision(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#222630] px-3.5 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#F06D78] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5 text-[#F06D78]" />
+                <span>বাতিল (Cancel)</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Sub-navigation tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'system' as PcTab, label: 'System & Screen', icon: Cpu },
+            { id: 'apps' as PcTab, label: 'Apps & Windows', icon: AppWindow },
+            { id: 'files' as PcTab, label: 'Safe Files', icon: FolderOpen },
+            { id: 'automation' as PcTab, label: 'Automation & History', icon: History },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? 'border-[#368BFF] bg-[#2B3240] text-[#E8F0FF]'
+                    : 'border-[#343B48] bg-[#222630] text-[#929DAD] hover:text-[#E8F0FF]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            void refreshStatusAndHistory();
+            void refreshApps(appSearch);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#222630] px-3 py-1.5 text-xs text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Refresh Live Metrics</span>
+        </button>
+      </div>
+
+      {/* TAB 1: SYSTEM & SCREEN */}
+      {activeTab === 'system' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-7 space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <Cpu className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>CPU Usage</span>
+                </div>
+                <div className="font-mono text-lg font-semibold text-[#E8F0FF] tabular-nums">
+                  {snapshot ? `${snapshot.cpuUsagePct}%` : '—'}
+                </div>
+                <div className="text-[11px] text-[#929DAD]">
+                  {snapshot ? `${snapshot.cpuCores} cores · ${snapshot.platform}` : 'Loading...'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <Activity className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>RAM Usage</span>
+                </div>
+                <div className="font-mono text-lg font-semibold text-[#E8F0FF] tabular-nums">
+                  {snapshot ? `${snapshot.ramUsagePct}%` : '—'}
+                </div>
+                <div className="text-[11px] text-[#929DAD] tabular-nums">
+                  {snapshot ? `${snapshot.ramUsedGb} / ${snapshot.ramTotalGb} GB` : 'Loading...'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <HardDrive className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Disk Storage</span>
+                </div>
+                <div className="font-mono text-lg font-semibold text-[#E8F0FF] tabular-nums">
+                  {snapshot ? `${snapshot.diskFreeGb} GB free` : '—'}
+                </div>
+                <div className="text-[11px] text-[#929DAD] tabular-nums">
+                  {snapshot ? `${snapshot.diskUsagePct}% of ${snapshot.diskTotalGb} GB` : 'Loading...'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <BatteryCharging className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Battery</span>
+                </div>
+                <div className="font-mono text-lg font-semibold text-[#E8F0FF] tabular-nums">
+                  {snapshot?.batteryPct !== null && snapshot?.batteryPct !== undefined
+                    ? `${snapshot.batteryPct}%`
+                    : 'AC Power'}
+                </div>
+                <div className="text-[11px] text-[#929DAD]">
+                  {snapshot?.batteryCharging ? 'Charging' : 'System Power'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <Wifi className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Network</span>
+                </div>
+                <div className="text-sm font-semibold text-[#E8F0FF]">
+                  {snapshot?.networkOnline ? 'Connected' : 'Offline'}
+                </div>
+                <div className="text-[11px] text-[#929DAD] truncate">
+                  {snapshot?.networkInterfaces?.[0]?.ip || 'No active adapter'}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#343B48] bg-[#222630] p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs text-[#929DAD]">
+                  <Volume2 className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Audio Output</span>
+                </div>
+                <div className="font-mono text-lg font-semibold text-[#E8F0FF] tabular-nums">
+                  {volumeMuted ? 'Muted' : volumePct !== null ? `${volumePct}%` : 'Ready'}
+                </div>
+                <div className="text-[11px] text-[#929DAD]">Windows / Host Audio</div>
+              </div>
+            </div>
+
+            {/* Volume & Power Quick Controls */}
+            <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                Volume & Power Actions
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('VOLUME_CONTROL', { action: 'down', amount: 10 })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Volume -10%</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('VOLUME_CONTROL', { action: 'up', amount: 10 })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <Volume2 className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Volume +10%</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runDirectTool('VOLUME_CONTROL', { action: volumeMuted ? 'unmute' : 'mute' })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <VolumeX className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>{volumeMuted ? 'Unmute' : 'Mute'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('SYSTEM_POWER', { action: 'lock' })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  <span>Lock Screen (Confirm)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('SYSTEM_POWER', { action: 'sleep' })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  <span>Sleep (Confirm)</span>
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Screen Awareness Card */}
+          <div className="lg:col-span-5">
+            <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3 h-full">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                  Screen Awareness
+                </h3>
+                <span className="text-[11px] text-[#929DAD]">Local-first · Opt-in Vision</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('TAKE_SCREENSHOT', {})}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Take Local Screenshot</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('GET_ACTIVE_WINDOW', {})}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <AppWindow className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Active Window</span>
+                </button>
+              </div>
+
+              {latestScreenshot ? (
+                <div className="space-y-2.5 pt-1">
+                  <img
+                    src={`/api/pc/screenshots/${encodeURIComponent(latestScreenshot)}`}
+                    alt="Captured local desktop screenshot"
+                    className="w-full rounded-lg border border-[#343B48] bg-[#111318] object-contain max-h-56"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDirectTool('EXTRACT_SCREEN_OCR', { filename: latestScreenshot })
+                      }
+                      className="rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                    >
+                      Read Text (Local OCR)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDirectTool('ANALYZE_SCREENSHOT', { filename: latestScreenshot })
+                      }
+                      className="rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-1.5 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                    >
+                      Analyze with AI Vision (Confirm)
+                    </button>
+                  </div>
+                  {ocrText && (
+                    <div className="rounded-lg border border-[#343B48] bg-[#191D25] p-2.5 text-xs text-[#E8F0FF]">
+                      <div className="text-[11px] font-medium text-[#929DAD] mb-1">Local OCR</div>
+                      {ocrText}
+                    </div>
+                  )}
+                  {visionAnalysis && (
+                    <div className="rounded-lg border border-[#368BFF]/40 bg-[#191D25] p-2.5 text-xs text-[#E8F0FF]">
+                      <div className="text-[11px] font-medium text-[#5BA2FF] mb-1">AI Vision</div>
+                      {visionAnalysis}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-[#929DAD] py-4">
+                  Screenshots save strictly locally inside Kitsu&apos;s data directory and are never uploaded unless you confirm an AI Vision request.
+                </p>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: APPS & WINDOWS */}
+      {activeTab === 'apps' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                Installed Applications ({installedApps.length})
+              </h3>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void refreshApps(appSearch);
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+                placeholder="Search app (Chrome, Notepad, VS Code...)"
+                className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" />
+              </button>
+            </form>
+            <div className="max-h-72 overflow-y-auto divide-y divide-[#343B48]">
+              {installedApps.length === 0 ? (
+                <p className="py-4 text-xs text-[#929DAD]">No matching applications discovered.</p>
+              ) : (
+                installedApps.slice(0, 30).map((app) => (
+                  <div
+                    key={`${app.name}-${app.executablePath}`}
+                    className="flex items-center justify-between gap-2 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[#E8F0FF] truncate">{app.name}</div>
+                      <div className="font-mono text-[10px] text-[#929DAD] truncate">
+                        {app.executablePath}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void runDirectTool('OPEN_APPLICATION', { application: app.name })}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#343B48] bg-[#2B3240] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer shrink-0"
+                    >
+                      <Play className="h-3 w-3 text-[#42C98A]" />
+                      <span>Open</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+              Running Windows & Processes ({runningApps.length})
+            </h3>
+            <div className="max-h-80 overflow-y-auto divide-y divide-[#343B48]">
+              {runningApps.map((proc) => (
+                <div
+                  key={`${proc.pid}-${proc.name}`}
+                  className="flex items-center justify-between gap-2 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-[#E8F0FF] truncate">
+                      {proc.windowTitle || proc.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-[#929DAD]">
+                      {proc.name} · PID {proc.pid}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDirectTool('MANAGE_WINDOW', {
+                          action: 'minimize',
+                          application: proc.name,
+                        })
+                      }
+                      className="rounded border border-[#343B48] bg-[#191D25] px-2 py-1 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                    >
+                      Min
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDirectTool('CLOSE_APPLICATION', { application: proc.name })
+                      }
+                      className="rounded border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-2 py-1 text-[10px] text-[#F5B74F] hover:bg-[#F5B74F]/20 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 3: SAFE FILES */}
+      {activeTab === 'files' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <section className="lg:col-span-5 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+              Safe Folder & File Actions
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              {['Downloads', 'Desktop', 'Documents', 'Pictures'].map((folder) => (
+                <button
+                  key={folder}
+                  type="button"
+                  onClick={() => void runDirectTool('OPEN_FOLDER', { folder })}
+                  className="flex items-center gap-2 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Open {folder}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void runDirectTool('ORGANIZE_FOLDER', { folder: fileFolder })}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-3 py-2 text-xs font-medium text-[#F5B74F] hover:bg-[#F5B74F]/20 cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Organize {fileFolder} Folder (Confirm)</span>
+            </button>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newFolderName.trim()) return;
+                void runDirectTool('CREATE_FOLDER', {
+                  parentFolder: fileFolder,
+                  folderName: newFolderName.trim(),
+                });
+                setNewFolderName('');
+              }}
+              className="flex gap-2 pt-2 border-t border-[#343B48]"
+            >
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder={`New folder in ${fileFolder}...`}
+                className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>Create</span>
+              </button>
+            </form>
+          </section>
+
+          <section className="lg:col-span-7 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+              Search Safe User & Approved Directories
+            </h3>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runDirectTool('SEARCH_FILES', {
+                  query: fileQuery,
+                  extension: fileExt,
+                  folder: fileFolder,
+                });
+              }}
+              className="grid grid-cols-1 gap-2 sm:grid-cols-12"
+            >
+              <input
+                type="text"
+                value={fileQuery}
+                onChange={(e) => setFileQuery(e.target.value)}
+                placeholder="File name..."
+                className="sm:col-span-5 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={fileExt}
+                onChange={(e) => setFileExt(e.target.value)}
+                placeholder="Ext (.pdf)"
+                className="sm:col-span-2 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <select
+                value={fileFolder}
+                onChange={(e) => setFileFolder(e.target.value)}
+                className="sm:col-span-3 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              >
+                <option value="Downloads">Downloads</option>
+                <option value="Desktop">Desktop</option>
+                <option value="Documents">Documents</option>
+                <option value="Pictures">Pictures</option>
+              </select>
+              <button
+                type="submit"
+                className="sm:col-span-2 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-[#343B48]">
+              {fileResults.length === 0 ? (
+                <p className="py-4 text-xs text-[#929DAD]">
+                  Search results from allowed folders appear here. System files and sensitive credentials remain strictly blocked.
+                </p>
+              ) : (
+                fileResults.map((f) => (
+                  <div key={f.fullPath} className="flex items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[#E8F0FF] truncate">{f.name}</div>
+                      <div className="font-mono text-[10px] text-[#929DAD] truncate">
+                        {f.fullPath}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runDirectTool(f.isDirectory ? 'OPEN_FOLDER' : 'OPEN_FILE', {
+                            [f.isDirectory ? 'folder' : 'path']: f.fullPath,
+                          })
+                        }
+                        className="rounded border border-[#343B48] bg-[#2B3240] px-2 py-1 text-[10px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runDirectTool('DELETE_FILE', { path: f.fullPath })}
+                        className="rounded border border-[#F06D78]/40 bg-[#F06D78]/10 p-1 text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                        title="Move to Recycle Bin (Confirm)"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 4: AUTOMATION & AUDIT HISTORY */}
+      {activeTab === 'automation' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <section className="lg:col-span-5 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-4">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+              Safe Keyboard & Mouse Automation (Confirmed)
+            </h3>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-[#929DAD]">Allowlisted Shortcuts</div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'copy', label: 'Copy (Ctrl+C)' },
+                  { id: 'paste', label: 'Paste (Ctrl+V)' },
+                  { id: 'select_all', label: 'Select All' },
+                  { id: 'undo', label: 'Undo' },
+                  { id: 'save', label: 'Save' },
+                  { id: 'switch_app', label: 'Switch App' },
+                ].map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => void runDirectTool('KEYBOARD_ACTION', { shortcut: sc.id })}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#343B48] bg-[#2B3240] px-2.5 py-1.5 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3 text-[#5BA2FF]" />
+                    <span>{sc.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!typeText.trim()) return;
+                void runDirectTool('KEYBOARD_ACTION', { text: typeText.trim() });
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={typeText}
+                onChange={(e) => setTypeText(e.target.value)}
+                placeholder="Safe text to type..."
+                className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                <span>Type</span>
+              </button>
+            </form>
+
+            <div className="flex items-center gap-2 pt-2 border-t border-[#343B48]">
+              <input
+                type="number"
+                value={mouseX}
+                onChange={(e) => setMouseX(e.target.value)}
+                className="w-20 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-1.5 font-mono text-xs text-[#E8F0FF]"
+                aria-label="Mouse X coordinate"
+              />
+              <input
+                type="number"
+                value={mouseY}
+                onChange={(e) => setMouseY(e.target.value)}
+                className="w-20 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-1.5 font-mono text-xs text-[#E8F0FF]"
+                aria-label="Mouse Y coordinate"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  void runDirectTool('MOUSE_ACTION', {
+                    action: 'move',
+                    x: Number(mouseX),
+                    y: Number(mouseY),
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-1.5 text-xs text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+              >
+                <MousePointerClick className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                <span>Move Mouse</span>
+              </button>
+            </div>
+          </section>
+
+          <section className="lg:col-span-7 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                SQLite PC Control Audit Log
+              </h3>
+              <span className="text-[11px] text-[#929DAD]">
+                Retention: {settings.pc_control?.logRetentionDays ?? 30} days
+              </span>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto divide-y divide-[#343B48]">
+              {history.length === 0 ? (
+                <p className="py-4 text-xs text-[#929DAD]">No PC control actions recorded yet.</p>
+              ) : (
+                history.map((item) => (
+                  <div key={item.id} className="py-2.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${RISK_BADGE[item.risk_level]}`}
+                        >
+                          {item.risk_level}
+                        </span>
+                        <span className="font-mono text-xs font-semibold text-[#E8F0FF]">
+                          {item.tool_name}
+                        </span>
+                        <span className="text-[11px] text-[#929DAD]">({item.status})</span>
+                      </div>
+                      <span className="font-mono text-[10px] text-[#929DAD]">
+                        {new Date(item.created_at).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    {item.bengali_response && (
+                      <p className="text-xs text-[#E8F0FF]/85">{item.bengali_response}</p>
+                    )}
+                    {item.result_summary && (
+                      <p className="font-mono text-[10px] text-[#929DAD]">{item.result_summary}</p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

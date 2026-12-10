@@ -9,6 +9,7 @@ import {
   DB_PATH,
   addLog,
   addMessage,
+  clearAllMemories,
   clearConversationMessages,
   closeDb,
   createBackup,
@@ -18,21 +19,30 @@ import {
   deleteLastAssistantMessage,
   deleteMemory,
   deleteProvider,
-  findRelevantMemories,
+  exportAllMemoryData,
   getActiveProviderRaw,
   getCharacterPreferences,
   getConversation,
   getDb,
   getLogs,
+  getMemoryDiagnostics,
   getOrderedFailoverChain,
   getProviderRawById,
   getSettings,
   getTokenUsageSummary,
+  isMemoryScopeAllowed,
   listBackups,
   listConversations,
   listMemories,
+  listMemoryEvents,
+  listMemoryLinks,
+  listMemoryPermissions,
+  listMemorySummaries,
+  listMemoryTopics,
   listMessages,
+  listPcActions,
   listProviders,
+  recordMemoryAudit,
   recordTokenUsage,
   renameConversation,
   reorderProviders,
@@ -43,6 +53,7 @@ import {
   setProviderFailoverEnabled,
   updateCharacterPreferences,
   updateMemory,
+  updateMemoryPermission,
   updateProviderHealth,
   updateSettings,
   upsertProvider,
@@ -53,11 +64,37 @@ import {
   testProviderConnection,
 } from './src/services/ai/providerAdapter.ts';
 import { getSystemInfo, searchApprovedFolders } from './src/services/desktop/desktopBridgeServer.ts';
+import { MemoryContextBuilder } from './src/services/memory/MemoryContextBuilder.ts';
 import {
+  runIncrementalConsolidation,
+  scheduleConversationConsolidation,
+} from './src/services/memory/memoryConsolidator.ts';
+import { runLocalMemoryPipeline } from './src/services/memory/memoryPipeline.ts';
+import { checkMemorySensitivity } from './src/services/memory/sensitiveFilter.ts';
+import { listRunningApps, searchInstalledApps } from './src/services/pcControl/appController.ts';
+import { processBanglaPcCommand } from './src/services/pcControl/bengaliIntentRouter.ts';
+import { resolveSafeScreenshotPath } from './src/services/pcControl/screenController.ts';
+import {
+  resetEmergencyStop,
+  triggerEmergencyStop,
+} from './src/services/pcControl/securityEngine.ts';
+import {
+  controlSystemVolume,
+  getSystemSnapshot,
+} from './src/services/pcControl/systemController.ts';
+import {
+  listRegisteredPcTools,
+  resolvePendingPcConfirmation,
+  runPcToolWithSecurity,
+} from './src/services/pcControl/toolRegistry.ts';
+import {
+  getCustomVoiceEngineStatus,
+  getOrLoadCustomTts,
   streamKitsuVoicePcm,
   synthesizeKitsuVoice,
   toFriendlyVoiceError,
   VoiceSynthesisError,
+  warmUpCustomVoiceEngine,
 } from './src/services/voice/kitsuVoiceServer.ts';
 
 async function startServer(): Promise<void> {
@@ -177,6 +214,7 @@ async function startServer(): Promise<void> {
 
     try {
       let effectiveUserMessage = rawUserMessage;
+      let savedUserMessageId = '';
       if (opts.isRegenerate) {
         deleteLastAssistantMessage(conversationId);
         const existingMsgs = listMessages(conversationId);
@@ -187,6 +225,7 @@ async function startServer(): Promise<void> {
           return;
         }
         effectiveUserMessage = lastUser.content;
+        savedUserMessageId = lastUser.id;
       } else {
         if (!effectiveUserMessage) {
           sendEvent('error', { error: 'Message cannot be empty.' });
@@ -199,6 +238,7 @@ async function startServer(): Promise<void> {
           content: effectiveUserMessage,
           emotion: 'neutral',
         });
+        savedUserMessageId = savedUser.id;
         // Auto-title conversation on first user message
         const allMsgs = listMessages(conversationId);
         if (allMsgs.filter((m) => m.role === 'user').length === 1 && conv.title === 'New Conversation') {
@@ -210,20 +250,24 @@ async function startServer(): Promise<void> {
       const allHistory = listMessages(conversationId);
       const historyWithoutCurrent = allHistory.slice(0, -1);
 
-      const relevantMemories = settings.memory_enabled
-        ? findRelevantMemories(effectiveUserMessage, 5)
-        : [];
+      const builtMemory = MemoryContextBuilder.build({
+        query: effectiveUserMessage,
+        conversationId,
+        memoryEnabled: settings.memory_enabled,
+        defaultBudgetTokens: settings.memory_context_budget,
+      });
 
-      if (relevantMemories.length > 0) {
-        sendEvent('memories_used', { memories: relevantMemories });
+      if (builtMemory.selectedMemories.length > 0) {
+        sendEvent('memories_used', { memories: builtMemory.selectedMemories });
       }
 
       sendEvent('emotion', { emotion: 'thinking' });
 
       const systemPrompt = buildFastStreamSystemPrompt(
         settings.system_prompt,
-        relevantMemories,
-        settings.memory_enabled && settings.auto_suggest_memory
+        builtMemory.selectedMemories,
+        settings.memory_enabled && settings.auto_suggest_memory,
+        builtMemory.contextText
       );
 
       let result: Awaited<ReturnType<typeof runAIChatStream>> | null = null;
@@ -257,6 +301,7 @@ async function startServer(): Promise<void> {
             systemPrompt,
             history: historyWithoutCurrent,
             userMessage: effectiveUserMessage,
+            allowModelFallback: idx === failoverChain.length - 1,
             callbacks: {
               signal: controller.signal,
               onEmotion: (em) => {
@@ -274,6 +319,10 @@ async function startServer(): Promise<void> {
 
           winningProvider = candidate;
           updateProviderHealth(candidate.config.id, 'ok', Date.now() - startedAt, '');
+          if (failoverUsed) {
+            setActiveProvider(candidate.config.id);
+            addLog('info', 'ai', `Auto-switched active Gemini key to ${candidate.config.name}`);
+          }
           break;
         } catch (candidateErr) {
           if (controller.signal.aborted) {
@@ -320,16 +369,6 @@ async function startServer(): Promise<void> {
         tokensOutput: result.completionTokens,
       });
 
-      if (result.promptTokens > 0 || result.completionTokens > 0) {
-        recordTokenUsage({
-          providerId: winningProvider.config.id,
-          model: usedModel,
-          conversationId,
-          promptTokens: result.promptTokens,
-          completionTokens: result.completionTokens,
-        });
-      }
-
       sendEvent('done', {
         message: savedAssistant,
         emotion: result.structured.emotion,
@@ -340,6 +379,35 @@ async function startServer(): Promise<void> {
         failover_used: failoverUsed,
       });
       res.end();
+
+      // Defer non-critical usage recording & deterministic local memory pipeline off the response critical path
+      setImmediate(() => {
+        try {
+          if (result.promptTokens > 0 || result.completionTokens > 0) {
+            recordTokenUsage({
+              providerId: winningProvider.config.id,
+              model: usedModel,
+              conversationId,
+              promptTokens: result.promptTokens,
+              completionTokens: result.completionTokens,
+            });
+          }
+          if (!opts.isRegenerate && savedUserMessageId) {
+            runLocalMemoryPipeline({
+              conversationId,
+              userMessageId: savedUserMessageId,
+              userMessage: effectiveUserMessage,
+              assistantEmotion: result.structured.emotion,
+              assistantIntent: result.structured.intent,
+              assistantTaskStatus: result.structured.task_status,
+              memoryEnabled: settings.memory_enabled,
+            });
+            scheduleConversationConsolidation(conversationId);
+          }
+        } catch {
+          // non-fatal background bookkeeping
+        }
+      });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'AI request failed.';
       if (!controller.signal.aborted) {
@@ -358,31 +426,198 @@ async function startServer(): Promise<void> {
     void handleStreamingChat(req, res, { isRegenerate: true });
   });
 
-  // Memories
+  // Memories & Human-Like Memory Controls
   app.get('/api/memories', (req, res) => {
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
-    res.json({ memories: listMemories(search, category) });
+    const memoryType = typeof req.query.memory_type === 'string' ? req.query.memory_type : undefined;
+    res.json({ memories: listMemories(search, category, memoryType) });
   });
 
   app.post('/api/memories', (req, res) => {
-    const { category, title, content, tags, is_enabled, source_conversation_id } = req.body || {};
+    const {
+      category,
+      memory_type,
+      title,
+      content,
+      tags,
+      importance,
+      topic,
+      emotional_valence,
+      is_enabled,
+      source_conversation_id,
+    } = req.body || {};
+
     if (typeof title !== 'string' || !title.trim() || typeof content !== 'string' || !content.trim()) {
       res.status(400).json({ error: 'Memory title and content are required.' });
       return;
     }
+
+    const sensitivity = checkMemorySensitivity(`${title} ${content}`);
+    if (sensitivity.hasSecret) {
+      recordMemoryAudit({
+        operation: 'privacy_block',
+        details: { reason: sensitivity.secretReason, stage: 'manual_create' },
+      });
+      res.status(400).json({
+        error: `Blocked: ${sensitivity.secretReason}. Secrets, passwords, and API keys cannot be stored in memory.`,
+      });
+      return;
+    }
+
+    const scope = typeof memory_type === 'string' ? memory_type : undefined;
+    if (scope) {
+      const scopePerm = isMemoryScopeAllowed(scope);
+      if (!scopePerm.allowed) {
+        res.status(403).json({ error: `Memory layer "${scope}" is currently disabled in Privacy Controls.` });
+        return;
+      }
+    }
+
+    let isSensitive = false;
+    let consentStatus: 'approved' | 'pending' = 'approved';
+    if (sensitivity.hasSensitivePii) {
+      const piiPerm = isMemoryScopeAllowed('sensitive_pii');
+      if (!piiPerm.allowed || piiPerm.requiresConfirmation) {
+        isSensitive = true;
+        consentStatus = 'pending';
+      }
+    }
+
     const memory = createMemory({
       category: category || 'user_approved',
+      memory_type: scope as Parameters<typeof createMemory>[0]['memory_type'],
       title,
       content,
       tags: typeof tags === 'string' ? tags : '',
+      importance: typeof importance === 'number' ? importance : undefined,
+      topic: typeof topic === 'string' ? topic : undefined,
+      emotional_valence: typeof emotional_valence === 'string' ? emotional_valence : undefined,
+      is_sensitive: isSensitive,
+      consent_status: consentStatus,
       isEnabled: is_enabled !== 0 && is_enabled !== false,
       sourceConversationId: typeof source_conversation_id === 'string' ? source_conversation_id : null,
     });
     res.status(201).json({ memory });
   });
 
+  app.get('/api/memories/diagnostics', (_req, res) => {
+    res.json({ diagnostics: getMemoryDiagnostics() });
+  });
+
+  app.get('/api/memories/layers', (_req, res) => {
+    res.json({
+      links: listMemoryLinks(80),
+      events: listMemoryEvents(50),
+      summaries: listMemorySummaries(),
+      topics: listMemoryTopics(),
+      permissions: listMemoryPermissions(),
+    });
+  });
+
+  app.get('/api/memories/export', (_req, res) => {
+    res.json(exportAllMemoryData());
+  });
+
+  app.patch('/api/memories/permissions/:scope', (req, res) => {
+    const updated = updateMemoryPermission(req.params.scope, {
+      allowed: typeof req.body?.allowed === 'boolean' ? req.body.allowed : undefined,
+      requires_confirmation:
+        typeof req.body?.requires_confirmation === 'boolean' ? req.body.requires_confirmation : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Permission scope not found.' });
+      return;
+    }
+    res.json({ permission: updated });
+  });
+
+  app.post('/api/memories/consolidate', async (req, res) => {
+    try {
+      const result = await runIncrementalConsolidation({
+        runAiBatch: Boolean(req.body?.runAiBatch),
+        conversationId: typeof req.body?.conversationId === 'string' ? req.body.conversationId : undefined,
+      });
+      res.json({ result });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Consolidation failed.' });
+    }
+  });
+
+  app.post('/api/memories/test-retrieval', (req, res) => {
+    const query = typeof req.body?.query === 'string' ? req.body.query : '';
+    const conversationId =
+      typeof req.body?.conversationId === 'string' ? req.body.conversationId : undefined;
+    const budget =
+      typeof req.body?.budgetTokens === 'number' && Number.isFinite(req.body.budgetTokens)
+        ? req.body.budgetTokens
+        : getSettings().memory_context_budget;
+    const settings = getSettings();
+    const built = MemoryContextBuilder.build({
+      query,
+      conversationId,
+      memoryEnabled: settings.memory_enabled,
+      defaultBudgetTokens: budget,
+      skipAudit: true,
+    });
+    res.json({ built });
+  });
+
+  app.post('/api/memories/resolve-conflict', (req, res) => {
+    const linkId = typeof req.body?.linkId === 'string' ? req.body.linkId : '';
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    if (!linkId || !['keep_new', 'keep_old', 'dismiss'].includes(action)) {
+      res.status(400).json({ error: 'Valid linkId and action are required.' });
+      return;
+    }
+    const db = getDb();
+    const link = db
+      .prepare('SELECT id, source_memory_id, target_memory_id, relation_type FROM memory_links WHERE id = ?')
+      .get(linkId) as
+      | { id: string; source_memory_id: string; target_memory_id: string; relation_type: string }
+      | undefined;
+    if (!link) {
+      res.status(404).json({ error: 'Conflict link not found.' });
+      return;
+    }
+
+    if (action === 'keep_new') {
+      updateMemory(link.source_memory_id, { consent_status: 'approved', is_archived: 0 });
+      updateMemory(link.target_memory_id, { is_archived: 1 });
+      db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(link.target_memory_id);
+      db.prepare("UPDATE memory_links SET relation_type = 'updates' WHERE id = ?").run(link.id);
+    } else if (action === 'keep_old') {
+      updateMemory(link.source_memory_id, { is_archived: 1 });
+      db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(link.source_memory_id);
+      db.prepare('DELETE FROM memory_links WHERE id = ?').run(link.id);
+    } else {
+      updateMemory(link.source_memory_id, { consent_status: 'approved' });
+      db.prepare('DELETE FROM memory_links WHERE id = ?').run(link.id);
+    }
+
+    recordMemoryAudit({
+      operation: 'conflict_resolved',
+      details: { linkId, action },
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/memories', (_req, res) => {
+    const deletedCount = clearAllMemories();
+    res.json({ ok: true, deletedCount });
+  });
+
   app.patch('/api/memories/:id', (req, res) => {
+    const { title, content } = req.body || {};
+    if (typeof title === 'string' || typeof content === 'string') {
+      const check = checkMemorySensitivity(`${title || ''} ${content || ''}`);
+      if (check.hasSecret) {
+        res.status(400).json({
+          error: `Blocked: ${check.secretReason}. Secrets, passwords, and API keys cannot be stored in memory.`,
+        });
+        return;
+      }
+    }
     const updated = updateMemory(req.params.id, req.body || {});
     if (!updated) {
       res.status(404).json({ error: 'Memory not found.' });
@@ -406,20 +641,21 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/providers', (req, res) => {
-    const { id, name, type, base_url, api_key, model, temperature, max_tokens, is_active, priority, failover_enabled } = req.body || {};
-    if (typeof name !== 'string' || !name.trim() || typeof model !== 'string' || !model.trim()) {
-      res.status(400).json({ error: 'Provider name and model are required.' });
+    const { id, name, api_key, is_active, priority, failover_enabled } = req.body || {};
+    const cleanKey = typeof api_key === 'string' ? api_key.trim() : '';
+    if (!id && !cleanKey) {
+      res.status(400).json({ error: 'Gemini API key is required.' });
       return;
     }
     const provider = upsertProvider({
       id: typeof id === 'string' ? id : undefined,
-      name,
-      type: type || 'openai_compatible',
-      base_url: typeof base_url === 'string' ? base_url : '',
-      api_key: typeof api_key === 'string' ? api_key : undefined,
-      model,
-      temperature: typeof temperature === 'number' ? temperature : 0.7,
-      max_tokens: typeof max_tokens === 'number' ? max_tokens : 2048,
+      name: typeof name === 'string' && name.trim() ? name.trim() : undefined,
+      type: 'gemini',
+      base_url: '',
+      api_key: cleanKey || undefined,
+      model: 'auto',
+      temperature: 0.7,
+      max_tokens: 2048,
       is_active: typeof is_active === 'boolean' ? is_active : undefined,
       priority: typeof priority === 'number' ? priority : undefined,
       failover_enabled: typeof failover_enabled === 'boolean' ? failover_enabled : undefined,
@@ -513,10 +749,28 @@ async function startServer(): Promise<void> {
     res.json({ logs: getLogs(Number.isFinite(limit) ? limit : 50) });
   });
 
-  // Kitsu Neural Voice TTS (Unary WAV)
+  // Custom Unlimited Voice Engine Status & Warmup
+  app.get('/api/voice/status', (_req, res) => {
+    res.json(getCustomVoiceEngineStatus());
+  });
+
+  app.post('/api/voice/warmup', async (_req, res) => {
+    try {
+      await getOrLoadCustomTts();
+      res.json(getCustomVoiceEngineStatus());
+    } catch (err) {
+      res.status(500).json({
+        ...getCustomVoiceEngineStatus(),
+        error: err instanceof Error ? err.message : 'Failed to warm up custom voice model.',
+      });
+    }
+  });
+
+  // Kitsu Voice TTS (Unary WAV)
   app.post('/api/voice/tts', async (req, res) => {
     try {
       const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const engine = typeof req.body?.engine === 'string' ? req.body.engine : undefined;
       const persona = typeof req.body?.persona === 'string' ? req.body.persona : undefined;
       const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : undefined;
       const expressiveDelivery =
@@ -527,6 +781,7 @@ async function startServer(): Promise<void> {
       }
       const result = await synthesizeKitsuVoice({
         text,
+        engine: engine as Parameters<typeof synthesizeKitsuVoice>[0]['engine'],
         persona: persona as Parameters<typeof synthesizeKitsuVoice>[0]['persona'],
         emotion: emotion as Parameters<typeof synthesizeKitsuVoice>[0]['emotion'],
         expressiveDelivery,
@@ -540,9 +795,10 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Kitsu Neural Voice TTS (Streaming 24kHz mono 16-bit LE PCM)
+  // Kitsu Voice TTS (Streaming 24kHz mono 16-bit LE PCM)
   app.post('/api/voice/tts-stream', async (req, res) => {
     const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const engine = typeof req.body?.engine === 'string' ? req.body.engine : undefined;
     const persona = typeof req.body?.persona === 'string' ? req.body.persona : undefined;
     const emotion = typeof req.body?.emotion === 'string' ? req.body.emotion : undefined;
     const expressiveDelivery =
@@ -562,6 +818,7 @@ async function startServer(): Promise<void> {
     try {
       await streamKitsuVoicePcm({
         text,
+        engine: engine as Parameters<typeof streamKitsuVoicePcm>[0]['engine'],
         persona: persona as Parameters<typeof streamKitsuVoicePcm>[0]['persona'],
         emotion: emotion as Parameters<typeof streamKitsuVoicePcm>[0]['emotion'],
         expressiveDelivery,
@@ -620,6 +877,122 @@ async function startServer(): Promise<void> {
     const details = typeof req.body?.details === 'string' ? req.body.details : null;
     addLog('info', 'desktop', action, details);
     res.json({ ok: true });
+  });
+
+  // Advanced Windows PC Control System
+  app.get('/api/pc/tools', (_req, res) => {
+    res.json({ tools: listRegisteredPcTools() });
+  });
+
+  app.get('/api/pc/status', async (_req, res) => {
+    try {
+      const [snapshot, volume, runningApps] = await Promise.all([
+        getSystemSnapshot(),
+        controlSystemVolume({ action: 'status' }).catch(() => ({ ok: false })),
+        listRunningApps().catch(() => []),
+      ]);
+      res.json({ snapshot, volume, runningApps });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load PC status.' });
+    }
+  });
+
+  app.get('/api/pc/apps', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
+      const [installedApps, runningApps] = await Promise.all([
+        searchInstalledApps(q),
+        listRunningApps(),
+      ]);
+      res.json({ installedApps, runningApps });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list apps.' });
+    }
+  });
+
+  app.get('/api/pc/history', (req, res) => {
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    res.json({ actions: listPcActions(Number.isFinite(limit) ? limit : 50) });
+  });
+
+  app.post('/api/pc/command', async (req, res) => {
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!text || text.length > 800) {
+        res.status(400).json({ error: 'Command text (1-800 chars) is required.' });
+        return;
+      }
+      const source =
+        req.body?.source === 'chat' || req.body?.source === 'ui' ? req.body.source : 'voice';
+      const result = await processBanglaPcCommand({ text, source });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'PC command failed.' });
+    }
+  });
+
+  app.post('/api/pc/tool', async (req, res) => {
+    try {
+      const toolName = typeof req.body?.toolName === 'string' ? req.body.toolName.trim() : '';
+      if (!toolName) {
+        res.status(400).json({ error: 'toolName is required.' });
+        return;
+      }
+      const rawParams =
+        req.body?.parameters && typeof req.body.parameters === 'object'
+          ? (req.body.parameters as Record<string, unknown>)
+          : {};
+      const source =
+        req.body?.source === 'voice' || req.body?.source === 'chat' ? req.body.source : 'ui';
+      const result = await runPcToolWithSecurity({
+        toolName,
+        rawParams,
+        source,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'PC tool execution failed.' });
+    }
+  });
+
+  app.post('/api/pc/confirm', async (req, res) => {
+    try {
+      const confirmationId =
+        typeof req.body?.confirmationId === 'string' ? req.body.confirmationId.trim() : '';
+      if (!confirmationId) {
+        res.status(400).json({ error: 'confirmationId is required.' });
+        return;
+      }
+      const approved = Boolean(req.body?.approved);
+      const result = await resolvePendingPcConfirmation({ confirmationId, approved });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Confirmation failed.' });
+    }
+  });
+
+  app.post('/api/pc/emergency-stop', (req, res) => {
+    const active = Boolean(req.body?.active);
+    if (active) {
+      const result = triggerEmergencyStop();
+      res.json({ emergencyStopped: true, ...result });
+      return;
+    }
+    resetEmergencyStop();
+    res.json({ emergencyStopped: false });
+  });
+
+  app.get('/api/pc/screenshots/:filename', (req, res) => {
+    try {
+      const safePath = resolveSafeScreenshotPath(req.params.filename);
+      if (!fs.existsSync(safePath)) {
+        res.status(404).json({ error: 'Screenshot not found.' });
+        return;
+      }
+      res.sendFile(safePath);
+    } catch {
+      res.status(400).json({ error: 'Invalid screenshot filename.' });
+    }
   });
 
   // Backups & Restore
@@ -691,6 +1064,7 @@ async function startServer(): Promise<void> {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: disableHmr ? false : true,
         ws: { server: httpServer },
         watch: disableHmr ? null : undefined,
@@ -709,6 +1083,9 @@ async function startServer(): Promise<void> {
   const PORT = Number(process.env.PORT) || 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kitsu server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      warmUpCustomVoiceEngine();
+    }, 1200);
   });
 
   const shutdown = () => {

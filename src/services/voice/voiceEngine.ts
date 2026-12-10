@@ -164,7 +164,17 @@ function cleanupActiveAudio(triggerEnd = true): void {
   }
 }
 
+let activeBrowserLipSyncTimer: number | null = null;
+
+function stopBrowserLipSync(): void {
+  if (activeBrowserLipSyncTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(activeBrowserLipSyncTimer);
+    activeBrowserLipSyncTimer = null;
+  }
+}
+
 export function stopSpeaking(): void {
+  stopBrowserLipSync();
   cleanupActiveAudio(true);
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     window.speechSynthesis.cancel();
@@ -180,15 +190,38 @@ export interface SpeakCallbacks {
   onError?: (message: string) => void;
 }
 
+function getEmotionGainScale(emotion: KitsuEmotion, expressive: boolean): number {
+  if (!expressive) return 1.0;
+  switch (emotion) {
+    case 'shy':
+      return 0.88;
+    case 'sad':
+      return 0.86;
+    case 'sleepy':
+      return 0.8;
+    case 'excited':
+      return 1.04;
+    case 'caring':
+      return 0.94;
+    default:
+      return 1.0;
+  }
+}
+
 function createVocalMasteringGraph(
   ctx: AudioContext,
-  settings: VoiceSettingsState
+  settings: VoiceSettingsState,
+  emotion: KitsuEmotion = 'neutral'
 ): { inputNode: AudioNode; analyser: AnalyserNode } {
-  const masterVolume = Math.min(1, Math.max(0, settings.volume ?? 0.9));
+  const expressive = settings.expressiveDelivery !== false;
+  const masterVolume = Math.min(
+    1,
+    Math.max(0, (settings.volume ?? 0.9) * getEmotionGainScale(emotion, expressive))
+  );
   const gainNode = ctx.createGain();
   const now = ctx.currentTime;
   gainNode.gain.setValueAtTime(0.001, now);
-  gainNode.gain.linearRampToValueAtTime(masterVolume, now + 0.02);
+  gainNode.gain.linearRampToValueAtTime(masterVolume, now + 0.01);
 
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 512;
@@ -196,39 +229,95 @@ function createVocalMasteringGraph(
   gainNode.connect(analyser);
   analyser.connect(ctx.destination);
 
-  if (settings.studioMastering === false) {
+  const preset = settings.voiceEqPreset || 'anime_studio';
+  if (settings.studioMastering === false || preset === 'raw') {
     return { inputNode: gainNode, analyser };
   }
 
   const highpass = ctx.createBiquadFilter();
   highpass.type = 'highpass';
-  highpass.frequency.value = 95;
+  highpass.frequency.value = preset === 'crisp_broadcast' ? 105 : 85;
   highpass.Q.value = 0.7;
+
+  const bodyWarmth = ctx.createBiquadFilter();
+  bodyWarmth.type = 'peaking';
+  bodyWarmth.frequency.value = preset === 'warm_cozy' ? 190 : 215;
+  bodyWarmth.Q.value = 0.9;
+  bodyWarmth.gain.value = preset === 'warm_cozy' ? 2.8 : preset === 'crisp_broadcast' ? 0.6 : 1.7;
 
   const presence = ctx.createBiquadFilter();
   presence.type = 'peaking';
-  presence.frequency.value = 2800;
-  presence.Q.value = 1.1;
-  presence.gain.value = 2.4;
+  presence.frequency.value = preset === 'crisp_broadcast' ? 3100 : 2700;
+  presence.Q.value = 1.05;
+  presence.gain.value = preset === 'warm_cozy' ? 1.2 : preset === 'crisp_broadcast' ? 3.0 : 2.3;
+
+  const deHarsh = ctx.createBiquadFilter();
+  deHarsh.type = 'peaking';
+  deHarsh.frequency.value = 4400;
+  deHarsh.Q.value = 1.8;
+  deHarsh.gain.value = preset === 'crisp_broadcast' ? -0.8 : -2.0;
 
   const sparkle = ctx.createBiquadFilter();
   sparkle.type = 'highshelf';
-  sparkle.frequency.value = 6500;
-  sparkle.gain.value = 2.2;
+  sparkle.frequency.value = preset === 'warm_cozy' ? 6800 : 7500;
+  sparkle.gain.value = preset === 'warm_cozy' ? -0.6 : preset === 'crisp_broadcast' ? 2.4 : 1.9;
 
   const compressor = ctx.createDynamicsCompressor();
-  compressor.threshold.value = -16;
+  compressor.threshold.value = preset === 'crisp_broadcast' ? -18 : -16;
   compressor.knee.value = 12;
-  compressor.ratio.value = 3;
+  compressor.ratio.value = preset === 'crisp_broadcast' ? 3.4 : 2.8;
   compressor.attack.value = 0.004;
-  compressor.release.value = 0.16;
+  compressor.release.value = 0.15;
 
-  highpass.connect(presence);
-  presence.connect(sparkle);
+  highpass.connect(bodyWarmth);
+  bodyWarmth.connect(presence);
+  presence.connect(deHarsh);
+  deHarsh.connect(sparkle);
   sparkle.connect(compressor);
   compressor.connect(gainNode);
 
+  // Subtle cozy studio micro-ambience (parallel damped delay) for natural depth
+  if (preset === 'anime_studio' || preset === 'warm_cozy') {
+    const delay = ctx.createDelay(0.05);
+    delay.delayTime.value = preset === 'warm_cozy' ? 0.019 : 0.015;
+    const damp = ctx.createBiquadFilter();
+    damp.type = 'lowpass';
+    damp.frequency.value = 2300;
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = preset === 'warm_cozy' ? 0.08 : 0.055;
+
+    compressor.connect(delay);
+    delay.connect(damp);
+    damp.connect(wetGain);
+    wetGain.connect(gainNode);
+  }
+
   return { inputNode: highpass, analyser };
+}
+
+function getEmotionPitchOffsetCents(emotion: KitsuEmotion, expressive: boolean): number {
+  if (!expressive) return 0;
+  switch (emotion) {
+    case 'happy':
+      return 10;
+    case 'shy':
+      return 6;
+    case 'excited':
+      return 18;
+    case 'sad':
+      return -14;
+    case 'sleepy':
+      return -20;
+    case 'caring':
+      return -6;
+    case 'thinking':
+    case 'surprised': // Curious
+      return 14;
+    case 'angry': // Slightly Sulky / অভিমানী
+      return 8;
+    default:
+      return 0;
+  }
 }
 
 function decodePcm16LeToFloat32(bytes: Uint8Array): Float32Array {
@@ -253,6 +342,76 @@ function concatFloat32Arrays(chunks: Float32Array[]): Float32Array {
   return out;
 }
 
+function speakWithBrowserSpeech(
+  cleanText: string,
+  settings: VoiceSettingsState,
+  callbacks?: SpeakCallbacks
+): boolean {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    callbacks?.onError?.('Browser speech synthesis is not supported in this runtime.');
+    callbacks?.onLevel?.(0);
+    callbacks?.onEnd?.();
+    return false;
+  }
+
+  stopBrowserLipSync();
+  const utterance = new SpeechSynthesisUtterance(cleanText);
+  const hasBangla = /[\u0980-\u09FF]/.test(cleanText);
+  utterance.lang = hasBangla ? 'bn-BD' : settings.recognitionLang || 'bn-BD';
+  utterance.rate = Math.min(2, Math.max(0.5, settings.speechRate || 1));
+  utterance.pitch = Math.min(2, Math.max(0.5, settings.speechPitch || 1.08));
+  utterance.volume = Math.min(1, Math.max(0, settings.volume ?? 0.9));
+
+  const voices = window.speechSynthesis.getVoices();
+  if (settings.voiceName) {
+    const chosen = voices.find((v) => v.name === settings.voiceName);
+    if (chosen) utterance.voice = chosen;
+  } else if (voices.length > 0) {
+    const preferredPatterns = hasBangla
+      ? [/nabanita/i, /bn-bd/i, /bangladesh/i, /bangla/i, /bengali/i, /bn[-_]/i, /female/i]
+      : [
+          /nabanita/i,
+          /aria/i,
+          /jenny/i,
+          /sonia/i,
+          /samantha/i,
+          /google us english/i,
+          /female/i,
+        ];
+    const autoVoice =
+      preferredPatterns.map((rx) => voices.find((v) => rx.test(v.name) || rx.test(v.lang))).find(Boolean) ??
+      voices[0];
+    if (autoVoice) utterance.voice = autoVoice;
+  }
+
+  let pulseTarget = 0.45;
+  utterance.onboundary = () => {
+    pulseTarget = 0.65 + Math.random() * 0.35;
+  };
+  utterance.onstart = () => {
+    callbacks?.onStart?.();
+    let current = 0.25;
+    activeBrowserLipSyncTimer = window.setInterval(() => {
+      pulseTarget = Math.max(0.18, pulseTarget * 0.86 + (Math.random() > 0.68 ? 0.32 : 0));
+      current = current * 0.4 + pulseTarget * 0.6;
+      callbacks?.onLevel?.(Math.min(1, current));
+    }, 65);
+  };
+  utterance.onend = () => {
+    stopBrowserLipSync();
+    callbacks?.onLevel?.(0);
+    callbacks?.onEnd?.();
+  };
+  utterance.onerror = () => {
+    stopBrowserLipSync();
+    callbacks?.onLevel?.(0);
+    callbacks?.onEnd?.();
+  };
+
+  window.speechSynthesis.speak(utterance);
+  return true;
+}
+
 export async function speakText(
   text: string,
   settings: VoiceSettingsState,
@@ -265,9 +424,9 @@ export async function speakText(
 
   stopSpeaking();
 
-  const engine = settings.voiceEngine || 'kitsu_neural';
+  const engine = settings.voiceEngine || 'kitsu_custom';
 
-  if (engine === 'kitsu_neural') {
+  if (engine === 'kitsu_custom' || engine === 'kitsu_neural') {
     const controller = new AbortController();
     activeAbortController = controller;
     const token = activePlaybackToken;
@@ -279,9 +438,13 @@ export async function speakText(
     const persona = settings.kitsuPersona || 'kitsune_sweet';
     const emotion = callbacks?.emotion || 'neutral';
     const expressiveDelivery = settings.expressiveDelivery !== false;
-    const cacheKey = `${persona}::${emotion}::${expressiveDelivery ? '1' : '0'}::${cleanText}`;
+    const cacheKey = `v3::${engine}::${persona}::${emotion}::${expressiveDelivery ? '1' : '0'}::${cleanText}`;
 
-    const detuneCents = Math.min(350, Math.max(-150, settings.cutePitchBoost ?? 110));
+    const baseDetuneCents = Math.min(240, Math.max(-120, settings.cutePitchBoost ?? 75));
+    const detuneCents = Math.min(
+      260,
+      Math.max(-140, baseDetuneCents + getEmotionPitchOffsetCents(emotion, expressiveDelivery))
+    );
     const userRate = Math.min(1.45, Math.max(0.75, settings.speechRate || 1.0));
     const tempoCompensation = Math.pow(2, -(detuneCents * 0.45) / 1200);
     const effectiveRate = Math.min(1.5, Math.max(0.7, userRate * tempoCompensation));
@@ -300,7 +463,7 @@ export async function speakText(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({ text: cleanText, persona, emotion, expressiveDelivery }),
+          body: JSON.stringify({ text: cleanText, engine, persona, emotion, expressiveDelivery }),
         });
         const payload = (await res.json().catch(() => ({}))) as {
           audioBase64?: string;
@@ -327,7 +490,7 @@ export async function speakText(
         return true;
       }
 
-      const { inputNode, analyser } = createVocalMasteringGraph(ctx, settings);
+      const { inputNode, analyser } = createVocalMasteringGraph(ctx, settings, emotion);
       const timeDomain = new Uint8Array(analyser.fftSize);
       let started = false;
       let streamCompleted = false;
@@ -364,7 +527,7 @@ export async function speakText(
         source.playbackRate.value = effectiveRate;
         source.connect(inputNode);
 
-        const startAt = Math.max(ctx.currentTime + 0.015, nextPlayTime);
+        const startAt = Math.max(ctx.currentTime + 0.008, nextPlayTime - 0.004);
         const wallDuration = samples.length / PCM_SAMPLE_RATE / totalRateMultiplier;
         nextPlayTime = startAt + wallDuration;
 
@@ -393,13 +556,13 @@ export async function speakText(
         return true;
       }
 
-      // 2. Progressive streaming PCM from Gemini 3.8 TTS
+      // 2. Progressive streaming 24kHz PCM from Kitsu Custom Engine (unlimited) or Gemini TTS
       callbacks?.onSynthesizing?.(true);
       const res = await fetch('/api/voice/tts-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ text: cleanText, persona, emotion, expressiveDelivery }),
+        body: JSON.stringify({ text: cleanText, engine, persona, emotion, expressiveDelivery }),
       });
 
       if (!res.ok) {
@@ -455,61 +618,24 @@ export async function speakText(
       callbacks?.onSynthesizing?.(false);
       const isAborted = err instanceof DOMException && err.name === 'AbortError';
       cleanupActiveAudio(false);
-      if (!isAborted) {
-        const message = err instanceof Error ? err.message : 'Unable to play Kitsu voice.';
-        callbacks?.onError?.(message);
+      if (isAborted) {
+        callbacks?.onLevel?.(0);
+        callbacks?.onEnd?.();
+        return false;
       }
+      // Graceful fallback to System Browser Speech so Kitsu never goes silent
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        return speakWithBrowserSpeech(cleanText, settings, callbacks);
+      }
+      const message = err instanceof Error ? err.message : 'Unable to play Kitsu voice.';
+      callbacks?.onError?.(message);
       callbacks?.onLevel?.(0);
       callbacks?.onEnd?.();
       return false;
     }
   }
 
-  // Fallback System Web Speech API mode
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    callbacks?.onError?.('Browser speech synthesis is not supported in this runtime.');
-    return false;
-  }
-
-  const utterance = new SpeechSynthesisUtterance(cleanText);
-  utterance.rate = Math.min(2, Math.max(0.5, settings.speechRate || 1));
-  utterance.pitch = Math.min(2, Math.max(0.5, settings.speechPitch || 1.25));
-  utterance.volume = Math.min(1, Math.max(0, settings.volume ?? 0.9));
-
-  const voices = window.speechSynthesis.getVoices();
-  if (settings.voiceName) {
-    const chosen = voices.find((v) => v.name === settings.voiceName);
-    if (chosen) utterance.voice = chosen;
-  } else if (voices.length > 0) {
-    const preferredPatterns = [
-      /aria/i,
-      /jenny/i,
-      /nanami/i,
-      /sonia/i,
-      /samantha/i,
-      /zira/i,
-      /google uk english female/i,
-      /google us english/i,
-      /female/i,
-    ];
-    const autoVoice =
-      preferredPatterns.map((rx) => voices.find((v) => rx.test(v.name))).find(Boolean) ??
-      voices[0];
-    if (autoVoice) utterance.voice = autoVoice;
-  }
-
-  utterance.onstart = () => callbacks?.onStart?.();
-  utterance.onend = () => {
-    callbacks?.onLevel?.(0);
-    callbacks?.onEnd?.();
-  };
-  utterance.onerror = () => {
-    callbacks?.onLevel?.(0);
-    callbacks?.onEnd?.();
-  };
-
-  window.speechSynthesis.speak(utterance);
-  return true;
+  return speakWithBrowserSpeech(cleanText, settings, callbacks);
 }
 
 export function startSpeechRecognition(params: {

@@ -12,6 +12,9 @@ files:
   - src/types/**/*
   - src/services/ai/**/*
   - src/services/desktop/**/*
+  - src/services/pcControl/**/*
+  - src/services/memory/**/*
+  - src/services/voice/**/*
   - package.json
 win:
   target:

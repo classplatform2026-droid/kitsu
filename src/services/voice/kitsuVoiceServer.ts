@@ -1,16 +1,28 @@
 import { GoogleGenAI } from '@google/genai';
-import type { KitsuEmotion, KitsuVoicePersona } from '../../types/kitsu.ts';
+import { getGeminiKeyPool } from '../../../database/db.ts';
+import type { KitsuEmotion, KitsuVoicePersona, VoiceEngineMode } from '../../types/kitsu.ts';
+import {
+  getCustomVoiceEngineStatus,
+  getOrLoadCustomTts,
+  streamCustomKitsuVoicePcm,
+  synthesizeCustomKitsuVoice,
+  warmUpCustomVoiceEngine,
+} from './customVoiceServer.ts';
 import { EMOTION_VOICE_DIRECTIONS, getPersonaProfile } from './voicePersonas.ts';
 
-const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+export { getCustomVoiceEngineStatus, getOrLoadCustomTts, warmUpCustomVoiceEngine };
+
+function createTtsClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 const PRIMARY_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const FALLBACK_TTS_MODEL = 'gemini-3.8-flash-tts';
@@ -74,23 +86,12 @@ export function prepareSpeechText(rawText: string): string {
 
 export function buildExpressiveVoiceScript(
   cleanText: string,
-  emotion: KitsuEmotion,
-  expressiveDelivery: boolean,
-  model: string
+  _emotion: KitsuEmotion,
+  _expressiveDelivery: boolean,
+  _model: string
 ): string {
-  if (!expressiveDelivery || model !== FALLBACK_TTS_MODEL) return cleanText;
-
-  let script = cleanText;
-  if (emotion === 'excited' && script.length < 220 && !script.includes('<')) {
-    script = `<laugh> ${script}`;
-  } else if (emotion === 'happy' && /^(hi|hello|hey|konichiwa|yay|aww)/i.test(script)) {
-    script = `<breath> ${script}`;
-  } else if (emotion === 'surprised' && script.length < 180) {
-    script = `<gasp> ${script}`;
-  } else if ((emotion === 'caring' || emotion === 'shy' || emotion === 'sleepy') && script.length > 35) {
-    script = `<breath> ${script}`;
-  }
-  return script;
+  // Never force artificial <laugh>, <gasp>, or forced sound effects into speech
+  return cleanText;
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -138,11 +139,13 @@ export function toFriendlyVoiceError(err: unknown): VoiceSynthesisError {
 }
 
 async function callGeminiTts(params: {
+  apiKey: string;
   model: string;
   text: string;
   style: string;
   voiceName: 'Zephyr' | 'Puck' | 'Kore';
 }): Promise<{ audioBase64: string; mimeType: string }> {
+  const ttsAi = createTtsClient(params.apiKey);
   const response = await ttsAi.models.generateContent({
     model: params.model,
     contents: [
@@ -184,6 +187,7 @@ async function callGeminiTts(params: {
 
 export async function synthesizeKitsuVoice(params: {
   text: string;
+  engine?: VoiceEngineMode;
   persona?: KitsuVoicePersona;
   emotion?: KitsuEmotion;
   expressiveDelivery?: boolean;
@@ -194,10 +198,6 @@ export async function synthesizeKitsuVoice(params: {
   persona: KitsuVoicePersona;
   cached?: boolean;
 }> {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new VoiceSynthesisError('GEMINI_API_KEY is not configured in server secrets.', 400);
-  }
-
   const cleanText = prepareSpeechText(params.text);
   if (!cleanText) {
     throw new VoiceSynthesisError('No speakable text provided.', 400);
@@ -208,7 +208,29 @@ export async function synthesizeKitsuVoice(params: {
     params.emotion && params.emotion in EMOTION_VOICE_DIRECTIONS
       ? params.emotion
       : 'neutral';
+  const engine: VoiceEngineMode = params.engine || 'kitsu_custom';
+
   const expressive = params.expressiveDelivery !== false;
+
+  if (engine === 'kitsu_custom') {
+    return synthesizeCustomKitsuVoice({
+      cleanText,
+      persona: profile.id,
+      emotion: emotionKey,
+      expressiveDelivery: expressive,
+    });
+  }
+
+  const keyPool = getGeminiKeyPool();
+  if (keyPool.length === 0) {
+    return synthesizeCustomKitsuVoice({
+      cleanText,
+      persona: profile.id,
+      emotion: emotionKey,
+      expressiveDelivery: expressive,
+    });
+  }
+
   const cacheKey = `${profile.id}::${emotionKey}::${expressive ? '1' : '0'}::${cleanText}`;
 
   const cached = getCachedVoice(cacheKey);
@@ -217,53 +239,61 @@ export async function synthesizeKitsuVoice(params: {
   }
 
   const emotionCue = EMOTION_VOICE_DIRECTIONS[emotionKey];
-  const style = `${profile.stylePrompt} Emotional tone: ${emotionCue}. Keep pacing crisp, smooth, and studio-clear.`;
+  const style = `${profile.stylePrompt} Emotional variation: ${emotionCue}. Maintain identical speaker identity, natural Bangladeshi Bengali pronunciation, and smooth conversational phrasing without artificial pauses or forced cuteness.`;
 
   const modelsToTry = [PRIMARY_TTS_MODEL, FALLBACK_TTS_MODEL];
-  let lastError: unknown = null;
 
-  for (const model of modelsToTry) {
-    const spokenScript = buildExpressiveVoiceScript(cleanText, emotionKey, expressive, model);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const { audioBase64, mimeType } = await callGeminiTts({
-          model,
-          text: spokenScript,
-          style,
-          voiceName: profile.prebuiltVoice,
-        });
+  for (const apiKey of keyPool) {
+    for (const model of modelsToTry) {
+      const spokenScript = buildExpressiveVoiceScript(cleanText, emotionKey, expressive, model);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const { audioBase64, mimeType } = await callGeminiTts({
+            apiKey,
+            model,
+            text: spokenScript,
+            style,
+            voiceName: profile.prebuiltVoice,
+          });
 
-        const result: CachedVoiceEntry = {
-          audioBase64,
-          mimeType,
-          model,
-          persona: profile.id,
-        };
-        setCachedVoice(cacheKey, result);
-        return { ...result, cached: false };
-      } catch (err) {
-        lastError = err;
-        if (isQuotaError(err)) {
+          const result: CachedVoiceEntry = {
+            audioBase64,
+            mimeType,
+            model,
+            persona: profile.id,
+          };
+          setCachedVoice(cacheKey, result);
+          return { ...result, cached: false };
+        } catch (err) {
+          if (isQuotaError(err)) {
+            break;
+          }
+          if (attempt === 0 && isTransientError(err)) {
+            await new Promise((r) => setTimeout(r, 350));
+            continue;
+          }
           break;
         }
-        if (attempt === 0 && isTransientError(err)) {
-          await new Promise((r) => setTimeout(r, 350));
-          continue;
-        }
-        throw toFriendlyVoiceError(err);
       }
     }
   }
 
-  throw toFriendlyVoiceError(lastError);
+  // Seamless fallback to unlimited custom voice engine so quota limits never stop speech
+  return synthesizeCustomKitsuVoice({
+    cleanText,
+    persona: profile.id,
+    emotion: emotionKey,
+    expressiveDelivery: expressive,
+  });
 }
 
 /**
- * Streams raw 24kHz mono 16-bit LE PCM chunks as soon as Gemini emits them
+ * Streams raw 24kHz mono 16-bit LE PCM chunks as soon as audio emits
  * for ultra-low time-to-first-audio latency.
  */
 export async function streamKitsuVoicePcm(params: {
   text: string;
+  engine?: VoiceEngineMode;
   persona?: KitsuVoicePersona;
   emotion?: KitsuEmotion;
   expressiveDelivery?: boolean;
@@ -271,10 +301,6 @@ export async function streamKitsuVoicePcm(params: {
   onStartHeaders: (model: string, cached: boolean) => void;
   onPcmChunk: (chunk: Buffer) => void;
 }): Promise<void> {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new VoiceSynthesisError('GEMINI_API_KEY is not configured in server secrets.', 400);
-  }
-
   const cleanText = prepareSpeechText(params.text);
   if (!cleanText) {
     throw new VoiceSynthesisError('No speakable text provided.', 400);
@@ -285,7 +311,37 @@ export async function streamKitsuVoicePcm(params: {
     params.emotion && params.emotion in EMOTION_VOICE_DIRECTIONS
       ? params.emotion
       : 'neutral';
+  const engine: VoiceEngineMode = params.engine || 'kitsu_custom';
+
   const expressive = params.expressiveDelivery !== false;
+
+  if (engine === 'kitsu_custom') {
+    await streamCustomKitsuVoicePcm({
+      cleanText,
+      persona: profile.id,
+      emotion: emotionKey,
+      expressiveDelivery: expressive,
+      signal: params.signal,
+      onStartHeaders: params.onStartHeaders,
+      onPcmChunk: params.onPcmChunk,
+    });
+    return;
+  }
+
+  const keyPool = getGeminiKeyPool();
+  if (keyPool.length === 0) {
+    await streamCustomKitsuVoicePcm({
+      cleanText,
+      persona: profile.id,
+      emotion: emotionKey,
+      expressiveDelivery: expressive,
+      signal: params.signal,
+      onStartHeaders: params.onStartHeaders,
+      onPcmChunk: params.onPcmChunk,
+    });
+    return;
+  }
+
   const cacheKey = `${profile.id}::${emotionKey}::${expressive ? '1' : '0'}::${cleanText}`;
 
   const cachedPcm = getCachedPcm(cacheKey);
@@ -296,76 +352,86 @@ export async function streamKitsuVoicePcm(params: {
   }
 
   const emotionCue = EMOTION_VOICE_DIRECTIONS[emotionKey];
-  const style = `${profile.stylePrompt} Emotional tone: ${emotionCue}. Keep pacing crisp, smooth, and studio-clear.`;
+  const style = `${profile.stylePrompt} Emotional variation: ${emotionCue}. Maintain identical speaker identity, natural Bangladeshi Bengali pronunciation, and smooth conversational phrasing without artificial pauses or forced cuteness.`;
 
   const modelsToTry = [PRIMARY_TTS_MODEL, FALLBACK_TTS_MODEL];
-  let lastError: unknown = null;
 
-  for (const model of modelsToTry) {
-    const spokenScript = buildExpressiveVoiceScript(cleanText, emotionKey, expressive, model);
-    try {
-      const responseStream = await ttsAi.models.generateContentStream({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: spokenScript,
-                speechMetadata: { style },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: profile.prebuiltVoice,
+  for (const apiKey of keyPool) {
+    const ttsAi = createTtsClient(apiKey);
+    for (const model of modelsToTry) {
+      const spokenScript = buildExpressiveVoiceScript(cleanText, emotionKey, expressive, model);
+      let headersSent = false;
+      try {
+        const responseStream = await ttsAi.models.generateContentStream({
+          model,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: spokenScript,
+                  speechMetadata: { style },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName: profile.prebuiltVoice,
+                },
               },
             },
           },
-        },
-      });
+        });
 
-      const collected: Buffer[] = [];
-      let headersSent = false;
+        const collected: Buffer[] = [];
 
-      for await (const chunk of responseStream) {
-        if (params.signal?.aborted) return;
-        const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-        for (const part of parts) {
-          const b64 = part.inlineData?.data;
-          if (b64) {
-            const buf = Buffer.from(b64, 'base64');
-            if (buf.length > 0) {
-              if (!headersSent) {
-                headersSent = true;
-                params.onStartHeaders(model, false);
+        for await (const chunk of responseStream) {
+          if (params.signal?.aborted) return;
+          const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+          for (const part of parts) {
+            const b64 = part.inlineData?.data;
+            if (b64) {
+              const buf = Buffer.from(b64, 'base64');
+              if (buf.length > 0) {
+                if (!headersSent) {
+                  headersSent = true;
+                  params.onStartHeaders(model, false);
+                }
+                collected.push(buf);
+                params.onPcmChunk(buf);
               }
-              collected.push(buf);
-              params.onPcmChunk(buf);
             }
           }
         }
-      }
 
-      if (collected.length > 0) {
-        setCachedPcm(cacheKey, { pcm: Buffer.concat(collected), model });
-        return;
-      }
+        if (collected.length > 0) {
+          setCachedPcm(cacheKey, { pcm: Buffer.concat(collected), model });
+          return;
+        }
 
-      throw new Error('Voice stream produced empty audio.');
-    } catch (err) {
-      lastError = err;
-      if (isQuotaError(err)) {
-        // Quota exhausted on this model before emitting audio; fall back to next model
-        continue;
+        throw new Error('Voice stream produced empty audio.');
+      } catch (err) {
+        if (params.signal?.aborted) return;
+        if (headersSent) {
+          throw toFriendlyVoiceError(err);
+        }
+        // Try next model or key, then fall back to unlimited custom voice engine
       }
-      throw toFriendlyVoiceError(err);
     }
   }
 
-  throw toFriendlyVoiceError(lastError);
+  // Seamless fallback to unlimited custom voice engine so quota limits never stop speech
+  await streamCustomKitsuVoicePcm({
+    cleanText,
+    persona: profile.id,
+    emotion: emotionKey,
+    expressiveDelivery: expressive,
+    signal: params.signal,
+    onStartHeaders: params.onStartHeaders,
+    onPcmChunk: params.onPcmChunk,
+  });
 }
