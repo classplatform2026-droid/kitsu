@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#111318" />
+  <circle cx="256" cy="264" r="196" fill="#1D222B" stroke="#368BFF" stroke-width="10" stroke-opacity="0.55" />
+
+  <!-- Left Fox Ear -->
+  <path d="M 134 218 L 116 86 L 218 158 Z" fill="#FA9C5C" stroke="#B5501E" stroke-width="8" stroke-linejoin="round" />
+  <path d="M 142 198 L 130 112 L 198 162 Z" fill="#FFE8D6" />
+  <path d="M 116 86 L 136 122 L 160 114 Z" fill="#FFF8EE" />
+
+  <!-- Right Fox Ear -->
+  <path d="M 378 218 L 396 86 L 294 158 Z" fill="#FA9C5C" stroke="#B5501E" stroke-width="8" stroke-linejoin="round" />
+  <path d="M 370 198 L 382 112 L 314 162 Z" fill="#FFE8D6" />
+  <path d="M 396 86 L 376 122 L 352 114 Z" fill="#FFF8EE" />
+
+  <!-- Head Base -->
+  <path d="M 128 272 C 124 196, 182 156, 256 156 C 330 156, 388 196, 384 272 C 384 342, 330 384, 256 384 C 182 384, 128 342, 128 272 Z" fill="#FA9C5C" stroke="#B5501E" stroke-width="8" stroke-linejoin="round" />
+
+  <!-- Cream Cheek Mask -->
+  <path d="M 132 282 C 162 272, 198 286, 218 308 C 234 294, 245 288, 256 288 C 267 288, 278 294, 294 308 C 314 286, 350 272, 380 282 C 378 342, 326 380, 256 380 C 186 380, 134 342, 132 282 Z" fill="#FFF8EE" />
+
+  <!-- Forehead Tuft -->
+  <path d="M 240 160 C 244 182, 252 192, 256 194 C 260 192, 268 182, 272 160 Z" fill="#FFF8EE" />
+
+  <!-- Eyes -->
+  <ellipse cx="204" cy="264" rx="22" ry="26" fill="#182238" />
+  <ellipse cx="204" cy="266" rx="16" ry="19" fill="#368BFF" />
+  <circle cx="204" cy="268" r="8" fill="#101828" />
+  <circle cx="197" cy="256" r="6" fill="#FFFFFF" />
+  <circle cx="211" cy="274" r="3" fill="#8CE4FF" />
+
+  <ellipse cx="308" cy="264" rx="22" ry="26" fill="#182238" />
+  <ellipse cx="308" cy="266" rx="16" ry="19" fill="#368BFF" />
+  <circle cx="308" cy="268" r="8" fill="#101828" />
+  <circle cx="301" cy="256" r="6" fill="#FFFFFF" />
+  <circle cx="315" cy="274" r="3" fill="#8CE4FF" />
+
+  <!-- Rosy Blush -->
+  <ellipse cx="174" cy="306" rx="22" ry="11" fill="#F47278" fill-opacity="0.55" />
+  <ellipse cx="338" cy="306" rx="22" ry="11" fill="#F47278" fill-opacity="0.55" />
+
+  <!-- Cute Nose & Smile -->
+  <ellipse cx="256" cy="304" rx="8" ry="6" fill="#4A2511" />
+  <path d="M 238 320 Q 248 332 256 322 Q 264 332 274 320" fill="none" stroke="#8C3E18" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Electric Blue Scarf Accent -->
+  <path d="M 184 374 C 216 394, 296 394, 328 374 L 314 416 C 282 428, 230 428, 198 416 Z" fill="#368BFF" stroke="#1E4D8C" stroke-width="6" stroke-linejoin="round" />
+  <circle cx="256" cy="396" r="10" fill="#F5B74F" stroke="#B56E18" stroke-width="4" />
+</svg>

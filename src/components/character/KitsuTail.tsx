@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { motion } from 'motion/react';
+import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 export type IdleMicroAction = 'none' | 'ear_perk' | 'head_curious' | 'happy_wag' | 'stretch';
@@ -10,6 +11,7 @@ interface KitsuTailProps {
   speed: number;
   tailGradId: string;
   microAction?: IdleMicroAction;
+  autonomousActivity?: AutonomousActivityId;
 }
 
 const PIVOT_X = 142;
@@ -21,36 +23,55 @@ export function KitsuTail({
   speed,
   tailGradId,
   microAction = 'none',
+  autonomousActivity = 'idle',
 }: KitsuTailProps) {
-  const clipId = useId();
-  const wagBoost = microAction === 'happy_wag';
+  const uid = useId();
+  const clipId = `${uid}-tail-clip`;
+
+  const isTailPlay = autonomousActivity === 'play_tails';
+  const isWalking = autonomousActivity === 'walk_room';
+  const isNapping = autonomousActivity === 'nap';
+  const wagBoost = microAction === 'happy_wag' || isTailPlay;
+
   const durationBase =
-    emotion === 'excited' || wagBoost
-      ? 0.48
-      : emotion === 'happy' || emotion === 'caring'
-        ? 0.72
-        : emotion === 'sad' || emotion === 'sleepy'
-          ? 2.9
-          : emotion === 'angry'
-            ? 0.62
-            : 1.75;
+    isTailPlay
+      ? 0.42
+      : emotion === 'excited' || wagBoost
+        ? 0.48
+        : isWalking
+          ? 0.58
+          : emotion === 'happy' || emotion === 'caring'
+            ? 0.72
+            : isNapping || emotion === 'sad' || emotion === 'sleepy'
+              ? 2.9
+              : emotion === 'angry'
+                ? 0.62
+                : 1.75;
 
   const duration = durationBase / Math.max(0.3, speed);
   const rotateKeyframes = !enabled
     ? [0]
-    : emotion === 'excited' || wagBoost
-      ? [-11, 16, -11]
-      : emotion === 'happy' || emotion === 'caring'
-        ? [-7, 11, -7]
-        : emotion === 'sad'
-          ? [-4, -8, -4]
-          : emotion === 'angry'
-            ? [-9, 10, -9]
-            : emotion === 'sleepy'
-              ? [-2, 3, -2]
-              : [-4, 7, -4];
+    : isTailPlay
+      ? [-16, 20, -16]
+      : isWalking
+        ? [-9, 12, -9]
+        : emotion === 'excited' || wagBoost
+          ? [-11, 16, -11]
+          : emotion === 'happy' || emotion === 'caring'
+            ? [-7, 11, -7]
+            : emotion === 'sad'
+              ? [-4, -8, -4]
+              : emotion === 'angry'
+                ? [-9, 10, -9]
+                : isNapping || emotion === 'sleepy'
+                  ? [-2, 3, -2]
+                  : [-4, 7, -4];
 
-  const plushFlex = !enabled ? [1] : [1, 1.035, 0.98, 1];
+  const plushFlex = !enabled
+    ? [1]
+    : isTailPlay
+      ? [1, 1.06, 0.96, 1.04, 1]
+      : [1, 1.035, 0.98, 1];
   const tailPath =
     'M 124 212 C 168 214, 224 188, 228 134 C 231 96, 198 86, 178 108 C 164 124, 158 164, 126 194 Z';
 
@@ -92,10 +113,10 @@ export function KitsuTail({
             <path
               d="M 172 168 C 186 154, 196 140, 202 126"
               fill="none"
-              stroke="#FFE4CC"
+              stroke={isTailPlay ? '#93C5FD' : '#FFE4CC'}
               strokeWidth="3"
               strokeLinecap="round"
-              opacity="0.55"
+              opacity={isTailPlay ? '0.8' : '0.55'}
             />
           </g>
 

@@ -9,6 +9,8 @@ interface KitsuEarsProps {
   speed: number;
   furGradId: string;
   microAction?: IdleMicroAction;
+  isListening?: boolean;
+  isInterrupted?: boolean;
 }
 
 const LEFT_PIVOT = { x: 86, y: 86 };
@@ -20,34 +22,45 @@ export function KitsuEars({
   speed,
   furGradId,
   microAction = 'none',
+  isListening = false,
+  isInterrupted = false,
 }: KitsuEarsProps) {
   const uid = useId();
   const leftClipId = `${uid}-left-ear`;
   const rightClipId = `${uid}-right-ear`;
 
   const dur = 2.4 / Math.max(0.3, speed);
-  const droopy = emotion === 'sad' || emotion === 'sleepy' || emotion === 'shy';
-  const perked = emotion === 'excited' || emotion === 'surprised' || microAction === 'ear_perk';
+  const droopy = !isListening && !isInterrupted && (emotion === 'sad' || emotion === 'sleepy' || emotion === 'shy');
+  const perked =
+    isListening ||
+    isInterrupted ||
+    emotion === 'excited' ||
+    emotion === 'surprised' ||
+    microAction === 'ear_perk';
 
   const leftAnim = !enabled
-    ? { rotate: droopy ? -10 : 0 }
-    : microAction === 'ear_perk'
-      ? { rotate: [0, 8, -3, 6, 0] }
+    ? { rotate: droopy ? -10 : isListening ? 4 : 0 }
+    : isInterrupted || microAction === 'ear_perk'
+      ? { rotate: [0, 9, -3, 7, 0] }
       : droopy
         ? { rotate: [-10, -14, -10] }
-        : perked
-          ? { rotate: [5, -4, 5] }
-          : { rotate: [0, -5, 0, -2, 0] };
+        : isListening
+          ? { rotate: [4, -1, 4] }
+          : perked
+            ? { rotate: [5, -4, 5] }
+            : { rotate: [0, -5, 0, -2, 0] };
 
   const rightAnim = !enabled
-    ? { rotate: droopy ? 10 : 0 }
-    : microAction === 'ear_perk'
-      ? { rotate: [0, -7, 3, -5, 0] }
+    ? { rotate: droopy ? 10 : isListening ? -4 : 0 }
+    : isInterrupted || microAction === 'ear_perk'
+      ? { rotate: [0, -8, 3, -6, 0] }
       : droopy
         ? { rotate: [10, 14, 10] }
-        : perked
-          ? { rotate: [-5, 4, -5] }
-          : { rotate: [0, 5, 0, 2, 0] };
+        : isListening
+          ? { rotate: [-4, 1, -4] }
+          : perked
+            ? { rotate: [-5, 4, -5] }
+            : { rotate: [0, 5, 0, 2, 0] };
 
   const leftEarPath = 'M 66 102 C 52 64, 56 30, 73 25 C 89 22, 104 48, 110 86 Z';
   const rightEarPath = 'M 182 102 C 196 64, 192 30, 175 25 C 159 22, 144 48, 138 86 Z';

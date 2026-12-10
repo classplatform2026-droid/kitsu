@@ -34,6 +34,14 @@ import {
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import { api } from '../../services/apiClient';
 import {
+  clearLocalBridgeConfig,
+  getLocalBridgeConfig,
+  isMobileOrTouchDevice,
+  isRunningOnLocalDesktopHost,
+  saveLocalBridgeConfig,
+  validateLoopbackBridgeUrl,
+} from '../../services/pcControl/localBridgeClient';
+import {
   getSpeechCapabilities,
   startSpeechRecognition,
   unlockAudioContext,
@@ -114,6 +122,29 @@ export function PcControlPage() {
 
   const [history, setHistory] = useState<PcActionRecord[]>([]);
 
+  const isLocalHost = isRunningOnLocalDesktopHost();
+  const isTouchDevice = isMobileOrTouchDevice();
+  const [bridgeAdmin, setBridgeAdmin] = useState<{
+    enabled: boolean;
+    token: string;
+    allowedOrigins: string[];
+  } | null>(null);
+  const [showBridgeToken, setShowBridgeToken] = useState(false);
+  const [remoteBridgeCfg, setRemoteBridgeCfg] = useState(() => getLocalBridgeConfig());
+  const [bridgeUrlDraft, setBridgeUrlDraft] = useState(remoteBridgeCfg.url);
+  const [bridgeTokenDraft, setBridgeTokenDraft] = useState(remoteBridgeCfg.token);
+  const [bridgeStatus, setBridgeStatus] = useState<{
+    connected: boolean;
+    message: string;
+  }>({
+    connected: isLocalHost,
+    message: isLocalHost
+      ? 'Connected directly to local desktop host'
+      : remoteBridgeCfg.enabled
+        ? 'Checking paired Windows Local Bridge...'
+        : 'Bridge not paired (PWA sandbox cannot directly control OS)',
+  });
+
   const stopPttRef = useRef<(() => void) | null>(null);
   const stopWakeRef = useRef<(() => void) | null>(null);
   const wakeActiveRef = useRef(false);
@@ -123,7 +154,10 @@ export function PcControlPage() {
   const wakeWordEnabled = Boolean(settings.pc_control?.wakeWordEnabled);
   const wakeWord = (settings.pc_control?.wakeWord || 'kitsu').trim().toLowerCase();
 
+  const canQueryPcApi = isLocalHost || remoteBridgeCfg.enabled;
+
   const refreshStatusAndHistory = useCallback(async () => {
+    if (!canQueryPcApi) return;
     try {
       const [statusRes, histRes] = await Promise.all([api.getPcStatus(), api.getPcHistory(40)]);
       setSnapshot(statusRes.snapshot);
@@ -133,29 +167,127 @@ export function PcControlPage() {
         if (typeof statusRes.volume.muted === 'boolean') setVolumeMuted(statusRes.volume.muted);
       }
       setHistory(histRes.actions || []);
-    } catch {
-      // keep existing UI state if refresh briefly fails
+      if (!isLocalHost) {
+        setBridgeStatus({
+          connected: true,
+          message: `Paired with Windows host (${statusRes.snapshot.hostname})`,
+        });
+      }
+    } catch (err) {
+      if (!isLocalHost) {
+        setBridgeStatus({
+          connected: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach Windows Local Bridge on loopback.',
+        });
+      }
     }
-  }, []);
+  }, [canQueryPcApi, isLocalHost]);
 
-  const refreshApps = useCallback(async (query = '') => {
-    try {
-      const res = await api.getPcApps(query);
-      setInstalledApps(res.installedApps || []);
-      setRunningApps(res.runningApps || []);
-    } catch {
-      // ignore app scan failures
-    }
-  }, []);
+  const refreshApps = useCallback(
+    async (query = '') => {
+      if (!canQueryPcApi) return;
+      try {
+        const res = await api.getPcApps(query);
+        setInstalledApps(res.installedApps || []);
+        setRunningApps(res.runningApps || []);
+      } catch {
+        // ignore app scan failures
+      }
+    },
+    [canQueryPcApi]
+  );
 
   useEffect(() => {
+    if (!isLocalHost) return;
+    api
+      .getPcBridgeInfo()
+      .then((res) => setBridgeAdmin(res.bridge))
+      .catch(() => setBridgeAdmin(null));
+  }, [isLocalHost]);
+
+  useEffect(() => {
+    if (!canQueryPcApi) return;
     void refreshStatusAndHistory();
     void refreshApps('');
     const timer = window.setInterval(() => {
       void refreshStatusAndHistory();
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [refreshStatusAndHistory, refreshApps]);
+  }, [canQueryPcApi, refreshStatusAndHistory, refreshApps]);
+
+  const handleToggleHostBridge = async (enabled: boolean) => {
+    try {
+      const res = await api.updatePcBridgeConfig({ enabled });
+      setBridgeAdmin(res.bridge);
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Failed to update Local Bridge.');
+    }
+  };
+
+  const handleRotateHostBridgeToken = async () => {
+    try {
+      const res = await api.updatePcBridgeConfig({ rotateToken: true });
+      setBridgeAdmin(res.bridge);
+      setShowBridgeToken(true);
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Failed to rotate pairing token.');
+    }
+  };
+
+  const handlePairRemoteBridge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVoiceError(null);
+    const urlCheck = validateLoopbackBridgeUrl(bridgeUrlDraft);
+    if (!urlCheck.valid || !urlCheck.normalized) {
+      setBridgeStatus({
+        connected: false,
+        message: urlCheck.error || 'Invalid loopback URL.',
+      });
+      return;
+    }
+    if (!bridgeTokenDraft.trim()) {
+      setBridgeStatus({
+        connected: false,
+        message: 'Pairing token from Windows Kitsu app is required.',
+      });
+      return;
+    }
+
+    try {
+      const ping = await api.pingPcBridge(urlCheck.normalized, bridgeTokenDraft);
+      const saved = saveLocalBridgeConfig({
+        enabled: true,
+        url: urlCheck.normalized,
+        token: bridgeTokenDraft,
+      });
+      setRemoteBridgeCfg(saved);
+      setBridgeStatus({
+        connected: true,
+        message: `Paired securely with ${ping.hostname} (${ping.platform})`,
+      });
+    } catch (err) {
+      setBridgeStatus({
+        connected: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Bridge pairing failed. Confirm Kitsu Desktop is running with Remote Bridge enabled.',
+      });
+    }
+  };
+
+  const handleDisconnectRemoteBridge = () => {
+    clearLocalBridgeConfig();
+    const cleared = getLocalBridgeConfig();
+    setRemoteBridgeCfg(cleared);
+    setBridgeStatus({
+      connected: false,
+      message: 'Disconnected from Windows Local Bridge.',
+    });
+  };
 
   const applyCommandResponse = useCallback(
     async (res: PcControlCommandResponse, shouldSpeak = true) => {
@@ -377,6 +509,118 @@ export function PcControlPage() {
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5">
+      {/* Secure Windows Local Bridge Status & Pairing */}
+      <section className="rounded-xl border border-[#343B48] bg-[#191D25] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#E8F0FF]">
+              <ShieldCheck
+                className={`h-4 w-4 shrink-0 ${
+                  bridgeStatus.connected ? 'text-[#42C98A]' : 'text-[#F5B74F]'
+                }`}
+              />
+              <span>Windows PC Control · Local Bridge Security</span>
+            </div>
+            <p className="text-xs text-[#929DAD]">{bridgeStatus.message}</p>
+          </div>
+
+          {isLocalHost && bridgeAdmin && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleToggleHostBridge(!bridgeAdmin.enabled)}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  bridgeAdmin.enabled
+                    ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                    : 'border-[#343B48] bg-[#222630] text-[#929DAD] hover:text-[#E8F0FF]'
+                }`}
+              >
+                {bridgeAdmin.enabled ? 'PWA Bridge Enabled' : 'Enable PWA Bridge'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBridgeToken((v) => !v)}
+                className="rounded-lg border border-[#343B48] bg-[#222630] px-3 py-1.5 text-xs text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+              >
+                {showBridgeToken ? 'Hide Pairing Token' : 'Show Pairing Token'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRotateHostBridgeToken()}
+                className="rounded-lg border border-[#343B48] bg-[#222630] px-3 py-1.5 text-xs text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+              >
+                Rotate Token
+              </button>
+            </div>
+          )}
+        </div>
+
+        {isLocalHost && bridgeAdmin && showBridgeToken && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs">
+            <div className="min-w-0">
+              <span className="text-[#929DAD]">Loopback Pairing Token: </span>
+              <code className="font-mono text-[#5BA2FF] break-all">{bridgeAdmin.token}</code>
+            </div>
+            <button
+              type="button"
+              onClick={() => void navigator.clipboard.writeText(bridgeAdmin.token)}
+              className="rounded border border-[#343B48] bg-[#222630] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer shrink-0"
+            >
+              Copy Token
+            </button>
+          </div>
+        )}
+
+        {!isLocalHost && (
+          <div className="space-y-2.5 border-t border-[#343B48] pt-3">
+            {isTouchDevice ? (
+              <p className="text-xs text-[#929DAD] leading-relaxed">
+                Android and mobile browsers cannot directly control Windows system APIs. Install the Kitsu PWA on your Windows 10/11 PC and run the local companion service to control that PC.
+              </p>
+            ) : (
+              <form
+                onSubmit={(e) => void handlePairRemoteBridge(e)}
+                className="grid grid-cols-1 gap-2 sm:grid-cols-12"
+              >
+                <input
+                  type="url"
+                  value={bridgeUrlDraft}
+                  onChange={(e) => setBridgeUrlDraft(e.target.value)}
+                  placeholder="http://127.0.0.1:3000"
+                  aria-label="Local Windows bridge URL"
+                  className="sm:col-span-4 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 font-mono text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                />
+                <input
+                  type="password"
+                  value={bridgeTokenDraft}
+                  onChange={(e) => setBridgeTokenDraft(e.target.value)}
+                  placeholder="Paste Windows pairing token..."
+                  aria-label="Bridge pairing token"
+                  className="sm:col-span-5 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 font-mono text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                />
+                <div className="sm:col-span-3 flex items-center gap-2">
+                  <button
+                    type="submit"
+                    className="flex-1 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap"
+                  >
+                    Pair Bridge
+                  </button>
+                  {remoteBridgeCfg.enabled && (
+                    <button
+                      type="button"
+                      onClick={handleDisconnectRemoteBridge}
+                      className="rounded-lg border border-[#343B48] bg-[#222630] px-2.5 py-2 text-xs text-[#929DAD] hover:text-[#F06D78] cursor-pointer"
+                    >
+                      Unpair
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Top Voice Command Bar + Emergency Stop */}
       <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 md:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">

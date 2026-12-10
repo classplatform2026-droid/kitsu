@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, session } from 'electron';
 import { registerIpcHandlers } from './ipc/handlers';
 import { createSystemTray } from './tray';
 import { createCompanionWindow } from './windows/companionWindow';
 import { createMainWindow } from './windows/mainWindow';
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -99,6 +101,17 @@ app.on('second-instance', () => {
 });
 
 void app.whenReady().then(async () => {
+  const trustedOrigin = new URL(SERVER_URL).origin;
+  const mediaPerms = new Set(['media', 'audioCapture', 'microphone']);
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const url = webContents.getURL();
+    const isLocalOrigin = url.startsWith(trustedOrigin);
+    callback(isLocalOrigin && mediaPerms.has(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+    return requestingOrigin === trustedOrigin && mediaPerms.has(permission);
+  });
+
   startEmbeddedBackend();
   await waitForServerReady();
   const prefs = await fetchCharacterPrefs();

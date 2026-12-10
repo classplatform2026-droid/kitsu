@@ -1,19 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { DashboardBottomBar } from '../../components/dashboard/DashboardBottomBar';
 import { KitsuStageCard } from '../../components/dashboard/KitsuStageCard';
-import { RightInfoPanel, type DailyTask } from '../../components/dashboard/RightInfoPanel';
+import { RightInfoPanel } from '../../components/dashboard/RightInfoPanel';
 import { api } from '../../services/apiClient';
 import { unlockAudioContext } from '../../services/voice/voiceEngine';
 import { useKitsu } from '../../store/KitsuContext';
 import type { KitsuEmotion } from '../../types/kitsu';
-
-const TASKS_STORAGE_KEY = 'kitsu_today_tasks_v1';
-
-const DEFAULT_TASKS: DailyTask[] = [
-  { id: 'task-1', title: 'Check Gemini API key status', done: false },
-  { id: 'task-2', title: 'Review project memories', done: false },
-  { id: 'task-3', title: 'Say hello to Kitsu', done: false },
-];
 
 const INTERACT_REACTIONS: Array<{ emotion: KitsuEmotion; line: string; activity: string }> = [
   {
@@ -61,8 +53,35 @@ export function DashboardPage() {
     launchChatWithPrompt,
     speakMessage,
     setPage,
+    setChatsTab,
+    setToolsTab,
+    setCharacterTab,
+    tasks,
+    addTask,
+    toggleTask,
+    deleteTask,
     floatingOverlayOpen,
     setFloatingOverlayOpen,
+    liveVoiceState,
+    isLiveVoiceActive,
+    isMicMuted,
+    liveInputTranscript,
+    liveOutputTranscript,
+    liveVoiceError,
+    startLiveConversation,
+    endLiveConversation,
+    toggleLiveMute,
+    autonomousState,
+    autonomousEnabled,
+    setAutonomousEnabled,
+    notifyUserInteraction,
+    setUserConversationBusy,
+    gameMemory,
+    gameReaction,
+    pendingGameInvite,
+    acceptGameInvite,
+    rejectGameInvite,
+    openMiniGame,
   } = useKitsu();
 
   const [systemInfo, setSystemInfo] = useState<{
@@ -74,22 +93,10 @@ export function DashboardPage() {
     freeMemoryBytes: number;
   } | null>(null);
 
-  const [tasks, setTasks] = useState<DailyTask[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(TASKS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as DailyTask[];
-        if (Array.isArray(parsed)) return parsed.slice(0, 3);
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return DEFAULT_TASKS;
-  });
-
-  const [speechText, setSpeechText] = useState<string>(() => getTimeGreeting());
-  const [activityText, setActivityText] = useState<string>('Relaxing in study room');
+  const [manualSpeechText, setManualSpeechText] = useState<string | null>(null);
+  const [manualActivityText, setManualActivityText] = useState<string | null>(null);
   const [reactionIndex, setReactionIndex] = useState(0);
+  const manualOverrideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     api
@@ -99,49 +106,46 @@ export function DashboardPage() {
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(tasks.slice(0, 3)));
-    } catch {
-      // ignore storage errors
+    return () => {
+      if (manualOverrideTimerRef.current) {
+        window.clearTimeout(manualOverrideTimerRef.current);
+      }
+      setUserConversationBusy(false);
+    };
+  }, [setUserConversationBusy]);
+
+  const setTemporaryManualReaction = (line: string, activity: string, ms = 5500) => {
+    if (manualOverrideTimerRef.current) {
+      window.clearTimeout(manualOverrideTimerRef.current);
     }
-  }, [tasks]);
+    setManualSpeechText(line);
+    setManualActivityText(activity);
+    manualOverrideTimerRef.current = window.setTimeout(() => {
+      setManualSpeechText(null);
+      setManualActivityText(null);
+    }, ms);
+  };
 
   const enabledMemoriesCount = memories.filter((m) => m.is_enabled === 1).length;
 
   const triggerPlayReaction = () => {
+    notifyUserInteraction();
     const next = INTERACT_REACTIONS[reactionIndex % INTERACT_REACTIONS.length];
     setReactionIndex((i) => i + 1);
     setEmotion(next.emotion, { durationMs: 3600 });
-    setSpeechText(next.line);
-    setActivityText(next.activity);
+    setTemporaryManualReaction(next.line, next.activity, 5500);
     recordInteraction();
   };
 
-  const handleSpeakBubble = () => {
-    unlockAudioContext();
-    setActivityText('Speaking with you');
-    void speakMessage(speechText, emotion);
-  };
-
-  const handleToggleTask = (id: string) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t))
-    );
-  };
-
   const handleAddTask = (title: string) => {
-    const newTask: DailyTask = {
-      id: `task-${Date.now()}`,
-      title,
-      done: false,
-    };
-    setTasks((prev) => [newTask, ...prev].slice(0, 3));
-    setSpeechText(`Got it! I added "${title}" to Today's Tasks.`);
+    notifyUserInteraction();
+    addTask(title);
+    setTemporaryManualReaction(
+      `Got it! I added "${title}" to Today's Tasks.`,
+      'Updated your task list',
+      4500
+    );
     setEmotion('happy', { durationMs: 2800 });
-  };
-
-  const handleDeleteTask = (id: string) => {
-    setTasks((prev) => prev.filter((t) => t.id !== id));
   };
 
   const handleToggleFloating = () => {
@@ -153,12 +157,58 @@ export function DashboardPage() {
   };
 
   const handleSearchFiles = async (query: string) => {
-    setActivityText(`Searching files for "${query}"`);
+    notifyUserInteraction();
+    setTemporaryManualReaction(
+      `Searching your approved folders for "${query}"...`,
+      `Searching files for "${query}"`,
+      4500
+    );
     const res = await api.searchApprovedFiles(query);
     return res.results;
   };
 
-  const liveActivity = isSpeaking ? 'Speaking aloud' : activityText;
+  const isAutonomousStageActive =
+    !isLiveVoiceActive &&
+    !isSpeaking &&
+    !manualSpeechText &&
+    emotion === 'neutral' &&
+    autonomousState.activity !== 'idle';
+
+  const stageEmotion = isAutonomousStageActive ? autonomousState.emotion : emotion;
+  const stageActivity = isAutonomousStageActive ? autonomousState.activity : 'idle';
+
+  const liveActivity = isSpeaking
+    ? 'Speaking aloud'
+    : isLiveVoiceActive
+      ? 'Live voice conversation'
+      : manualActivityText || autonomousState.label;
+
+  const idleSpeechText =
+    manualSpeechText ||
+    (isAutonomousStageActive && autonomousState.bubbleText
+      ? autonomousState.bubbleText
+      : getTimeGreeting());
+
+  const stageSpeechText = isLiveVoiceActive
+    ? liveVoiceError
+      ? liveVoiceError
+      : liveOutputTranscript
+        ? liveOutputTranscript
+        : liveInputTranscript
+          ? `Heard: "${liveInputTranscript}"`
+          : liveVoiceState === 'thinking'
+            ? 'একটু ভাবছি...'
+            : isMicMuted
+              ? 'মাইক্রোফোন মিউট করা আছে — কথা বলতে Unmute চাপো।'
+              : 'শুনছি... বাংলাদেশি বাংলায় বা ইংরেজিতে নির্দ্বিধায় বলো।'
+    : idleSpeechText;
+
+  const handleSpeakBubble = () => {
+    notifyUserInteraction();
+    unlockAudioContext();
+    setTemporaryManualReaction(stageSpeechText, 'Speaking with you', 6000);
+    void speakMessage(stageSpeechText, stageEmotion);
+  };
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5">
@@ -166,35 +216,72 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch">
         <div className="lg:col-span-7 xl:col-span-8 flex flex-col">
           <KitsuStageCard
-            emotion={emotion}
+            emotion={stageEmotion}
             preferences={characterPrefs}
             isSpeaking={isSpeaking}
+            isListening={isLiveVoiceActive && liveVoiceState === 'listening' && !isMicMuted}
+            isInterrupted={liveVoiceState === 'interrupted'}
+            isLiveVoiceActive={isLiveVoiceActive}
+            liveVoiceState={liveVoiceState}
+            isMicMuted={isMicMuted}
             mouthLevel={mouthLevel}
-            speechText={speechText}
+            speechText={stageSpeechText}
+            autonomousActivity={stageActivity}
+            activityLabel={autonomousState.label}
+            walkX={autonomousState.walkX}
+            walkY={autonomousState.walkY}
+            activityFacing={autonomousState.facing}
+            approachScale={autonomousState.approachScale}
+            gameReaction={gameReaction}
+            pendingGameInvite={pendingGameInvite}
+            onAcceptGameInvite={acceptGameInvite}
+            onRejectGameInvite={rejectGameInvite}
             onInteractKitsu={triggerPlayReaction}
             onSpeakBubble={handleSpeakBubble}
+            onToggleLiveVoice={() => {
+              notifyUserInteraction();
+              if (isLiveVoiceActive) {
+                endLiveConversation();
+              } else {
+                void startLiveConversation();
+              }
+            }}
+            onToggleLiveMute={toggleLiveMute}
           />
         </div>
 
         <div className="lg:col-span-5 xl:col-span-4">
           <RightInfoPanel
-            emotion={emotion}
+            emotion={stageEmotion}
             isSpeaking={isSpeaking}
             activityText={liveActivity}
             activeProvider={activeProvider}
             tasks={tasks}
-            onToggleTask={handleToggleTask}
+            onToggleTask={toggleTask}
             onAddTask={handleAddTask}
-            onDeleteTask={handleDeleteTask}
-            onQuickChat={() => setPage('chat')}
-            onQuickVoice={() => setPage('voice')}
+            onDeleteTask={deleteTask}
+            onQuickChat={() => {
+              setChatsTab('chat');
+              setPage('chats');
+            }}
+            onQuickVoice={() => {
+              setCharacterTab('voice');
+              setPage('character');
+            }}
             onQuickPlay={triggerPlayReaction}
-            onOpenPcControl={() => setPage('pc_control')}
+            onOpenGames={() => openMiniGame()}
+            gameScore={gameMemory.totalScore}
+            onOpenPcControl={() => {
+              setToolsTab('pc_control');
+              setPage('tools');
+            }}
             onToggleFloating={handleToggleFloating}
             floatingOverlayOpen={floatingOverlayOpen}
             systemInfo={systemInfo}
             approvedFoldersCount={settings.approved_folders.length}
             onSearchFiles={handleSearchFiles}
+            autonomousEnabled={autonomousEnabled}
+            onToggleAutonomous={setAutonomousEnabled}
           />
         </div>
       </div>
@@ -207,6 +294,8 @@ export function DashboardPage() {
         relationship={relationship}
         recognitionLang={settings.voice.recognitionLang || 'bn-BD'}
         onSendMessage={launchChatWithPrompt}
+        onUserInteraction={notifyUserInteraction}
+        onRecordingChange={setUserConversationBusy}
       />
     </div>
   );

@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   FolderSearch,
+  Gamepad2,
   MessageSquare,
   Mic,
   Monitor,
@@ -48,12 +49,16 @@ interface RightInfoPanelProps {
   onQuickChat: () => void;
   onQuickVoice: () => void;
   onQuickPlay: () => void;
+  onOpenGames?: () => void;
+  gameScore?: number;
   onOpenPcControl?: () => void;
   onToggleFloating: () => void;
   floatingOverlayOpen: boolean;
   systemInfo: SystemSummary | null;
   approvedFoldersCount: number;
   onSearchFiles: (query: string) => Promise<FileResult[]>;
+  autonomousEnabled?: boolean;
+  onToggleAutonomous?: (enabled: boolean) => void;
 }
 
 export function RightInfoPanel({
@@ -67,12 +72,16 @@ export function RightInfoPanel({
   onQuickChat,
   onQuickVoice,
   onQuickPlay,
+  onOpenGames,
+  gameScore = 0,
   onOpenPcControl,
   onToggleFloating,
   floatingOverlayOpen,
   systemInfo,
   approvedFoldersCount,
   onSearchFiles,
+  autonomousEnabled = true,
+  onToggleAutonomous,
 }: RightInfoPanelProps) {
   const [utilityPanel, setUtilityPanel] = useState<'none' | 'pc' | 'files' | 'reminder'>('none');
   const [reminderInput, setReminderInput] = useState('');
@@ -194,9 +203,25 @@ export function RightInfoPanel({
             className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240]/60 px-2 py-2.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF]/60 hover:bg-[#2B3240] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Sparkles className="h-4 w-4 text-[#5BA2FF]" />
-            <span>Play</span>
+            <span>Pat Kitsu</span>
           </button>
         </div>
+
+        {onOpenGames && (
+          <button
+            type="button"
+            onClick={onOpenGames}
+            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[#368BFF]/40 bg-[#223552]/55 px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] hover:bg-[#223552]/85 transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Gamepad2 className="h-4 w-4 text-[#5BA2FF] shrink-0" />
+              <span>Play Mini Games with Kitsu</span>
+            </span>
+            <span className="font-mono text-[11px] text-[#929DAD] tabular-nums">
+              {gameScore} pts
+            </span>
+          </button>
+        )}
 
         {/* Inline Action Tool Area (Expands cleanly inside Quick Actions when triggered) */}
         {utilityPanel === 'pc' && (
@@ -306,15 +331,27 @@ export function RightInfoPanel({
           <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
             Kitsu Activity
           </h3>
-          <span className="inline-flex items-center gap-1.5 text-xs text-[#929DAD]">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isSpeaking ? 'bg-[#368BFF]' : activeProvider?.has_api_key ? 'bg-[#42C98A]' : 'bg-[#929DAD]'
-              }`}
-              aria-hidden="true"
-            />
-            <span>{isSpeaking ? 'Live' : activeProvider?.has_api_key ? 'Online' : 'Idle'}</span>
-          </span>
+          <div className="flex items-center gap-2.5 text-xs text-[#929DAD]">
+            {onToggleAutonomous && (
+              <button
+                type="button"
+                onClick={() => onToggleAutonomous(!autonomousEnabled)}
+                className="text-[11px] text-[#5BA2FF] hover:text-[#E8F0FF] transition-colors cursor-pointer"
+                title={autonomousEnabled ? 'Pause autonomous idle life' : 'Resume autonomous idle life'}
+              >
+                {autonomousEnabled ? 'Auto Life: On' : 'Auto Life: Off'}
+              </button>
+            )}
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isSpeaking ? 'bg-[#368BFF]' : activeProvider?.has_api_key ? 'bg-[#42C98A]' : 'bg-[#929DAD]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{isSpeaking ? 'Live' : activeProvider?.has_api_key ? 'Online' : 'Idle'}</span>
+            </span>
+          </div>
         </div>
 
         <div className="flex items-start gap-2.5 text-xs">
@@ -324,7 +361,7 @@ export function RightInfoPanel({
             <div className="text-[#929DAD]">
               {activeProvider?.has_api_key
                 ? `Gemini Auto · ${activeProvider.name}`
-                : 'Add a Gemini API key in AI Providers'}
+                : 'Add a Gemini API key in Settings -> API Keys'}
             </div>
           </div>
         </div>
@@ -380,7 +417,7 @@ export function RightInfoPanel({
                 <button
                   type="button"
                   onClick={() => onDeleteTask(task.id)}
-                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-[#929DAD] hover:text-[#F06D78] transition-opacity cursor-pointer shrink-0 p-0.5"
+                  className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 text-[#929DAD] hover:text-[#F06D78] transition-opacity cursor-pointer shrink-0 p-1.5 md:p-0.5"
                   aria-label={`Remove task ${task.title}`}
                 >
                   <Trash2 className="h-3.5 w-3.5" />

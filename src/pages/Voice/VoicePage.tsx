@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, MicOff, Play, Sliders, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import { LiveVoicePanel } from '../../components/voice/LiveVoicePanel';
 import { api } from '../../services/apiClient';
 import {
   getSpeechCapabilities,
@@ -53,6 +54,7 @@ const METER_WEIGHTS = [0.55, 0.85, 1.0, 0.95, 0.75, 0.5];
 
 export function VoicePage() {
   const {
+    emotion,
     settings,
     updateAppSettings,
     characterPrefs,
@@ -63,6 +65,9 @@ export function VoicePage() {
     clearVoiceError,
     speakMessage,
     stopVoicePlayback,
+    liveVoiceState,
+    isLiveVoiceActive,
+    isMicMuted,
   } = useKitsu();
 
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -284,9 +289,11 @@ export function VoicePage() {
 
           <div className="flex flex-col items-center md:border-l md:border-[#2C3340] md:pl-6 py-1 shrink-0">
             <KitsuCharacter
-              emotion={previewEmotion}
+              emotion={isLiveVoiceActive ? emotion : previewEmotion}
               preferences={characterPrefs}
               isSpeaking={isSpeaking}
+              isListening={isLiveVoiceActive && liveVoiceState === 'listening' && !isMicMuted}
+              isInterrupted={liveVoiceState === 'interrupted'}
               mouthLevel={mouthLevel}
               sizePx={136}
             />
@@ -308,16 +315,29 @@ export function VoicePage() {
                 })}
               </div>
               <span className="text-[11px] text-[#8F9BAD]">
-                {isSynthesizingVoice
-                  ? 'Synthesizing...'
-                  : isSpeaking
+                {isLiveVoiceActive
+                  ? liveVoiceState === 'speaking'
                     ? 'Speaking live'
-                    : 'Ready to speak'}
+                    : liveVoiceState === 'thinking'
+                      ? 'Thinking...'
+                      : liveVoiceState === 'interrupted'
+                        ? 'Interrupted'
+                        : isMicMuted
+                          ? 'Mic muted'
+                          : 'Listening...'
+                  : isSynthesizingVoice
+                    ? 'Synthesizing...'
+                    : isSpeaking
+                      ? 'Speaking live'
+                      : 'Ready to speak'}
               </span>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Real-Time Continuous Live Voice Conversation */}
+      <LiveVoicePanel />
 
       {/* Engine Mode & Kitsu Personas */}
       <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-5">

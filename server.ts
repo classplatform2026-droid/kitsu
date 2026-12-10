@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -72,6 +73,11 @@ import {
 import { runLocalMemoryPipeline } from './src/services/memory/memoryPipeline.ts';
 import { checkMemorySensitivity } from './src/services/memory/sensitiveFilter.ts';
 import { listRunningApps, searchInstalledApps } from './src/services/pcControl/appController.ts';
+import {
+  getBridgeAdminInfo,
+  pcBridgeMiddleware,
+  updateBridgeConfig,
+} from './src/services/pcControl/bridgeAuth.ts';
 import { processBanglaPcCommand } from './src/services/pcControl/bengaliIntentRouter.ts';
 import { resolveSafeScreenshotPath } from './src/services/pcControl/screenController.ts';
 import {
@@ -96,6 +102,10 @@ import {
   VoiceSynthesisError,
   warmUpCustomVoiceEngine,
 } from './src/services/voice/kitsuVoiceServer.ts';
+import {
+  attachLiveVoiceWebSocket,
+  transcribeSpeechAudio,
+} from './src/services/voice/liveVoiceServer.ts';
 
 async function startServer(): Promise<void> {
   // Initialize SQLite database and run versioned migrations on startup
@@ -263,8 +273,13 @@ async function startServer(): Promise<void> {
 
       sendEvent('emotion', { emotion: 'thinking' });
 
+      const voiceMode = Boolean(req.body?.voiceMode);
+      const baseSystemPrompt = voiceMode
+        ? `${settings.system_prompt}\n\nLIVE VOICE REPLY MODE: Answer conversationally in warm, natural Bangladeshi Bengali (or English if the user spoke English) in 1-3 concise spoken sentences without Markdown formatting, code blocks, or bullet symbols.`
+        : settings.system_prompt;
+
       const systemPrompt = buildFastStreamSystemPrompt(
-        settings.system_prompt,
+        baseSystemPrompt,
         builtMemory.selectedMemories,
         settings.memory_enabled && settings.auto_suggest_memory,
         builtMemory.contextText
@@ -766,6 +781,24 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Live Pipeline Fallback Speech-to-Text Transcription (Gemini 3.5 Transcribe)
+  app.post('/api/voice/transcribe', async (req, res) => {
+    try {
+      const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'audio/pcm;rate=16000';
+      const language = typeof req.body?.language === 'string' ? req.body.language : 'bn-BD';
+      if (!audioBase64) {
+        res.status(400).json({ error: 'audioBase64 is required for transcription.' });
+        return;
+      }
+      const result = await transcribeSpeechAudio({ audioBase64, mimeType, language });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Speech transcription failed.';
+      res.status(500).json({ error: message });
+    }
+  });
+
   // Kitsu Voice TTS (Unary WAV)
   app.post('/api/voice/tts', async (req, res) => {
     try {
@@ -879,7 +912,33 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Advanced Windows PC Control System
+  // Advanced Windows PC Control System (protected by authenticated loopback bridge middleware)
+  app.use('/api/pc', pcBridgeMiddleware);
+
+  app.get('/api/pc/bridge/ping', (_req, res) => {
+    const currentSettings = getSettings();
+    res.json({
+      ok: true,
+      platform: process.platform,
+      hostname: os.hostname(),
+      pcControlEnabled: currentSettings.pc_control?.enabled !== false,
+    });
+  });
+
+  app.get('/api/pc/bridge/info', (_req, res) => {
+    res.json({ bridge: getBridgeAdminInfo() });
+  });
+
+  app.post('/api/pc/bridge/config', (req, res) => {
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
+    const rotateToken = Boolean(req.body?.rotateToken);
+    const allowedOrigins = Array.isArray(req.body?.allowedOrigins)
+      ? (req.body.allowedOrigins as string[])
+      : undefined;
+    const bridge = updateBridgeConfig({ enabled, rotateToken, allowedOrigins });
+    res.json({ bridge });
+  });
+
   app.get('/api/pc/tools', (_req, res) => {
     res.json({ tools: listRegisteredPcTools() });
   });
@@ -917,6 +976,11 @@ async function startServer(): Promise<void> {
 
   app.post('/api/pc/command', async (req, res) => {
     try {
+      const currentSettings = getSettings();
+      if (currentSettings.pc_control?.enabled === false) {
+        res.status(403).json({ error: 'Windows PC Control is currently disabled in Settings.' });
+        return;
+      }
       const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
       if (!text || text.length > 800) {
         res.status(400).json({ error: 'Command text (1-800 chars) is required.' });
@@ -933,6 +997,11 @@ async function startServer(): Promise<void> {
 
   app.post('/api/pc/tool', async (req, res) => {
     try {
+      const currentSettings = getSettings();
+      if (currentSettings.pc_control?.enabled === false) {
+        res.status(403).json({ error: 'Windows PC Control is currently disabled in Settings.' });
+        return;
+      }
       const toolName = typeof req.body?.toolName === 'string' ? req.body.toolName.trim() : '';
       if (!toolName) {
         res.status(400).json({ error: 'toolName is required.' });
@@ -1053,6 +1122,7 @@ async function startServer(): Promise<void> {
   });
 
   const httpServer = http.createServer(app);
+  attachLiveVoiceWebSocket(httpServer);
 
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production';
@@ -1074,8 +1144,21 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('index.html')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

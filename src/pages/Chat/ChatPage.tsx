@@ -5,6 +5,8 @@ import {
   Copy,
   Mic,
   MicOff,
+  PhoneCall,
+  PhoneOff,
   Plus,
   RefreshCw,
   Send,
@@ -15,7 +17,12 @@ import {
 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import { MarkdownMessage } from '../../components/chat/MarkdownMessage';
+import { LiveVoicePanel } from '../../components/voice/LiveVoicePanel';
 import { api, streamChatEndpoint } from '../../services/apiClient';
+import {
+  cacheConversationMessages,
+  getCachedConversationMessages,
+} from '../../services/offline/indexedDbStore';
 import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
 import { useKitsu } from '../../store/KitsuContext';
 import type { ChatMessage, MemoryCategory, MemoryItem } from '../../types/kitsu';
@@ -44,6 +51,15 @@ export function ChatPage() {
     createNewChat,
     pendingChatPrompt,
     clearPendingChatPrompt,
+    liveVoiceState,
+    isLiveVoiceActive,
+    isMicMuted,
+    lastLiveTurnVersion,
+    startLiveConversation,
+    endLiveConversation,
+    isOnline,
+    notifyUserInteraction,
+    setUserConversationBusy,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -71,15 +87,47 @@ export function ChatPage() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setUserConversationBusy(isStreaming || isRecording);
+  }, [isStreaming, isRecording, setUserConversationBusy]);
+
+  useEffect(() => {
+    return () => {
+      setUserConversationBusy(false);
+    };
+  }, [setUserConversationBusy]);
+
+  useEffect(() => {
     if (!activeConversationId) {
       setMessages([]);
       return;
     }
-    api
-      .listMessages(activeConversationId)
-      .then((res) => setMessages(res.messages))
-      .catch((err) => setErrorMsg(err instanceof Error ? err.message : 'Failed to load messages.'));
-  }, [activeConversationId]);
+    let cancelled = false;
+    const loadMessages = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const cached = await getCachedConversationMessages(activeConversationId);
+        if (!cancelled) setMessages(cached);
+        return;
+      }
+      try {
+        const res = await api.listMessages(activeConversationId);
+        if (!cancelled) setMessages(res.messages);
+        await cacheConversationMessages(activeConversationId, res.messages);
+      } catch (err) {
+        const cached = await getCachedConversationMessages(activeConversationId);
+        if (!cancelled) {
+          if (cached.length > 0) {
+            setMessages(cached);
+          } else {
+            setErrorMsg(err instanceof Error ? err.message : 'Failed to load messages.');
+          }
+        }
+      }
+    };
+    void loadMessages();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId, lastLiveTurnVersion]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: streamingText ? 'auto' : 'smooth' });
@@ -105,6 +153,13 @@ export function ChatPage() {
   const handleSend = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || isStreaming) return;
+    notifyUserInteraction();
+    if (!isOnline) {
+      setErrorMsg(
+        'Offline Mode: Sending AI messages requires an internet connection. Cached conversations remain readable.'
+      );
+      return;
+    }
 
     // Unlock browser AudioContext synchronously inside user gesture for automatic reply voice
     if (autoSpeakRef.current) {
@@ -147,7 +202,11 @@ export function ChatPage() {
             setStreamingText(visible);
           },
           onDone: (payload) => {
-            setMessages((prev) => [...prev, payload.message]);
+            setMessages((prev) => {
+              const next = [...prev, payload.message];
+              void cacheConversationMessages(convId, next);
+              return next;
+            });
             setStreamingText('');
             setEmotion(payload.emotion, { durationMs: 6000 });
             if (payload.suggested_memory) {
@@ -186,6 +245,10 @@ export function ChatPage() {
 
   const handleRegenerate = async () => {
     if (!activeConversationId || isStreaming) return;
+    if (!isOnline) {
+      setErrorMsg('Offline Mode: Regenerating replies requires an internet connection.');
+      return;
+    }
     if (autoSpeakRef.current) {
       unlockAudioContext();
     }
@@ -218,7 +281,11 @@ export function ChatPage() {
           },
           onDelta: (visible) => setStreamingText(visible),
           onDone: (payload) => {
-            setMessages((prev) => [...prev, payload.message]);
+            setMessages((prev) => {
+              const next = [...prev, payload.message];
+              void cacheConversationMessages(activeConversationId, next);
+              return next;
+            });
             setStreamingText('');
             setEmotion(payload.emotion, { durationMs: 6000 });
             if (autoSpeakRef.current) {
@@ -283,6 +350,7 @@ export function ChatPage() {
   };
 
   const toggleVoiceRecording = () => {
+    notifyUserInteraction();
     if (isRecording) {
       stopRecognitionRef.current?.();
       stopRecognitionRef.current = null;
@@ -322,7 +390,7 @@ export function ChatPage() {
   const activeConv = conversations.find((c) => c.id === activeConversationId);
 
   return (
-    <div className="mx-auto flex h-full min-h-[480px] max-w-6xl gap-5">
+    <div className="mx-auto flex h-full min-h-[400px] max-w-6xl gap-4 md:gap-5">
       {/* Main Chat Column */}
       <div className="flex flex-1 flex-col rounded-xl border border-[#2C3340] bg-[#1D222B] overflow-hidden min-w-0">
         {/* Chat Subheader */}
@@ -333,6 +401,8 @@ export function ChatPage() {
                 emotion={emotion}
                 preferences={{ ...characterPrefs, gentle_floating: 0 }}
                 isSpeaking={isSpeaking}
+                isListening={isLiveVoiceActive && liveVoiceState === 'listening' && !isMicMuted}
+                isInterrupted={liveVoiceState === 'interrupted'}
                 mouthLevel={mouthLevel}
                 sizePx={30}
               />
@@ -348,6 +418,35 @@ export function ChatPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (isLiveVoiceActive) {
+                  endLiveConversation();
+                } else {
+                  if (isRecording) {
+                    stopRecognitionRef.current?.();
+                    stopRecognitionRef.current = null;
+                    setIsRecording(false);
+                  }
+                  void startLiveConversation();
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isLiveVoiceActive
+                  ? 'border-[#42C98A]/60 bg-[#42C98A]/15 text-[#42C98A]'
+                  : 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF] hover:bg-[#2A4266]'
+              }`}
+              title="Start continuous hands-free real-time voice chat with Kitsu"
+            >
+              {isLiveVoiceActive ? (
+                <PhoneOff className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <PhoneCall className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{isLiveVoiceActive ? 'End Live Voice' : 'Live Voice'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -413,6 +512,8 @@ export function ChatPage() {
             )}
           </div>
         </div>
+
+        {isLiveVoiceActive && <LiveVoicePanel compact />}
 
         {/* Messages Feed */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -607,18 +708,18 @@ export function ChatPage() {
         </div>
 
         {/* Input Composer */}
-        <div className="border-t border-[#2C3340] bg-[#161A22] p-3.5 md:p-4">
+        <div className="border-t border-[#2C3340] bg-[#161A22] p-3 sm:p-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void handleSend();
             }}
-            className="flex items-end gap-2.5"
+            className="flex items-end gap-2 sm:gap-2.5"
           >
             <button
               type="button"
               onClick={toggleVoiceRecording}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              className={`flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
                 isRecording
                   ? 'border-[#F06D78] bg-[#F06D78]/20 text-[#F06D78]'
                   : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
@@ -631,22 +732,30 @@ export function ChatPage() {
             <textarea
               rows={2}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onFocus={() => notifyUserInteraction()}
+              onChange={(e) => {
+                notifyUserInteraction();
+                setInput(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleSend();
                 }
               }}
-              placeholder="Message Kitsu in English, বাংলা, or Banglish..."
-              className="min-w-0 flex-1 resize-none rounded-lg border border-[#2C3340] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
+              placeholder={
+                isOnline
+                  ? 'Message Kitsu in English, বাংলা, or Banglish...'
+                  : 'Offline Mode — Cached chat readable; reconnect to send messages'
+              }
+              className="min-w-0 flex-1 resize-none rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
             />
 
             {isStreaming ? (
               <button
                 type="button"
                 onClick={handleStop}
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#F06D78] px-4 text-xs font-semibold text-[#111318] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex h-11 sm:h-10 items-center gap-1.5 rounded-lg bg-[#F06D78] px-3.5 sm:px-4 text-xs font-semibold text-[#111318] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Square className="h-3.5 w-3.5" />
                 <span>Stop</span>
@@ -654,8 +763,8 @@ export function ChatPage() {
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                disabled={!input.trim() || !isOnline}
+                className="inline-flex h-11 sm:h-10 items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 sm:px-4 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Send className="h-3.5 w-3.5" />
                 <span>Send</span>
@@ -672,6 +781,8 @@ export function ChatPage() {
             emotion={emotion}
             preferences={characterPrefs}
             isSpeaking={isSpeaking}
+            isListening={isLiveVoiceActive && liveVoiceState === 'listening' && !isMicMuted}
+            isInterrupted={liveVoiceState === 'interrupted'}
             mouthLevel={mouthLevel}
             sizePx={180}
             onInteractClick={() => setEmotion('happy', { durationMs: 2500 })}

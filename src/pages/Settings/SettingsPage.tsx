@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Download, FolderPlus, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
+import { Download, FolderPlus, RotateCcw, Save, Smartphone, Trash2, Upload } from 'lucide-react';
+import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { api } from '../../services/apiClient';
+import { exportPortableBundle, type PortableSyncBundle } from '../../services/offline/indexedDbStore';
 import { useKitsu } from '../../store/KitsuContext';
 import type { BackupEntry } from '../../types/kitsu';
 
@@ -13,6 +15,12 @@ export function SettingsPage() {
     dataDir,
     logs,
     refreshAll,
+    isOnline,
+    isUsingOfflineCache,
+    pendingOfflineCount,
+    lastOfflineSyncedAt,
+    conversations,
+    memories,
   } = useKitsu();
 
   const [systemPrompt, setSystemPrompt] = useState(settings.system_prompt);
@@ -38,12 +46,6 @@ export function SettingsPage() {
   useEffect(() => {
     void loadBackups();
   }, []);
-
-  useEffect(() => {
-    if (!statusMsg) return;
-    const timer = window.setTimeout(() => setStatusMsg(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [statusMsg]);
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -136,6 +138,80 @@ export function SettingsPage() {
           {errorMsg}
         </div>
       )}
+
+      {/* PWA App Install, Offline Cache & Portable Sync */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2C3340] pb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#161A22] text-[#368BFF]">
+              <Smartphone className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+                PWA Install &amp; Offline Sync
+              </h2>
+              <p className="text-xs text-[#8F9BAD]">
+                Install Kitsu on Android/Windows, inspect local IndexedDB cache, or transfer data across devices.
+              </p>
+            </div>
+          </div>
+
+          <PWAInstallButton showGuideWhenUnavailable />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1">
+            <div className="text-[#8F9BAD]">Connectivity</div>
+            <div className={isOnline ? 'font-semibold text-[#42C98A]' : 'font-semibold text-[#F5B74F]'}>
+              {isOnline ? (isUsingOfflineCache ? 'Online (Cache Fallback)' : 'Online · Connected') : 'Offline Mode'}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1">
+            <div className="text-[#8F9BAD]">IndexedDB Local Cache</div>
+            <div className="font-mono text-[#E8F0FF] tabular-nums">
+              {conversations.length} chats · {memories.length} memories
+            </div>
+          </div>
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1">
+            <div className="text-[#8F9BAD]">Sync Status</div>
+            <div className="text-[#E8F0FF] truncate">
+              {pendingOfflineCount > 0
+                ? `${pendingOfflineCount} offline edits queued`
+                : lastOfflineSyncedAt
+                  ? `Cached ${new Date(lastOfflineSyncedAt).toLocaleTimeString()}`
+                  : 'Local storage active'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[11px] text-[#8F9BAD] max-w-xl">
+            Cloud Sync via Firebase is disabled. Export a portable JSON sync bundle (API keys excluded) to transfer chats, memories, and preferences across devices.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void (async () => {
+                const bundle: PortableSyncBundle = await exportPortableBundle();
+                const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                  type: 'application/json',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `kitsu-sync-bundle-${new Date().toISOString().slice(0, 10)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                setStatusMsg('Portable JSON sync bundle exported (API keys excluded).');
+              })();
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5 text-[#5BA2FF]" />
+            <span>Export JSON Sync Bundle</span>
+          </button>
+        </div>
+      </section>
 
       {/* System Prompt */}
       <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">

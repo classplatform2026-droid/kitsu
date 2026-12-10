@@ -25,6 +25,11 @@ import type {
   TokenUsageSummary,
 } from '../types/kitsu';
 
+import {
+  resolvePcBridgeTarget,
+  validateLoopbackBridgeUrl,
+} from './pcControl/localBridgeClient';
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -38,6 +43,17 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;
+}
+
+async function requestPcJson<T>(apiPath: string, init?: RequestInit): Promise<T> {
+  const target = resolvePcBridgeTarget(apiPath);
+  return requestJson<T>(target.url, {
+    ...init,
+    headers: {
+      ...target.headers,
+      ...(init?.headers || {}),
+    },
+  });
 }
 
 export const api = {
@@ -297,6 +313,12 @@ export const api = {
       dspPipeline?: string;
     }>('/api/voice/warmup', { method: 'POST' }),
 
+  transcribeAudio: (input: { audioBase64: string; mimeType?: string; language?: string }) =>
+    requestJson<{ transcript: string; model: string }>('/api/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   getSystemInfo: () =>
     requestJson<{
       systemInfo: {
@@ -352,26 +374,76 @@ export const api = {
       body: JSON.stringify({ filename }),
     }),
 
-  getPcTools: () => requestJson<{ tools: PcToolSummary[] }>('/api/pc/tools'),
+  getPcBridgeInfo: () =>
+    requestJson<{
+      bridge: {
+        enabled: boolean;
+        token: string;
+        allowedOrigins: string[];
+        updatedAt: string;
+      };
+    }>('/api/pc/bridge/info'),
+
+  updatePcBridgeConfig: (updates: {
+    enabled?: boolean;
+    rotateToken?: boolean;
+    allowedOrigins?: string[];
+  }) =>
+    requestJson<{
+      bridge: {
+        enabled: boolean;
+        token: string;
+        allowedOrigins: string[];
+        updatedAt: string;
+      };
+    }>('/api/pc/bridge/config', {
+      method: 'POST',
+      body: JSON.stringify(updates),
+    }),
+
+  pingPcBridge: (overrideUrl?: string, overrideToken?: string) => {
+    if (overrideUrl) {
+      const check = validateLoopbackBridgeUrl(overrideUrl);
+      if (!check.valid || !check.normalized) {
+        return Promise.reject(new Error(check.error || 'Invalid local bridge URL.'));
+      }
+      return requestJson<{
+        ok: boolean;
+        platform: string;
+        hostname: string;
+        pcControlEnabled: boolean;
+      }>(`${check.normalized}/api/pc/bridge/ping`, {
+        headers: overrideToken ? { 'X-Kitsu-Bridge-Token': overrideToken.trim() } : {},
+      });
+    }
+    return requestPcJson<{
+      ok: boolean;
+      platform: string;
+      hostname: string;
+      pcControlEnabled: boolean;
+    }>('/api/pc/bridge/ping');
+  },
+
+  getPcTools: () => requestPcJson<{ tools: PcToolSummary[] }>('/api/pc/tools'),
 
   getPcStatus: () =>
-    requestJson<{
+    requestPcJson<{
       snapshot: PcSystemSnapshot;
       volume?: { ok: boolean; volumePct?: number; muted?: boolean; error?: string };
       runningApps: Array<{ pid: number; name: string; windowTitle: string }>;
     }>('/api/pc/status'),
 
   getPcApps: (query?: string) =>
-    requestJson<{
+    requestPcJson<{
       installedApps: PcAppEntry[];
       runningApps: Array<{ pid: number; name: string; windowTitle: string }>;
     }>(`/api/pc/apps${query ? `?q=${encodeURIComponent(query)}` : ''}`),
 
   getPcHistory: (limit = 50) =>
-    requestJson<{ actions: PcActionRecord[] }>(`/api/pc/history?limit=${limit}`),
+    requestPcJson<{ actions: PcActionRecord[] }>(`/api/pc/history?limit=${limit}`),
 
   runPcCommand: (text: string, source: 'voice' | 'chat' | 'ui' = 'voice') =>
-    requestJson<PcControlCommandResponse>('/api/pc/command', {
+    requestPcJson<PcControlCommandResponse>('/api/pc/command', {
       method: 'POST',
       body: JSON.stringify({ text, source }),
     }),
@@ -381,19 +453,19 @@ export const api = {
     parameters: Record<string, unknown> = {},
     source: 'voice' | 'chat' | 'ui' = 'ui'
   ) =>
-    requestJson<PcControlCommandResponse>('/api/pc/tool', {
+    requestPcJson<PcControlCommandResponse>('/api/pc/tool', {
       method: 'POST',
       body: JSON.stringify({ toolName, parameters, source }),
     }),
 
   confirmPcAction: (confirmationId: string, approved: boolean) =>
-    requestJson<PcControlCommandResponse>('/api/pc/confirm', {
+    requestPcJson<PcControlCommandResponse>('/api/pc/confirm', {
       method: 'POST',
       body: JSON.stringify({ confirmationId, approved }),
     }),
 
   setPcEmergencyStop: (active: boolean) =>
-    requestJson<{ emergencyStopped: boolean; abortedAt?: string }>('/api/pc/emergency-stop', {
+    requestPcJson<{ emergencyStopped: boolean; abortedAt?: string }>('/api/pc/emergency-stop', {
       method: 'POST',
       body: JSON.stringify({ active }),
     }),

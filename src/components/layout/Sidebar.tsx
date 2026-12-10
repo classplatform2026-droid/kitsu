@@ -1,24 +1,22 @@
 import { useState } from 'react';
 import {
   Brain,
-  Cpu,
   Heart,
-  History,
   LayoutDashboard,
   MessageSquare,
-  Mic,
-  Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   PictureInPicture2,
   Settings,
   Sparkles,
   User,
+  Wrench,
   X,
 } from 'lucide-react';
 import type { NavPage } from '../../types/kitsu';
 import { useKitsu } from '../../store/KitsuContext';
 import { KitsuCharacter } from '../character/KitsuCharacter';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 
 interface SidebarProps {
   mobileOpen?: boolean;
@@ -28,17 +26,15 @@ interface SidebarProps {
 const NAV_ITEMS: Array<{
   id: NavPage;
   label: string;
+  subtitle: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'chat', label: 'AI Chat', icon: MessageSquare },
-  { id: 'pc_control', label: 'PC Control', icon: Monitor },
-  { id: 'history', label: 'History', icon: History },
-  { id: 'memory', label: 'Memory', icon: Brain },
-  { id: 'studio', label: 'Character', icon: Sparkles },
-  { id: 'voice', label: 'Voice', icon: Mic },
-  { id: 'providers', label: 'AI Providers', icon: Cpu },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'dashboard', label: 'Dashboard', subtitle: 'Home & stage', icon: LayoutDashboard },
+  { id: 'chats', label: 'Chats', subtitle: 'AI & history', icon: MessageSquare },
+  { id: 'tools', label: 'Tools', subtitle: 'Games, PC & tasks', icon: Wrench },
+  { id: 'memory', label: 'Memory', subtitle: 'Knowledge', icon: Brain },
+  { id: 'character', label: 'Character', subtitle: 'Look & voice', icon: Sparkles },
+  { id: 'settings', label: 'Settings', subtitle: 'API & backup', icon: Settings },
 ];
 
 export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
@@ -50,6 +46,9 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
     floatingOverlayOpen,
     setFloatingOverlayOpen,
     relationship,
+    conversations,
+    memories,
+    tasks,
   } = useKitsu();
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -86,33 +85,47 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
     onCloseMobile?.();
   };
 
+  const pendingTasksCount = tasks.filter((t) => !t.done).length;
+
+  const getCountHint = (id: NavPage): number | null => {
+    if (id === 'chats' && conversations.length > 0) return conversations.length;
+    if (id === 'tools' && pendingTasksCount > 0) return pendingTasksCount;
+    if (id === 'memory' && memories.length > 0) return memories.length;
+    return null;
+  };
+
   const renderSidebar = (isMobile = false) => {
     const isCompact = !isMobile && collapsed;
 
     return (
       <aside
-        className={`flex h-full shrink-0 flex-col border-r border-[#343B48] bg-[#191D25] transition-[width] duration-200 ${
-          isCompact ? 'w-[68px]' : 'w-56'
+        className={`flex h-full shrink-0 flex-col border-r border-[#2C3340] bg-[#161A22] transition-[width] duration-200 ${
+          isCompact ? 'w-[70px]' : isMobile ? 'w-[264px] max-w-[82vw]' : 'w-60'
         }`}
       >
-        {/* Top: Kitsu Logo & Avatar + Collapse Toggle */}
+        {/* Top: Kitsu Brand + Collapse Toggle */}
         <div
-          className={`flex items-center border-b border-[#343B48] py-3 ${
-            isCompact ? 'justify-center px-2' : 'justify-between gap-2 px-3.5'
+          className={`flex items-center border-b border-[#2C3340] py-3.5 ${
+            isCompact ? 'justify-center px-2' : 'justify-between gap-2 px-4'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#343B48] bg-[#222630] overflow-hidden">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#2C3340] bg-[#1D222B] overflow-hidden">
               <KitsuCharacter
                 emotion={emotion}
                 preferences={{ ...characterPrefs, gentle_floating: 0 }}
-                sizePx={30}
+                sizePx={34}
               />
             </div>
             {!isCompact && (
-              <span className="font-display text-sm font-semibold tracking-tight text-[#E8F0FF] whitespace-nowrap truncate">
-                Kitsu
-              </span>
+              <div className="min-w-0">
+                <div className="font-display text-sm font-semibold tracking-tight text-[#E8F0FF] whitespace-nowrap truncate">
+                  Kitsu
+                </div>
+                <div className="text-[11px] text-[#8F9BAD] whitespace-nowrap truncate">
+                  AI Companion
+                </div>
+              </div>
             )}
           </div>
 
@@ -120,7 +133,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             <button
               type="button"
               onClick={onCloseMobile}
-              className="rounded-lg p-1.5 text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
+              className="rounded-lg p-1.5 text-[#8F9BAD] hover:bg-[#1D222B] hover:text-[#E8F0FF] cursor-pointer shrink-0"
               aria-label="Close navigation"
             >
               <X className="h-4 w-4" />
@@ -130,7 +143,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
               <button
                 type="button"
                 onClick={toggleCollapsed}
-                className="hidden md:inline-flex rounded-lg p-1.5 text-[#929DAD] hover:bg-[#222630] hover:text-[#E8F0FF] transition-colors cursor-pointer shrink-0"
+                className="hidden md:inline-flex rounded-lg p-1.5 text-[#8F9BAD] hover:bg-[#1D222B] hover:text-[#E8F0FF] transition-colors cursor-pointer shrink-0"
                 title="Collapse sidebar"
                 aria-label="Collapse sidebar"
               >
@@ -140,54 +153,76 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
           )}
         </div>
 
-        {/* Navigation Links */}
+        {/* 6 Primary Navigation Items */}
         <nav
-          className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5"
+          className="flex-1 space-y-1.5 overflow-y-auto px-3 py-4"
           aria-label="Primary Navigation"
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = page === item.id;
+            const countHint = getCountHint(item.id);
+
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleNavClick(item.id)}
-                title={isCompact ? item.label : undefined}
-                className={`flex w-full items-center rounded-lg py-2 text-[13px] font-medium transition-colors duration-150 whitespace-nowrap cursor-pointer ${
-                  isCompact ? 'justify-center px-2' : 'gap-2.5 px-3'
+                title={isCompact ? `${item.label} · ${item.subtitle}` : undefined}
+                className={`group flex w-full items-center rounded-xl py-2.5 text-left transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                  isCompact ? 'justify-center px-2' : 'justify-between gap-2.5 px-3'
                 } ${
                   active
-                    ? 'bg-[#2B3240] text-[#E8F0FF]'
-                    : 'text-[#929DAD] hover:bg-[#222630] hover:text-[#E8F0FF]'
+                    ? 'bg-[#223552] text-[#E8F0FF]'
+                    : 'text-[#929DAD] hover:bg-[#1D222B] hover:text-[#E8F0FF]'
                 }`}
               >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    active ? 'text-[#368BFF]' : 'text-[#929DAD]'
-                  }`}
-                />
-                {!isCompact && <span className="truncate">{item.label}</span>}
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon
+                    className={`h-[18px] w-[18px] shrink-0 transition-colors ${
+                      active ? 'text-[#5BA2FF]' : 'text-[#8F9BAD] group-hover:text-[#E8F0FF]'
+                    }`}
+                  />
+                  {!isCompact && (
+                    <span className="min-w-0">
+                      <span className="block text-[13px] font-medium leading-tight truncate">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`block text-[11px] leading-tight mt-0.5 truncate ${
+                          active ? 'text-[#A9C7F5]' : 'text-[#6F7B8F]'
+                        }`}
+                      >
+                        {item.subtitle}
+                      </span>
+                    </span>
+                  )}
+                </span>
+
+                {!isCompact && countHint !== null && (
+                  <span className="font-mono text-[11px] text-[#8F9BAD] tabular-nums shrink-0">
+                    {countHint}
+                  </span>
+                )}
               </button>
             );
           })}
         </nav>
 
-        {/* Bottom: Relationship Level, User Profile & Controls */}
-        <div className="border-t border-[#343B48] p-2.5 space-y-2.5">
-          {/* Relationship Level */}
+        {/* Bottom Compact Companion Footer */}
+        <div className="border-t border-[#2C3340] p-3 space-y-2.5">
           {!isCompact ? (
-            <div className="rounded-lg bg-[#222630] border border-[#343B48] px-3 py-2">
+            <div className="rounded-xl bg-[#1D222B] border border-[#2C3340] px-3 py-2.5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#E8F0FF]">
                   <Heart className="h-3.5 w-3.5 text-[#368BFF] shrink-0" />
                   <span>Bond Lv. {relationship.level}</span>
                 </span>
-                <span className="font-mono text-[11px] text-[#929DAD] tabular-nums">
+                <span className="font-mono text-[11px] text-[#8F9BAD] tabular-nums">
                   {relationship.progressPct}%
                 </span>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#2B3240]">
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#2B3240]">
                 <div
                   className="h-full rounded-full bg-[#368BFF] transition-[width] duration-300"
                   style={{ width: `${relationship.progressPct}%` }}
@@ -196,7 +231,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             </div>
           ) : (
             <div
-              className="flex flex-col items-center justify-center rounded-lg bg-[#222630] border border-[#343B48] py-1.5 text-[11px] font-mono text-[#E8F0FF] tabular-nums"
+              className="flex flex-col items-center justify-center rounded-xl bg-[#1D222B] border border-[#2C3340] py-1.5 text-[11px] font-mono text-[#E8F0FF] tabular-nums"
               title={`Relationship Level ${relationship.level} (${relationship.progressPct}%)`}
             >
               <Heart className="h-3.5 w-3.5 text-[#368BFF] mb-0.5" />
@@ -204,42 +239,46 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             </div>
           )}
 
-          {/* Floating Kitsu Launcher */}
+          {!isCompact && (
+            <div className="flex">
+              <PWAInstallButton />
+            </div>
+          )}
+
           <button
             type="button"
             onClick={handleToggleFloating}
             title={floatingOverlayOpen ? 'Hide Floating Kitsu' : 'Floating Kitsu'}
-            className={`flex w-full items-center justify-center gap-2 rounded-lg border py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
               isCompact ? 'px-2' : 'px-3'
             } ${
               floatingOverlayOpen
-                ? 'border-[#368BFF]/60 bg-[#2B3240] text-[#5BA2FF]'
-                : 'border-[#343B48] bg-[#222630] text-[#E8F0FF] hover:bg-[#2B3240]'
+                ? 'border-[#368BFF]/60 bg-[#223552] text-[#5BA2FF]'
+                : 'border-[#2C3340] bg-[#1D222B] text-[#E8F0FF] hover:bg-[#252B37]'
             }`}
           >
             <PictureInPicture2 className="h-3.5 w-3.5 shrink-0" />
             {!isCompact && <span>{floatingOverlayOpen ? 'Hide Floating' : 'Floating Kitsu'}</span>}
           </button>
 
-          {/* User Profile & Expand Trigger when collapsed */}
           <div
-            className={`flex items-center pt-1 ${
+            className={`flex items-center pt-0.5 ${
               isCompact ? 'flex-col gap-2' : 'justify-between gap-2 px-1'
             }`}
           >
             <div
               className={`flex items-center min-w-0 ${isCompact ? 'justify-center' : 'gap-2.5'}`}
-              title="Desktop Companion Profile"
+              title="Companion Profile"
             >
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#343B48] bg-[#2B3240] text-[#E8F0FF]">
-                <User className="h-3.5 w-3.5 text-[#929DAD]" />
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#1D222B] text-[#E8F0FF]">
+                <User className="h-3.5 w-3.5 text-[#8F9BAD]" />
               </div>
               {!isCompact && (
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-[#E8F0FF] truncate">
                     Companion User
                   </div>
-                  <div className="text-[11px] text-[#929DAD] truncate">
+                  <div className="text-[11px] text-[#8F9BAD] truncate">
                     {relationship.title}
                   </div>
                 </div>
@@ -250,7 +289,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
               <button
                 type="button"
                 onClick={toggleCollapsed}
-                className="hidden md:inline-flex rounded-lg p-1.5 text-[#929DAD] hover:bg-[#222630] hover:text-[#E8F0FF] transition-colors cursor-pointer"
+                className="hidden md:inline-flex rounded-lg p-1.5 text-[#8F9BAD] hover:bg-[#1D222B] hover:text-[#E8F0FF] transition-colors cursor-pointer"
                 title="Expand sidebar"
                 aria-label="Expand sidebar"
               >

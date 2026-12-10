@@ -12,14 +12,24 @@ export type KitsuEmotion =
 
 export type NavPage =
   | 'dashboard'
-  | 'chat'
-  | 'pc_control'
-  | 'history'
+  | 'chats'
+  | 'tools'
   | 'memory'
-  | 'studio'
-  | 'voice'
-  | 'providers'
+  | 'character'
   | 'settings';
+
+export type ChatsHubTab = 'chat' | 'history';
+export type ToolsHubTab = 'games' | 'pc_control' | 'todo';
+export type CharacterHubTab = 'look' | 'voice';
+export type SettingsHubTab = 'general' | 'api';
+
+export interface TodoTaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  priority?: 'normal' | 'high';
+  createdAt?: string;
+}
 
 export type MemoryCategory =
   | 'user_preferences'

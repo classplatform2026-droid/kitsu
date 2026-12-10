@@ -10,6 +10,8 @@ interface DashboardBottomBarProps {
   relationship: RelationshipStats;
   recognitionLang: string;
   onSendMessage: (message: string) => void;
+  onUserInteraction?: () => void;
+  onRecordingChange?: (recording: boolean) => void;
 }
 
 export function DashboardBottomBar({
@@ -19,6 +21,8 @@ export function DashboardBottomBar({
   relationship,
   recognitionLang,
   onSendMessage,
+  onUserInteraction,
+  onRecordingChange,
 }: DashboardBottomBarProps) {
   const [input, setInput] = useState('');
   const [isRecording, setIsRecording] = useState(false);
@@ -32,15 +36,21 @@ export function DashboardBottomBar({
   const memProgress =
     memoriesCount > 0 ? Math.min(100, Math.round((enabledMemoriesCount / memoriesCount) * 100)) : 8;
 
+  const setRecordingState = (next: boolean) => {
+    setIsRecording(next);
+    onRecordingChange?.(next);
+  };
+
   const toggleMic = () => {
+    onUserInteraction?.();
     if (isRecording) {
       stopRecRef.current?.();
       stopRecRef.current = null;
-      setIsRecording(false);
+      setRecordingState(false);
       return;
     }
     setMicError(null);
-    setIsRecording(true);
+    setRecordingState(true);
     const stop = startSpeechRecognition({
       lang: recognitionLang || 'en-US',
       onInterimOrFinal: (text) => {
@@ -48,14 +58,14 @@ export function DashboardBottomBar({
       },
       onError: (err) => {
         setMicError(err);
-        setIsRecording(false);
+        setRecordingState(false);
       },
       onEnd: () => {
-        setIsRecording(false);
+        setRecordingState(false);
       },
     });
     if (!stop) {
-      setIsRecording(false);
+      setRecordingState(false);
     } else {
       stopRecRef.current = stop;
     }
@@ -65,6 +75,7 @@ export function DashboardBottomBar({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    onUserInteraction?.();
     try {
       const text = await file.text();
       setAttachment({
@@ -83,6 +94,7 @@ export function DashboardBottomBar({
     e.preventDefault();
     const text = input.trim();
     if (!text && !attachment) return;
+    onUserInteraction?.();
 
     const fullPrompt = attachment
       ? `${text ? `${text}\n\n` : ''}Attached file (${attachment.name}):\n\`\`\`\n${attachment.content}\n\`\`\``
@@ -170,7 +182,7 @@ export function DashboardBottomBar({
           <button
             type="button"
             onClick={toggleMic}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+            className={`flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
               isRecording
                 ? 'border-[#F06D78] bg-[#F06D78]/20 text-[#F06D78]'
                 : 'border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF] hover:bg-[#2B3240]'
@@ -184,7 +196,7 @@ export function DashboardBottomBar({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF] hover:bg-[#2B3240] transition-colors cursor-pointer"
+            className="flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF] hover:bg-[#2B3240] transition-colors cursor-pointer"
             title="Attach text or code file"
             aria-label="Attach file"
           >
@@ -201,15 +213,19 @@ export function DashboardBottomBar({
           <input
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onFocus={() => onUserInteraction?.()}
+            onChange={(e) => {
+              onUserInteraction?.();
+              setInput(e.target.value);
+            }}
             placeholder="Message Kitsu in English, বাংলা, or Banglish..."
-            className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#929DAD]/65 focus:border-[#368BFF] focus:outline-none"
+            className="min-w-0 flex-1 h-11 sm:h-9 rounded-lg border border-[#343B48] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#929DAD]/65 focus:border-[#368BFF] focus:outline-none"
           />
 
           <button
             type="submit"
             disabled={!input.trim() && !attachment}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex h-11 sm:h-9 items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Send className="h-3.5 w-3.5 shrink-0" />
             <span>Send</span>

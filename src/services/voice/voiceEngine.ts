@@ -92,7 +92,7 @@ let activeRafId: number | null = null;
 let activeOnEndCallback: (() => void) | null = null;
 let activePlaybackToken = 0;
 
-function getOrCreateAudioContext(): AudioContext | null {
+export function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   const AudioCtx =
     window.AudioContext ||
@@ -208,7 +208,7 @@ function getEmotionGainScale(emotion: KitsuEmotion, expressive: boolean): number
   }
 }
 
-function createVocalMasteringGraph(
+export function createVocalMasteringGraph(
   ctx: AudioContext,
   settings: VoiceSettingsState,
   emotion: KitsuEmotion = 'neutral'
@@ -295,7 +295,7 @@ function createVocalMasteringGraph(
   return { inputNode: highpass, analyser };
 }
 
-function getEmotionPitchOffsetCents(emotion: KitsuEmotion, expressive: boolean): number {
+export function getEmotionPitchOffsetCents(emotion: KitsuEmotion, expressive: boolean): number {
   if (!expressive) return 0;
   switch (emotion) {
     case 'happy':
@@ -320,7 +320,7 @@ function getEmotionPitchOffsetCents(emotion: KitsuEmotion, expressive: boolean):
   }
 }
 
-function decodePcm16LeToFloat32(bytes: Uint8Array): Float32Array {
+export function decodePcm16LeToFloat32(bytes: Uint8Array): Float32Array {
   const sampleCount = Math.floor(bytes.length / 2);
   const floats = new Float32Array(sampleCount);
   const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);

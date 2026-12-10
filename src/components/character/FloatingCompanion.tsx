@@ -26,11 +26,14 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     emotion,
     setEmotion,
     isSpeaking,
+    isLiveVoiceActive,
     mouthLevel,
     characterPrefs,
     updateCharacterPrefs,
     setPage,
     setFloatingOverlayOpen,
+    autonomousState,
+    notifyUserInteraction,
   } = useKitsu();
 
   const [pos, setPos] = useState({
@@ -46,7 +49,6 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
-  const idleTimerRef = useRef<number | null>(null);
   const wheelSaveTimerRef = useRef<number | null>(null);
   const clickTimestampsRef = useRef<number[]>([]);
   const petTrackerRef = useRef<{ lastX: number; reversals: number; lastDir: number; lastPetAt: number }>({
@@ -74,17 +76,8 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }, ms);
   };
 
-  const resetIdleSleepTimer = () => {
-    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
-    idleTimerRef.current = window.setTimeout(() => {
-      setEmotion('sleepy', { persistent: true });
-    }, 45000);
-  };
-
   useEffect(() => {
-    resetIdleSleepTimer();
     return () => {
-      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
       if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
     };
@@ -143,7 +136,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    resetIdleSleepTimer();
+    notifyUserInteraction();
     if (e.button !== 0 || mode !== 'overlay') return;
     draggingRef.current = {
       active: true,
@@ -222,15 +215,15 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   };
 
   const handleHoverWake = () => {
-    resetIdleSleepTimer();
-    if (emotion === 'sleepy') {
+    notifyUserInteraction();
+    if (emotion === 'sleepy' || autonomousState.activity === 'nap') {
       setEmotion('surprised', { durationMs: 2200 });
       showBubble('Oh! I am awake!');
     }
   };
 
   const handleClick = () => {
-    resetIdleSleepTimer();
+    notifyUserInteraction();
     if (draggingRef.current.moved) return;
 
     const now = Date.now();
@@ -254,7 +247,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     if (mode === 'electron-window' && window.kitsuDesktop?.openMainWindow) {
       window.kitsuDesktop.openMainWindow();
     } else {
-      setPage('chat');
+      setPage('chats');
       showBubble('Opening chat!');
     }
   };
@@ -329,13 +322,28 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         )}
 
         <KitsuCharacter
-          emotion={emotion}
+          emotion={
+            !isDragging &&
+            !isSpeaking &&
+            !isLiveVoiceActive &&
+            emotion === 'neutral' &&
+            autonomousState.activity !== 'idle'
+              ? autonomousState.emotion
+              : emotion
+          }
           preferences={characterPrefs}
           isSpeaking={isSpeaking}
+          isListening={isLiveVoiceActive}
           mouthLevel={mouthLevel}
           sizePx={size}
           gazeOffset={gazeOffset}
           externalTilt={dragTilt}
+          autonomousActivity={
+            !isDragging && !isSpeaking && !isLiveVoiceActive && emotion === 'neutral'
+              ? autonomousState.activity
+              : 'idle'
+          }
+          activityFacing={autonomousState.facing}
           isDragging={isDragging}
           onInteractClick={handleClick}
           onInteractDoubleClick={handleDoubleClick}

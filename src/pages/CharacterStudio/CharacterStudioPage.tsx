@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Sparkles, Volume2 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import type { IdleMicroAction } from '../../components/character/KitsuTail';
+import type {
+  ActiveMiniActivityId,
+  AutonomousActivityId,
+} from '../../services/activity/autonomousActivityScheduler';
 import { useKitsu } from '../../store/KitsuContext';
 import type { KitsuEmotion } from '../../types/kitsu';
 
@@ -25,6 +29,22 @@ const SPECIAL_ACTIONS: Array<{ id: Exclude<IdleMicroAction, 'none'>; label: stri
   { id: 'stretch', label: 'Cozy Stretch' },
 ];
 
+const MINI_ACTIVITIES: Array<{
+  id: ActiveMiniActivityId;
+  label: string;
+  emotion: KitsuEmotion;
+}> = [
+  { id: 'nap', label: 'Little Nap', emotion: 'sleepy' },
+  { id: 'walk_room', label: 'Walk Room', emotion: 'happy' },
+  { id: 'play_tails', label: 'Fox Tail Play', emotion: 'excited' },
+  { id: 'sit_relax', label: 'Sit & Look', emotion: 'neutral' },
+  { id: 'read_book', label: 'Read Book', emotion: 'thinking' },
+  { id: 'play_magic_orb', label: 'Magic Orb', emotion: 'excited' },
+  { id: 'random_expression', label: 'Cute Moods', emotion: 'shy' },
+  { id: 'stretch_yawn', label: 'Stretch & Yawn', emotion: 'sleepy' },
+  { id: 'seek_attention', label: 'Seek Attention', emotion: 'caring' },
+];
+
 export function CharacterStudioPage() {
   const {
     emotion,
@@ -34,15 +54,23 @@ export function CharacterStudioPage() {
     mouthLevel,
     characterPrefs,
     updateCharacterPrefs,
+    autonomousEnabled,
+    setAutonomousEnabled,
+    triggerAutonomousActivityPreview,
   } = useKitsu();
 
   const [studioAction, setStudioAction] = useState<IdleMicroAction>('none');
+  const [previewActivity, setPreviewActivity] = useState<AutonomousActivityId>('idle');
   const actionTimerRef = useRef<number | null>(null);
+  const activityTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (actionTimerRef.current) {
         window.clearTimeout(actionTimerRef.current);
+      }
+      if (activityTimerRef.current) {
+        window.clearTimeout(activityTimerRef.current);
       }
     };
   }, []);
@@ -51,10 +79,27 @@ export function CharacterStudioPage() {
     if (actionTimerRef.current) {
       window.clearTimeout(actionTimerRef.current);
     }
+    setPreviewActivity('idle');
     setStudioAction(action);
     actionTimerRef.current = window.setTimeout(() => {
       setStudioAction('none');
     }, 2400);
+  };
+
+  const triggerActivityPreview = (item: {
+    id: ActiveMiniActivityId;
+    emotion: KitsuEmotion;
+  }) => {
+    if (activityTimerRef.current) {
+      window.clearTimeout(activityTimerRef.current);
+    }
+    setStudioAction('none');
+    setPreviewActivity(item.id);
+    setEmotion(item.emotion, { durationMs: 4200 });
+    triggerAutonomousActivityPreview(item.id);
+    activityTimerRef.current = window.setTimeout(() => {
+      setPreviewActivity('idle');
+    }, 4500);
   };
 
   const togglePref = (
@@ -71,7 +116,9 @@ export function CharacterStudioPage() {
 
   const resetDefaults = () => {
     setStudioAction('none');
+    setPreviewActivity('idle');
     setEmotion('neutral', { persistent: true });
+    setAutonomousEnabled(true);
     void updateCharacterPrefs({
       character_size: 1.0,
       floating_size: 180,
@@ -113,6 +160,7 @@ export function CharacterStudioPage() {
             isSpeaking={isSpeaking}
             mouthLevel={mouthLevel}
             externalAction={studioAction}
+            autonomousActivity={previewActivity}
             onInteractClick={() => setEmotion('excited', { persistent: true })}
           />
         </div>
@@ -154,7 +202,10 @@ export function CharacterStudioPage() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setEmotion(item.id, { persistent: true })}
+                  onClick={() => {
+                    setPreviewActivity('idle');
+                    setEmotion(item.id, { persistent: true });
+                  }}
                   className={`rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer ${
                     active
                       ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
@@ -163,6 +214,51 @@ export function CharacterStudioPage() {
                 >
                   <div className="text-xs font-semibold">{item.label}</div>
                   <div className="mt-0.5 text-[10px] opacity-80">{item.hint}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Autonomous Mini Activities Preview */}
+        <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                Autonomous Mini Activities
+              </h3>
+              <p className="mt-0.5 text-xs text-[#8F9BAD]">
+                Preview Kitsu&apos;s local idle behaviors and props (uses zero AI requests).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAutonomousEnabled(!autonomousEnabled)}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                autonomousEnabled
+                  ? 'border-[#42C98A]/60 bg-[#42C98A]/10 text-[#42C98A]'
+                  : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
+              }`}
+            >
+              {autonomousEnabled ? 'Autonomous Life: Enabled' : 'Autonomous Life: Paused'}
+            </button>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {MINI_ACTIVITIES.map((item) => {
+              const active = previewActivity === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => triggerActivityPreview(item)}
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                      : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                  }`}
+                >
+                  {item.label}
                 </button>
               );
             })}

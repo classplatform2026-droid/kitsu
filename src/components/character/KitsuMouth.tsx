@@ -5,11 +5,17 @@ interface KitsuMouthProps {
   emotion: KitsuEmotion;
   isSpeaking?: boolean;
   mouthLevel?: number;
+  isYawning?: boolean;
 }
 
 const MOUTH_CENTER = { x: 124, y: 136.5 };
 
-export function KitsuMouth({ emotion, isSpeaking, mouthLevel }: KitsuMouthProps) {
+export function KitsuMouth({
+  emotion,
+  isSpeaking,
+  mouthLevel,
+  isYawning = false,
+}: KitsuMouthProps) {
   const hasLiveAudio = typeof mouthLevel === 'number' && mouthLevel > 0.015;
   const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.05 : undefined;
   const openX = hasLiveAudio ? 1.06 - Math.min(1, mouthLevel) * 0.16 : undefined;
@@ -43,6 +49,22 @@ export function KitsuMouth({ emotion, isSpeaking, mouthLevel }: KitsuMouthProps)
             <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
               <ellipse cx="124" cy="136.5" rx="5.8" ry="4.8" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
               <path d="M 120.5 138.5 Q 124 136 127.5 138.5 Q 124 141 120.5 138.5 Z" fill="#F06D78" />
+            </g>
+          </motion.g>
+        </g>
+      ) : isYawning ? (
+        <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
+          <motion.g
+            style={{ transformOrigin: '0px 0px' }}
+            animate={{
+              scaleY: [0.35, 1.28, 1.38, 0.42],
+              scaleX: [0.85, 1.05, 1.02, 0.85],
+            }}
+            transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+          >
+            <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
+              <ellipse cx="124" cy="136.5" rx="5.5" ry="5.8" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
+              <path d="M 120.8 139 Q 124 136.5 127.2 139 Q 124 141.5 120.8 139 Z" fill="#F06D78" />
             </g>
           </motion.g>
         </g>

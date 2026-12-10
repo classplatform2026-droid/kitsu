@@ -2,15 +2,13 @@ import { useEffect, useState } from 'react';
 import { FloatingCompanion } from './components/character/FloatingCompanion';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
-import { CharacterStudioPage } from './pages/CharacterStudio/CharacterStudioPage';
-import { ChatPage } from './pages/Chat/ChatPage';
+import { OfflineBanner } from './components/pwa/OfflineBanner';
+import { CharacterHubPage } from './pages/Character/CharacterHubPage';
+import { ChatsHubPage } from './pages/Chats/ChatsHubPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
-import { HistoryPage } from './pages/History/HistoryPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
-import { PcControlPage } from './pages/PcControl/PcControlPage';
-import { ProvidersPage } from './pages/Providers/ProvidersPage';
-import { SettingsPage } from './pages/Settings/SettingsPage';
-import { VoicePage } from './pages/Voice/VoicePage';
+import { SettingsHubPage } from './pages/Settings/SettingsHubPage';
+import { ToolsHubPage } from './pages/Tools/ToolsHubPage';
 import { KitsuProvider, useKitsu } from './store/KitsuContext';
 
 function MainShell() {
@@ -18,12 +16,13 @@ function MainShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[#111318] text-[#E8F0FF]">
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-[#111318] text-[#E8F0FF]">
       <Sidebar mobileOpen={mobileNavOpen} onCloseMobile={() => setMobileNavOpen(false)} />
 
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         <TopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+        <OfflineBanner />
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-4 md:p-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center text-sm text-[#8F9BAD]">
               Loading Kitsu workspace...
@@ -31,14 +30,11 @@ function MainShell() {
           ) : (
             <>
               {page === 'dashboard' && <DashboardPage />}
-              {page === 'chat' && <ChatPage />}
-              {page === 'pc_control' && <PcControlPage />}
-              {page === 'history' && <HistoryPage />}
+              {page === 'chats' && <ChatsHubPage />}
+              {page === 'tools' && <ToolsHubPage />}
               {page === 'memory' && <MemoryPage />}
-              {page === 'studio' && <CharacterStudioPage />}
-              {page === 'voice' && <VoicePage />}
-              {page === 'providers' && <ProvidersPage />}
-              {page === 'settings' && <SettingsPage />}
+              {page === 'character' && <CharacterHubPage />}
+              {page === 'settings' && <SettingsHubPage />}
             </>
           )}
         </main>

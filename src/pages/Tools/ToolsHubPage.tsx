@@ -1,0 +1,81 @@
+import { CheckSquare, Gamepad2, Monitor } from 'lucide-react';
+import { useKitsu } from '../../store/KitsuContext';
+import { GamesPage } from '../Games/GamesPage';
+import { PcControlPage } from '../PcControl/PcControlPage';
+import { TodoListPanel } from './TodoListPanel';
+
+export function ToolsHubPage() {
+  const { toolsTab, setToolsTab, gameMemory, tasks } = useKitsu();
+  const pendingTasksCount = tasks.filter((t) => !t.done).length;
+
+  return (
+    <div className="mx-auto flex max-w-6xl flex-col gap-5">
+      {/* Unified Tools Segmented Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[#2C3340] bg-[#161A22] p-1"
+          role="tablist"
+          aria-label="Tools sections"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'games'}
+            onClick={() => setToolsTab('games')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'games'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Gamepad2 className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Mini Games</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'pc_control'}
+            onClick={() => setToolsTab('pc_control')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'pc_control'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Monitor className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>PC Control</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'todo'}
+            onClick={() => setToolsTab('todo')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'todo'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>To-Do List</span>
+            {pendingTasksCount > 0 && (
+              <span className="font-mono text-[11px] text-[#8F9BAD] tabular-nums">
+                {pendingTasksCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="text-xs text-[#8F9BAD] tabular-nums">
+          Game Score: {gameMemory.totalScore} · Pending Tasks: {pendingTasksCount}
+        </div>
+      </div>
+
+      {toolsTab === 'games' && <GamesPage />}
+      {toolsTab === 'pc_control' && <PcControlPage />}
+      {toolsTab === 'todo' && <TodoListPanel />}
+    </div>
+  );
+}
