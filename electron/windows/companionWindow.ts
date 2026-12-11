@@ -99,6 +99,7 @@ export function resizeCompanionWindow(
 export function createCompanionWindow(params: {
   appUrl: string;
   preloadPath: string;
+  icon?: Electron.NativeImage | string;
   initialX?: number;
   initialY?: number;
   size?: number;
@@ -135,6 +136,7 @@ export function createCompanionWindow(params: {
     maxHeight: initialBounds.height,
     x: initialBounds.x,
     y: initialBounds.y,
+    icon: params.icon,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -154,6 +156,8 @@ export function createCompanionWindow(params: {
       backgroundThrottling: false,
     },
   });
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   if (alwaysOnTop) {
     win.setAlwaysOnTop(true, 'screen-saver');

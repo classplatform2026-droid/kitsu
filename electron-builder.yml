@@ -1,6 +1,7 @@
 appId: com.kitsu.desktop.assistant
 productName: Kitsu Desktop Assistant
 copyright: Copyright © 2026 Kitsu Desktop Assistant
+npmRebuild: false
 directories:
   output: release
   buildResources: assets
@@ -13,6 +14,7 @@ asarUnpack:
   - node_modules/onnxruntime-node/**/*
   - node_modules/sharp/**/*
 win:
+  icon: assets/icon.png
   target:
     - target: nsis
       arch:

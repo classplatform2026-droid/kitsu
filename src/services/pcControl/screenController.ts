@@ -49,11 +49,31 @@ export async function captureLocalScreenshot(): Promise<{
       const script = `
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public class KitsuDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+[KitsuDpi]::SetProcessDPIAware() | Out-Null
 $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$bmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
+$outBmp = $bmp
+if ($bounds.Width -gt 1920) {
+  $scale = 1920.0 / $bounds.Width
+  $targetW = 1920
+  $targetH = [int][Math]::Round($bounds.Height * $scale)
+  $scaled = New-Object System.Drawing.Bitmap $targetW, $targetH
+  $sg = [System.Drawing.Graphics]::FromImage($scaled)
+  $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $sg.DrawImage($bmp, 0, 0, $targetW, $targetH)
+  $sg.Dispose()
+  $outBmp = $scaled
+}
+$outBmp.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)
+if ($outBmp -ne $bmp) { $outBmp.Dispose() }
 $g.Dispose()
 $bmp.Dispose()
 @{ width = $bounds.Width; height = $bounds.Height } | ConvertTo-Json -Compress

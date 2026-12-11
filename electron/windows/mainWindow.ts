@@ -1,9 +1,11 @@
 import path from 'node:path';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, shell } from 'electron';
+import type { NativeImage } from 'electron';
 
 export function createMainWindow(params: {
   appUrl: string;
   preloadPath: string;
+  icon?: NativeImage | string;
   shouldMinimizeToTray: () => boolean;
   isQuitting: () => boolean;
 }): BrowserWindow {
@@ -14,6 +16,7 @@ export function createMainWindow(params: {
     minHeight: 680,
     backgroundColor: '#111318',
     title: 'Kitsu Desktop Assistant',
+    icon: params.icon,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.resolve(params.preloadPath),
@@ -21,6 +24,13 @@ export function createMainWindow(params: {
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
   });
 
   void win.loadURL(params.appUrl);

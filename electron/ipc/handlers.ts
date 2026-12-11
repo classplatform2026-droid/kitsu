@@ -4,6 +4,7 @@ import type { BrowserWindow } from 'electron';
 export function registerIpcHandlers(params: {
   serverUrl?: string;
   getMainWindow: () => BrowserWindow | null;
+  ensureMainWindow?: (page?: string) => BrowserWindow | null;
   getCompanionWindow: () => BrowserWindow | null;
   getCompanionSize: () => number;
   getAlwaysOnTop: () => boolean;
@@ -15,19 +16,51 @@ export function registerIpcHandlers(params: {
   saveCompanionPosition: (x: number, y: number) => void;
   quitApp: () => void;
 }): void {
-  const openMainWindow = (page?: string) => {
-    const win = params.getMainWindow();
-    if (!win || win.isDestroyed()) return;
+  const openMainWindow = (page?: string): BrowserWindow | null => {
+    const win = params.ensureMainWindow ? params.ensureMainWindow(page) : params.getMainWindow();
+    if (!win || win.isDestroyed()) return null;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
     if (typeof page === 'string' && page) {
-      win.webContents.send('kitsu:navigate-page', page);
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', () => {
+          if (!win.isDestroyed()) win.webContents.send('kitsu:navigate-page', page);
+        });
+      } else {
+        win.webContents.send('kitsu:navigate-page', page);
+      }
     }
+    return win;
   };
 
   ipcMain.on('kitsu:open-main', (_event, page?: string) => {
     openMainWindow(page);
+  });
+
+  ipcMain.on('kitsu:open-main-chat-prompt', (_event, prompt: string) => {
+    const safePrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1200) : '';
+    const win = openMainWindow('chats');
+    if (win && !win.isDestroyed() && safePrompt) {
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', () => {
+          if (!win.isDestroyed()) win.webContents.send('kitsu:chat-prompt', safePrompt);
+        });
+      } else {
+        win.webContents.send('kitsu:chat-prompt', safePrompt);
+      }
+    }
+  });
+
+  ipcMain.on('kitsu:start-break-timer', (_event, seconds: number) => {
+    const safeSecs =
+      typeof seconds === 'number' && Number.isFinite(seconds)
+        ? Math.max(60, Math.min(3600, Math.round(seconds)))
+        : 300;
+    const win = params.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('kitsu:start-break-timer', safeSecs);
+    }
   });
 
   ipcMain.on('kitsu:toggle-companion', (_event, show?: boolean) => {

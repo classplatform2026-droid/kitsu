@@ -16,6 +16,7 @@ import { KitsuProvider, useKitsu } from './store/KitsuContext';
 function MainShell() {
   const { page, floatingOverlayOpen, isLoading } = useKitsu();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron);
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[#111318] text-[#E8F0FF]">
@@ -42,7 +43,7 @@ function MainShell() {
         </main>
       </div>
 
-      {floatingOverlayOpen && <FloatingCompanion mode="overlay" />}
+      {floatingOverlayOpen && !isElectronDesktop && <FloatingCompanion mode="overlay" />}
       <PhoneMicModal />
     </div>
   );

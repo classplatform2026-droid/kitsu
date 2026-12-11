@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, session } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, session } from 'electron';
+import type { Tray } from 'electron';
 import { registerIpcHandlers } from './ipc/handlers';
-import { createSystemTray } from './tray';
+import { createSystemTray, resolveAppIconImage } from './tray';
 import {
   clampCompanionSize,
   createCompanionWindow,
@@ -12,6 +13,9 @@ import {
 } from './windows/companionWindow';
 import { createMainWindow } from './windows/mainWindow';
 
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.kitsu.desktop.assistant');
+}
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const gotLock = app.requestSingleInstanceLock();
@@ -27,8 +31,10 @@ interface EmbeddedServerHandle {
 
 let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
 let embeddedServer: EmbeddedServerHandle | null = null;
 let isQuitting = false;
+let minimizeToTray = true;
 
 function resolveDistDir(): string {
   const candidates = [
@@ -155,7 +161,7 @@ void app.whenReady().then(async () => {
     process.env.KITSU_SERVER_URL = activeServerUrl;
 
     const trustedOrigin = new URL(activeServerUrl).origin;
-    const mediaPerms = new Set(['media', 'audioCapture', 'microphone']);
+    const mediaPerms = new Set(['media', 'audioCapture', 'microphone', 'display-capture']);
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
       const url = webContents.getURL();
       const isLocalOrigin = url.startsWith(trustedOrigin);
@@ -164,10 +170,28 @@ void app.whenReady().then(async () => {
     session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
       return requestingOrigin === trustedOrigin && mediaPerms.has(permission);
     });
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      const url = request.frame?.url || '';
+      if (!url.startsWith(trustedOrigin)) {
+        callback({});
+        return;
+      }
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen'] });
+        if (sources.length > 0) {
+          callback({ video: sources[0] });
+          return;
+        }
+      } catch {
+        // fall through
+      }
+      callback({});
+    });
 
     const prefs = await fetchCharacterPrefs(activeServerUrl);
     const preloadPath = path.join(__dirname, 'preload.cjs');
-    let minimizeToTray = prefs.minimize_to_tray;
+    const appIcon = resolveAppIconImage();
+    minimizeToTray = prefs.minimize_to_tray;
     let alwaysOnTop = true;
     let latestX = prefs.floating_x;
     let latestY = prefs.floating_y;
@@ -217,6 +241,7 @@ void app.whenReady().then(async () => {
       const win = createCompanionWindow({
         appUrl: activeServerUrl,
         preloadPath,
+        icon: appIcon,
         initialX: latestX,
         initialY: latestY,
         size: latestSize,
@@ -244,12 +269,27 @@ void app.whenReady().then(async () => {
       return win;
     };
 
-    mainWindow = createMainWindow({
-      appUrl: activeServerUrl,
-      preloadPath,
-      shouldMinimizeToTray: () => minimizeToTray,
-      isQuitting: () => isQuitting,
-    });
+    const ensureMainWindow = (): BrowserWindow | null => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        return mainWindow;
+      }
+      const win = createMainWindow({
+        appUrl: activeServerUrl,
+        preloadPath,
+        icon: appIcon,
+        shouldMinimizeToTray: () => minimizeToTray,
+        isQuitting: () => isQuitting,
+      });
+      win.on('closed', () => {
+        if (mainWindow === win) {
+          mainWindow = null;
+        }
+      });
+      mainWindow = win;
+      return win;
+    };
+
+    ensureMainWindow();
 
     if (prefs.floating_enabled === 1) {
       spawnCompanionWindow();
@@ -291,6 +331,7 @@ void app.whenReady().then(async () => {
     registerIpcHandlers({
       serverUrl: activeServerUrl,
       getMainWindow: () => mainWindow,
+      ensureMainWindow: () => ensureMainWindow(),
       getCompanionWindow: () => companionWindow,
       getCompanionSize: () => latestSize,
       getAlwaysOnTop: () => alwaysOnTop,
@@ -353,12 +394,13 @@ void app.whenReady().then(async () => {
       },
     });
 
-    createSystemTray({
+    appTray = createSystemTray({
       onOpenMain: () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
+        const win = ensureMainWindow();
+        if (win && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore();
+          win.show();
+          win.focus();
         }
       },
       onToggleCompanion: () => toggleCompanion(),
@@ -377,6 +419,10 @@ void app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  if (appTray && !appTray.isDestroyed()) {
+    appTray.destroy();
+    appTray = null;
+  }
   if (embeddedServer) {
     const serverToClose = embeddedServer;
     embeddedServer = null;
@@ -385,7 +431,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && isQuitting) {
+  if (process.platform !== 'darwin' && (isQuitting || !minimizeToTray)) {
     app.quit();
   }
 });

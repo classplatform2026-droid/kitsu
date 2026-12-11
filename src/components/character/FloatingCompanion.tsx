@@ -607,13 +607,16 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
                   type="button"
                   onClick={() => {
                     const summary = activeScreenCard.answer.slice(0, 260);
+                    const prompt = `এই স্ক্রিন ব্যাখ্যার ওপর ভিত্তি করে আমার সাথে চালিয়ে কথা বলো: ${summary}`;
                     setShowAssistCard(false);
                     if (mode === 'electron-window') {
-                      window.kitsuDesktop?.openMainChat?.();
+                      if (window.kitsuDesktop?.openMainChatWithPrompt) {
+                        window.kitsuDesktop.openMainChatWithPrompt(prompt);
+                      } else {
+                        window.kitsuDesktop?.openMainChat?.();
+                      }
                     } else {
-                      launchChatWithPrompt(
-                        `এই স্ক্রিন ব্যাখ্যার ওপর ভিত্তি করে আমার সাথে চালিয়ে কথা বলো: ${summary}`
-                      );
+                      launchChatWithPrompt(prompt);
                     }
                   }}
                   className="inline-flex items-center gap-1 rounded bg-[#368BFF] px-2 py-0.5 text-[10px] font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"

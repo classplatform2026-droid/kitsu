@@ -83,7 +83,11 @@ interface KitsuElectronBridge {
   isElectron: boolean;
   openMainWindow?: (page?: NavPage) => void;
   openMainChat?: () => void;
+  openMainChatWithPrompt?: (prompt: string) => void;
   onNavigatePage?: (cb: (page: string) => void) => () => void;
+  onChatPrompt?: (cb: (prompt: string) => void) => () => void;
+  startBreakTimerInMain?: (seconds: number) => void;
+  onStartBreakTimer?: (cb: (seconds: number) => void) => () => void;
   toggleCompanion?: (show?: boolean) => void;
   hideCompanion?: () => void;
   getCompanionVisibility?: () => Promise<boolean>;
@@ -558,6 +562,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const pageRef = useRef(page);
   const toolsTabRef = useRef(toolsTab);
   const gameMemoryRef = useRef(gameMemory);
+  const startBreakTimerRef = useRef<(seconds: number) => void>(() => {});
   const pendingGameInviteRef = useRef(pendingGameInvite);
   const activeConversationIdRef = useRef(activeConversationId);
   const liveSessionRef = useRef<KitsuLiveVoiceSession | null>(null);
@@ -846,6 +851,22 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
               setChatsTab('chat');
             }
             setPage(nextPage as NavPage);
+          })
+        );
+      }
+      if (bridge.onChatPrompt) {
+        cleanups.push(
+          bridge.onChatPrompt((prompt) => {
+            setPendingChatPrompt(prompt);
+            setChatsTab('chat');
+            setPage('chats');
+          })
+        );
+      }
+      if (bridge.onStartBreakTimer) {
+        cleanups.push(
+          bridge.onStartBreakTimer((secs) => {
+            startBreakTimerRef.current(secs);
           })
         );
       }
@@ -2405,6 +2426,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     [setEmotion]
   );
 
+  startBreakTimerRef.current = (secs: number) => {
+    selectTimerPreset('break', secs, 'Cozy Break');
+    startTimer();
+    setActiveQuickActionTab('timer');
+    setEmotion('happy', { durationMs: 3600 });
+  };
+
   const handleProactiveAction = useCallback(
     (action: ProactiveCheckInAction) => {
       dismissProactiveCheckIn();
@@ -2414,6 +2442,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
       if (action.kind === 'start_break_timer') {
         const secs = Math.max(60, Number(action.payload) || 300);
+        if (isCompanionWindow && window.kitsuDesktop?.startBreakTimerInMain) {
+          window.kitsuDesktop.startBreakTimerInMain(secs);
+        }
         selectTimerPreset('break', secs, 'Cozy Break');
         startTimer();
         setActiveQuickActionTab('timer');
@@ -2422,8 +2453,12 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
       if (action.kind === 'open_chat_prompt') {
         const prompt = action.payload || 'একটু গল্প করো আমার সাথে!';
-        if (isCompanionWindow && window.kitsuDesktop?.openMainChat) {
-          window.kitsuDesktop.openMainChat();
+        if (isCompanionWindow) {
+          if (window.kitsuDesktop?.openMainChatWithPrompt) {
+            window.kitsuDesktop.openMainChatWithPrompt(prompt);
+          } else {
+            window.kitsuDesktop?.openMainChat?.();
+          }
           return;
         }
         setPendingChatPrompt(prompt);

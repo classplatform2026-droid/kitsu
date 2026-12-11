@@ -48,6 +48,13 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
     ipcRenderer.send('kitsu:open-main', safePage);
   },
   openMainChat: () => ipcRenderer.send('kitsu:open-main', 'chats'),
+  openMainChatWithPrompt: (prompt: string) => {
+    if (typeof prompt === 'string' && prompt.trim().length > 0) {
+      ipcRenderer.send('kitsu:open-main-chat-prompt', prompt.trim().slice(0, 1200));
+    } else {
+      ipcRenderer.send('kitsu:open-main', 'chats');
+    }
+  },
   onNavigatePage: (callback: (page: string) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, page: string) => {
       if (typeof page === 'string' && ALLOWED_PAGES.has(page)) {
@@ -57,6 +64,35 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
     ipcRenderer.on('kitsu:navigate-page', listener);
     return () => {
       ipcRenderer.removeListener('kitsu:navigate-page', listener);
+    };
+  },
+  onChatPrompt: (callback: (prompt: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, prompt: string) => {
+      if (typeof prompt === 'string' && prompt.trim().length > 0) {
+        callback(prompt);
+      }
+    };
+    ipcRenderer.on('kitsu:chat-prompt', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:chat-prompt', listener);
+    };
+  },
+  startBreakTimerInMain: (seconds: number) => {
+    const safeSecs =
+      typeof seconds === 'number' && Number.isFinite(seconds)
+        ? Math.max(60, Math.min(3600, Math.round(seconds)))
+        : 300;
+    ipcRenderer.send('kitsu:start-break-timer', safeSecs);
+  },
+  onStartBreakTimer: (callback: (seconds: number) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, seconds: number) => {
+      if (typeof seconds === 'number' && Number.isFinite(seconds)) {
+        callback(Math.max(60, Math.min(3600, Math.round(seconds))));
+      }
+    };
+    ipcRenderer.on('kitsu:start-break-timer', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:start-break-timer', listener);
     };
   },
   toggleCompanion: (show?: boolean) =>

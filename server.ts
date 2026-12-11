@@ -148,8 +148,10 @@ export interface StartedKitsuServer {
 }
 
 function resolveDistDir(): string {
+  const localDir = typeof __dirname !== 'undefined' ? __dirname : process.cwd();
   const candidates = [
     process.env.KITSU_DIST_DIR,
+    path.resolve(localDir, '..', 'dist'),
     path.resolve(process.cwd(), 'dist'),
   ].filter((v): v is string => Boolean(v && v.trim()));
 
@@ -1686,6 +1688,9 @@ export async function startServer(options?: {
         closeDb();
         resolve();
       });
+      if (typeof httpServer.closeAllConnections === 'function') {
+        httpServer.closeAllConnections();
+      }
     });
   };
 
