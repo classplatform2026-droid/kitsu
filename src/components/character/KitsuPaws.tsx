@@ -30,6 +30,10 @@ export function KitsuPaws({
   const isWalking = autonomousActivity === 'walk_room';
   const isReading = autonomousActivity === 'read_book';
   const isOrbPlay = autonomousActivity === 'play_magic_orb';
+  const isMusic = autonomousActivity === 'listen_music';
+  const isCoding = autonomousActivity === 'coding_buddy';
+  const isGaming = autonomousActivity === 'gaming_cheer';
+  const isTea = autonomousActivity === 'cozy_tea';
   const isSeeking = autonomousActivity === 'seek_attention' || gameReaction === 'invited';
   const isStretching = microAction === 'stretch' || autonomousActivity === 'stretch_yawn';
   const isNapping = autonomousActivity === 'nap';
@@ -48,29 +52,37 @@ export function KitsuPaws({
           ? { rotate: [-36, -40, -36] }
           : isStretching
             ? { rotate: [0, 38, 44, 0] }
-            : isReading
-              ? { rotate: [-28, -25, -28] }
-              : isOrbPlay
-                ? { rotate: [-36, -18, -36] }
-                : isWalking
-                  ? { rotate: [-14, 16, -14] }
-                  : isSeeking
-                    ? { rotate: [16, 24, 16] }
-                    : isNapping
-                      ? { rotate: [-12, -10, -12] }
-                      : microAction === 'happy_wag'
-                        ? { rotate: [12, 28, 12] }
-                        : emotion === 'excited'
-                          ? { rotate: [20, 42, 20] }
-                          : emotion === 'happy' || emotion === 'caring'
-                            ? { rotate: [10, 24, 10] }
-                            : emotion === 'shy'
-                              ? { rotate: [-15, -20, -15] }
-                              : emotion === 'thinking'
-                                ? { rotate: [-34, -38, -34] }
-                                : emotion === 'surprised'
-                                  ? { rotate: [24, 30, 24] }
-                                  : { rotate: [0, 3.5, 0] };
+            : isCoding
+              ? { rotate: [-20, -31, -20] }
+              : isGaming
+                ? { rotate: [-26, -19, -26] }
+                : isTea
+                  ? { rotate: [-27, -23, -27] }
+                  : isMusic
+                    ? { rotate: [10, 26, 10] }
+                    : isReading
+                      ? { rotate: [-28, -25, -28] }
+                      : isOrbPlay
+                        ? { rotate: [-36, -18, -36] }
+                        : isWalking
+                          ? { rotate: [-14, 16, -14] }
+                          : isSeeking
+                            ? { rotate: [16, 24, 16] }
+                            : isNapping
+                              ? { rotate: [-12, -10, -12] }
+                              : microAction === 'happy_wag'
+                                ? { rotate: [12, 28, 12] }
+                                : emotion === 'excited'
+                                  ? { rotate: [20, 42, 20] }
+                                  : emotion === 'happy' || emotion === 'caring'
+                                    ? { rotate: [10, 24, 10] }
+                                    : emotion === 'shy'
+                                      ? { rotate: [-15, -20, -15] }
+                                      : emotion === 'thinking'
+                                        ? { rotate: [-34, -38, -34] }
+                                        : emotion === 'surprised'
+                                          ? { rotate: [24, 30, 24] }
+                                          : { rotate: [0, 3.5, 0] };
 
   const rightArmAnim = isCelebrating
     ? { rotate: [-32, -54, -32] }
@@ -82,43 +94,57 @@ export function KitsuPaws({
           ? { rotate: [6, 10, 6] }
           : isStretching
             ? { rotate: [0, -38, -44, 0] }
-            : isReading
-              ? { rotate: [28, 25, 28] }
-              : isOrbPlay
-                ? { rotate: [36, 18, 36] }
-                : isWalking
-                  ? { rotate: [-14, 16, -14] }
-                  : isSeeking
-                    ? { rotate: [-48, -74, -48] }
-                    : isNapping
-                      ? { rotate: [12, 10, 12] }
-                      : microAction === 'happy_wag'
-                        ? { rotate: [-12, -28, -12] }
-                        : emotion === 'excited'
-                          ? { rotate: [-20, -42, -20] }
-                          : emotion === 'happy' || emotion === 'caring'
-                            ? { rotate: [-10, -24, -10] }
-                            : emotion === 'shy'
-                              ? { rotate: [15, 20, 15] }
-                              : emotion === 'surprised'
-                                ? { rotate: [-24, -30, -24] }
-                                : { rotate: [0, -3.5, 0] };
+            : isCoding
+              ? { rotate: [31, 20, 31] }
+              : isGaming
+                ? { rotate: [26, 19, 26] }
+                : isTea
+                  ? { rotate: [27, 23, 27] }
+                  : isMusic
+                    ? { rotate: [-10, -26, -10] }
+                    : isReading
+                      ? { rotate: [28, 25, 28] }
+                      : isOrbPlay
+                        ? { rotate: [36, 18, 36] }
+                        : isWalking
+                          ? { rotate: [-14, 16, -14] }
+                          : isSeeking
+                            ? { rotate: [-48, -74, -48] }
+                            : isNapping
+                              ? { rotate: [12, 10, 12] }
+                              : microAction === 'happy_wag'
+                                ? { rotate: [-12, -28, -12] }
+                                : emotion === 'excited'
+                                  ? { rotate: [-20, -42, -20] }
+                                  : emotion === 'happy' || emotion === 'caring'
+                                    ? { rotate: [-10, -24, -10] }
+                                    : emotion === 'shy'
+                                      ? { rotate: [15, 20, 15] }
+                                      : emotion === 'surprised'
+                                        ? { rotate: [-24, -30, -24] }
+                                        : { rotate: [0, -3.5, 0] };
 
   const armDuration = isCelebrating
     ? 0.48 / Math.max(0.3, speed)
-    : isTeasing
-      ? 0.62 / Math.max(0.3, speed)
-      : isLosing
-        ? 1.4 / Math.max(0.3, speed)
-        : isStretching
-          ? 2.1 / Math.max(0.3, speed)
-          : isWalking
-            ? walkDur
-            : isSeeking || isOrbPlay
-              ? 0.72 / Math.max(0.3, speed)
-              : emotion === 'excited' || emotion === 'happy' || microAction === 'happy_wag'
-                ? dur
-                : 2.5 / Math.max(0.3, speed);
+    : isCoding
+      ? 0.38 / Math.max(0.3, speed)
+      : isGaming
+        ? 0.52 / Math.max(0.3, speed)
+        : isMusic
+          ? 0.68 / Math.max(0.3, speed)
+          : isTeasing
+            ? 0.62 / Math.max(0.3, speed)
+            : isLosing
+              ? 1.4 / Math.max(0.3, speed)
+              : isStretching
+                ? 2.1 / Math.max(0.3, speed)
+                : isWalking
+                  ? walkDur
+                  : isSeeking || isOrbPlay
+                    ? 0.72 / Math.max(0.3, speed)
+                    : emotion === 'excited' || emotion === 'happy' || microAction === 'happy_wag'
+                      ? dur
+                      : 2.5 / Math.max(0.3, speed);
 
   return (
     <g>

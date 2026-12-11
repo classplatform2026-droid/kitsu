@@ -48,6 +48,7 @@ import {
   unlockTimerAudio,
 } from '../utils/alertSound';
 import { setClientWorkbenchSnapshot } from '../utils/clientTime';
+import { captureBrowserScreenFrame } from '../utils/screenCaptureClient';
 import type {
   AIProviderConfig,
   AppSettings,
@@ -55,14 +56,19 @@ import type {
   CharacterHubTab,
   CharacterPreferences,
   ChatsHubTab,
+  CompanionContextSnapshot,
   Conversation,
   CountdownTimerState,
   KitsuEmotion,
   MemoryItem,
   NavPage,
   PcControlCommandResponse,
+  ProactiveCheckInAction,
+  ProactiveCheckInPayload,
   QuickActionCommandResult,
   QuickActionToolId,
+  ScreenAssistRequest,
+  ScreenAssistResponse,
   SettingsHubTab,
   StickyNoteColor,
   StickyNoteItem,
@@ -75,15 +81,41 @@ import type {
 
 interface KitsuElectronBridge {
   isElectron: boolean;
-  openMainWindow?: () => void;
+  openMainWindow?: (page?: NavPage) => void;
+  openMainChat?: () => void;
+  onNavigatePage?: (cb: (page: string) => void) => () => void;
   toggleCompanion?: (show?: boolean) => void;
   hideCompanion?: () => void;
+  getCompanionVisibility?: () => Promise<boolean>;
+  onCompanionVisibilityChange?: (cb: (visible: boolean) => void) => () => void;
+  getCompanionBounds?: () => { x: number; y: number; width: number; height: number } | null;
+  moveCompanion?: (x: number, y: number) => void;
+  resizeCompanion?: (size: number) => void;
+  showCompanionMenu?: (opts?: { currentSize?: number }) => void;
+  onCompanionAction?: (
+    cb: (action: { type: 'cheer' | 'size' | 'screen_help'; size?: number }) => void
+  ) => () => void;
   quitApp?: () => void;
   syncEmotion?: (emotion: KitsuEmotion) => void;
   onEmotionUpdate?: (cb: (emotion: KitsuEmotion) => void) => () => void;
+  syncCharacterPrefs?: (prefs: Partial<CharacterPreferences>) => void;
+  onCharacterPrefsUpdate?: (cb: (prefs: Partial<CharacterPreferences>) => void) => () => void;
+  syncVoiceState?: (state: {
+    isSpeaking: boolean;
+    isLiveVoiceActive: boolean;
+    mouthLevel: number;
+  }) => void;
+  onVoiceStateUpdate?: (
+    cb: (state: {
+      isSpeaking: boolean;
+      isLiveVoiceActive: boolean;
+      mouthLevel: number;
+    }) => void
+  ) => () => void;
   saveCompanionPosition?: (x: number, y: number) => void;
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
+  setMinimizeToTray?: (enabled: boolean) => void;
   memory?: {
     getDiagnostics: () => Promise<unknown>;
     search: (query: string) => Promise<unknown>;
@@ -355,11 +387,23 @@ interface KitsuContextValue {
         } | null>)
       | null
   ) => void;
+  // App/Music Context, Proactive Check-In & Screen-Aware Vision Companion
+  companionContext: CompanionContextSnapshot | null;
+  proactiveCheckIn: ProactiveCheckInPayload | null;
+  dismissProactiveCheckIn: () => void;
+  handleProactiveAction: (action: ProactiveCheckInAction) => void;
+  isScreenAssisting: boolean;
+  lastScreenAssist: ScreenAssistResponse | null;
+  clearLastScreenAssist: () => void;
+  runScreenAssist: (options?: ScreenAssistRequest) => Promise<ScreenAssistResponse>;
 }
 
 const KitsuContext = createContext<KitsuContextValue | null>(null);
 
 export function KitsuProvider({ children }: { children: React.ReactNode }) {
+  const isCompanionWindow =
+    typeof window !== 'undefined' && window.location.hash === '#companion';
+  const [syncedLiveVoiceActive, setSyncedLiveVoiceActive] = useState(false);
   const [page, setPage] = useState<NavPage>('dashboard');
   const [chatsTab, setChatsTab] = useState<ChatsHubTab>('chat');
   const [toolsTab, setToolsTab] = useState<ToolsHubTab>('games');
@@ -483,9 +527,22 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [gameReaction, setGameReaction] = useState<GameReactionState>('idle');
   const [pendingGameInvite, setPendingGameInvite] = useState<GameInvitation | null>(null);
 
+  // Interactive Context, Proactive Check-In & Screen-Aware Vision State
+  const [companionContext, setCompanionContext] = useState<CompanionContextSnapshot | null>(null);
+  const [proactiveCheckIn, setProactiveCheckIn] = useState<ProactiveCheckInPayload | null>(null);
+  const [isScreenAssisting, setIsScreenAssisting] = useState(false);
+  const [lastScreenAssist, setLastScreenAssist] = useState<ScreenAssistResponse | null>(null);
+
   const emotionResetTimer = useRef<number | null>(null);
   const gameReactionResetTimer = useRef<number | null>(null);
   const inviteAutoDismissTimer = useRef<number | null>(null);
+  const sessionStartAtRef = useRef<number>(Date.now());
+  const lastProactiveAtRef = useRef<number>(0);
+  const lastProactiveReasonRef = useRef<string | null>(null);
+  const prevTimerStatusRef = useRef(timerState.status);
+  const proactiveAutoDismissTimer = useRef<number | null>(null);
+  const proactiveCheckInRef = useRef(proactiveCheckIn);
+  proactiveCheckInRef.current = proactiveCheckIn;
   const gameVoiceHandlerRef = useRef<
     | ((transcript: string) => Promise<{
         handled: boolean;
@@ -730,10 +787,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshAll();
     const timer = window.setTimeout(() => {
-      setEmotion('neutral', { persistent: true });
+      if (isCompanionWindow) {
+        setEmotionState('neutral');
+      } else {
+        setEmotion('neutral', { persistent: true });
+      }
     }, 2800);
     return () => window.clearTimeout(timer);
-  }, [refreshAll, setEmotion]);
+  }, [isCompanionWindow, refreshAll, setEmotion]);
 
   useEffect(() => {
     if (isOnline && isUsingOfflineCache) {
@@ -744,11 +805,69 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   }, [isOnline, isUsingOfflineCache, refreshAll, syncOfflineQueue]);
 
   useEffect(() => {
-    if (!window.kitsuDesktop?.onEmotionUpdate) return;
-    return window.kitsuDesktop.onEmotionUpdate((em) => {
-      setEmotionState(em);
-    });
-  }, []);
+    const cleanups: Array<() => void> = [];
+    const bridge = window.kitsuDesktop;
+    if (!bridge) return;
+
+    if (bridge.onEmotionUpdate) {
+      cleanups.push(
+        bridge.onEmotionUpdate((em) => {
+          setEmotionState(em);
+        })
+      );
+    }
+
+    if (bridge.onCharacterPrefsUpdate) {
+      cleanups.push(
+        bridge.onCharacterPrefsUpdate((updates) => {
+          const next = { ...characterPrefsRef.current, ...updates };
+          characterPrefsRef.current = next;
+          setCharacterPrefs(next);
+          void cacheWorkspaceSnapshot({ characterPrefs: next });
+        })
+      );
+    }
+
+    if (isCompanionWindow && bridge.onVoiceStateUpdate) {
+      cleanups.push(
+        bridge.onVoiceStateUpdate((voiceState) => {
+          setIsSpeaking(voiceState.isSpeaking);
+          setSyncedLiveVoiceActive(voiceState.isLiveVoiceActive);
+          setMouthLevel(voiceState.mouthLevel);
+        })
+      );
+    }
+
+    if (!isCompanionWindow) {
+      if (bridge.onNavigatePage) {
+        cleanups.push(
+          bridge.onNavigatePage((nextPage) => {
+            if (nextPage === 'chats') {
+              setChatsTab('chat');
+            }
+            setPage(nextPage as NavPage);
+          })
+        );
+      }
+      if (bridge.onCompanionVisibilityChange) {
+        cleanups.push(
+          bridge.onCompanionVisibilityChange((visible) => {
+            setFloatingOverlayOpen(visible);
+          })
+        );
+      }
+      if (bridge.getCompanionVisibility) {
+        void bridge
+          .getCompanionVisibility()
+          .then((visible) => setFloatingOverlayOpen(Boolean(visible)))
+          .catch(() => {});
+      }
+    }
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [isCompanionWindow]);
 
   const updateCharacterPrefs = useCallback(
     async (updates: Partial<CharacterPreferences>) => {
@@ -756,6 +875,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       const optimistic = { ...characterPrefsRef.current, ...updates };
       characterPrefsRef.current = optimistic;
       setCharacterPrefs((prev) => ({ ...prev, ...updates }));
+      window.kitsuDesktop?.syncCharacterPrefs?.(updates);
       await cacheWorkspaceSnapshot({ characterPrefs: optimistic });
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -786,6 +906,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       await cacheWorkspaceSnapshot({ settings: optimistic });
       if (typeof updates.start_with_windows === 'boolean') {
         window.kitsuDesktop?.setStartWithWindows?.(updates.start_with_windows);
+      }
+      if (typeof updates.minimize_to_tray === 'boolean') {
+        window.kitsuDesktop?.setMinimizeToTray?.(updates.minimize_to_tray);
       }
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -1558,6 +1681,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   }, [setEmotion, speakMessage]);
 
   useEffect(() => {
+    if (isCompanionWindow) return;
     const bootTimer = window.setTimeout(() => {
       void checkDueTasksNow(true);
     }, 3500);
@@ -1573,7 +1697,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       window.clearInterval(interval);
       window.removeEventListener('focus', onFocus);
     };
-  }, [checkDueTasksNow]);
+  }, [checkDueTasksNow, isCompanionWindow]);
 
   const setEmotionRef = useRef(setEmotion);
   const refreshConversationsRef = useRef(refreshConversations);
@@ -1828,12 +1952,37 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const isLiveVoiceActive =
+  const localLiveVoiceActive =
     liveVoiceState === 'connecting' ||
     liveVoiceState === 'listening' ||
     liveVoiceState === 'thinking' ||
     liveVoiceState === 'speaking' ||
     liveVoiceState === 'interrupted';
+
+  const isLiveVoiceActive = isCompanionWindow ? syncedLiveVoiceActive : localLiveVoiceActive;
+
+  const lastVoiceSyncAtRef = useRef(0);
+  const prevVoiceFlagRef = useRef<{ speaking: boolean; live: boolean }>({
+    speaking: false,
+    live: false,
+  });
+
+  useEffect(() => {
+    if (isCompanionWindow || !window.kitsuDesktop?.syncVoiceState) return;
+    const prev = prevVoiceFlagRef.current;
+    const flagsChanged =
+      prev.speaking !== isSpeaking || prev.live !== localLiveVoiceActive;
+    const now = Date.now();
+    if (!flagsChanged && now - lastVoiceSyncAtRef.current < 55) return;
+
+    prevVoiceFlagRef.current = { speaking: isSpeaking, live: localLiveVoiceActive };
+    lastVoiceSyncAtRef.current = now;
+    window.kitsuDesktop.syncVoiceState({
+      isSpeaking,
+      isLiveVoiceActive: localLiveVoiceActive,
+      mouthLevel,
+    });
+  }, [isCompanionWindow, isSpeaking, localLiveVoiceActive, mouthLevel]);
 
   const setAutonomousEnabled = useCallback((enabled: boolean) => {
     activityControllerRef.current?.setEnabled(enabled);
@@ -2005,6 +2154,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   // Random Autonomous Game Invitations (respects cooldowns, busy states, & active tasks)
   useEffect(() => {
+    if (isCompanionWindow) return;
     // Grace delay on initial load so Kitsu never interrupts right at launch
     const bootGraceUntil = Date.now() + 60 * 1000;
     let checkTimer: number | null = null;
@@ -2082,6 +2232,290 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     setEmotion,
     setGameReactionState,
   ]);
+
+  // 1. Desktop App / Music Context Polling + In-App Context Animation Sync
+  useEffect(() => {
+    let cancelled = false;
+    const pollContext = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        const snap = await api.getCompanionContext(false);
+        if (!cancelled && snap?.ok) {
+          setCompanionContext(snap);
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    const initTimer = window.setTimeout(() => {
+      void pollContext();
+    }, 1500);
+    const interval = window.setInterval(() => {
+      void pollContext();
+    }, 18000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    const controller = activityControllerRef.current;
+    if (!controller) return;
+
+    if (timerState.status === 'running') {
+      const activity: ActiveMiniActivityId =
+        timerState.mode === 'break' || timerState.mode === 'short' ? 'cozy_tea' : 'coding_buddy';
+      controller.setExternalContextActivity(activity, {
+        label: timerState.label || (activity === 'cozy_tea' ? 'Cozy Break Timer' : 'Focus Session'),
+      });
+      return;
+    }
+
+    if (page === 'tools' && toolsTab === 'games') {
+      controller.setExternalContextActivity('gaming_cheer', {
+        label: 'Playing Mini Games',
+      });
+      return;
+    }
+
+    if (companionContext?.suggestedActivity) {
+      controller.setExternalContextActivity(companionContext.suggestedActivity, {
+        label: companionContext.vibeLabel,
+      });
+      return;
+    }
+
+    controller.setExternalContextActivity(null);
+  }, [
+    timerState.status,
+    timerState.mode,
+    timerState.label,
+    page,
+    toolsTab,
+    companionContext?.suggestedActivity,
+    companionContext?.vibeLabel,
+  ]);
+
+  const dismissProactiveCheckIn = useCallback(() => {
+    if (proactiveAutoDismissTimer.current) {
+      window.clearTimeout(proactiveAutoDismissTimer.current);
+      proactiveAutoDismissTimer.current = null;
+    }
+    setProactiveCheckIn(null);
+  }, []);
+
+  const clearLastScreenAssist = useCallback(() => {
+    setLastScreenAssist(null);
+  }, []);
+
+  const runScreenAssist = useCallback(
+    async (options?: ScreenAssistRequest): Promise<ScreenAssistResponse> => {
+      activityControllerRef.current?.interruptForUserInteraction();
+      setIsScreenAssisting(true);
+      setEmotion('thinking', { persistent: true });
+
+      const finishResult = (res: ScreenAssistResponse): ScreenAssistResponse => {
+        setLastScreenAssist(res);
+        setIsScreenAssisting(false);
+        if (res.ok) {
+          setEmotion(res.emotion || 'happy', { durationMs: 6500 });
+          if (res.savedMessages && res.savedMessages.length > 0 && res.conversationId) {
+            setActiveConversationId(res.conversationId);
+            void refreshConversationsRef.current();
+          }
+        } else {
+          setEmotion('sad', { durationMs: 3600 });
+        }
+        return res;
+      };
+
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return finishResult({
+            ok: false,
+            answer: '',
+            emotion: 'sad',
+            sourceUsed: 'browser',
+            error: 'স্ক্রিন দেখে সাহায্য করতে ইন্টারনেট সংযোগ প্রয়োজন।',
+          });
+        }
+
+        const preferDesktop = window.kitsuDesktop?.isElectron === true;
+        const firstPayload: ScreenAssistRequest = {
+          mode: options?.mode || 'explain',
+          question: options?.question,
+          source: options?.imageBase64
+            ? 'browser'
+            : options?.source || (preferDesktop ? 'desktop' : 'auto'),
+          imageBase64: options?.imageBase64,
+          mimeType: options?.mimeType,
+          windowHint: options?.windowHint,
+          conversationId: options?.conversationId,
+          saveToConversation: options?.saveToConversation,
+        };
+
+        const firstRes = await api.assistWithScreen(firstPayload);
+        if (firstRes.ok) {
+          return finishResult(firstRes);
+        }
+
+        if (firstRes.needsBrowserCapture && !options?.imageBase64) {
+          const cap = await captureBrowserScreenFrame();
+          if (!cap.ok || !cap.imageBase64) {
+            setIsScreenAssisting(false);
+            setEmotion('neutral', { persistent: true });
+            return {
+              ok: false,
+              answer: '',
+              emotion: 'neutral',
+              sourceUsed: 'browser',
+              error: cap.error || 'স্ক্রিন শেয়ার বাতিল করা হয়েছে।',
+            };
+          }
+
+          const secondRes = await api.assistWithScreen({
+            mode: options?.mode || 'explain',
+            question: options?.question,
+            source: 'browser',
+            imageBase64: cap.imageBase64,
+            mimeType: cap.mimeType,
+            windowHint: cap.windowHint,
+            conversationId: options?.conversationId,
+            saveToConversation: options?.saveToConversation,
+          });
+          return finishResult(secondRes);
+        }
+
+        return finishResult(firstRes);
+      } catch (err) {
+        return finishResult({
+          ok: false,
+          answer: '',
+          emotion: 'sad',
+          sourceUsed: 'desktop',
+          error: err instanceof Error ? err.message : 'স্ক্রিন দেখে সাহায্য করা যায়নি।',
+        });
+      }
+    },
+    [setEmotion]
+  );
+
+  const handleProactiveAction = useCallback(
+    (action: ProactiveCheckInAction) => {
+      dismissProactiveCheckIn();
+      if (action.kind === 'dismiss') {
+        setEmotion('caring', { durationMs: 2500 });
+        return;
+      }
+      if (action.kind === 'start_break_timer') {
+        const secs = Math.max(60, Number(action.payload) || 300);
+        selectTimerPreset('break', secs, 'Cozy Break');
+        startTimer();
+        setActiveQuickActionTab('timer');
+        setEmotion('happy', { durationMs: 3600 });
+        return;
+      }
+      if (action.kind === 'open_chat_prompt') {
+        const prompt = action.payload || 'একটু গল্প করো আমার সাথে!';
+        if (isCompanionWindow && window.kitsuDesktop?.openMainChat) {
+          window.kitsuDesktop.openMainChat();
+          return;
+        }
+        setPendingChatPrompt(prompt);
+        setChatsTab('chat');
+        setPage('chats');
+        return;
+      }
+      if (action.kind === 'screen_help') {
+        void runScreenAssist({
+          mode: 'explain',
+          conversationId: activeConversationIdRef.current || undefined,
+          saveToConversation: pageRef.current === 'chats',
+        });
+      }
+    },
+    [dismissProactiveCheckIn, isCompanionWindow, runScreenAssist, selectTimerPreset, setEmotion, startTimer]
+  );
+
+  // 2. Mood & Work-Aware Proactive Check-In Scheduler + Focus Timer Completion Check-In
+  useEffect(() => {
+    const triggerCheckIn = async (timerJustCompleted = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const now = Date.now();
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const busy =
+        userConversationBusy ||
+        isSpeaking ||
+        isSynthesizingVoice ||
+        isLiveVoiceActive ||
+        isLoading ||
+        isScreenAssisting;
+
+      if (!timerJustCompleted) {
+        if (hidden || busy || proactiveCheckInRef.current || pendingGameInviteRef.current) return;
+        if (now - lastProactiveAtRef.current < 8 * 60 * 1000) return;
+      }
+
+      const sessionMinutes = Math.max(1, Math.round((now - sessionStartAtRef.current) / 60000));
+      try {
+        const res = await api.getProactiveCheckIn({
+          sessionMinutes,
+          timerJustCompleted,
+          lastCheckInReason: lastProactiveReasonRef.current,
+          hour: new Date().getHours(),
+        });
+        if (!res?.checkIn) return;
+        lastProactiveAtRef.current = Date.now();
+        lastProactiveReasonRef.current = res.checkIn.reason;
+        setProactiveCheckIn(res.checkIn);
+        setEmotion(res.checkIn.emotion || 'caring', { durationMs: 5500 });
+
+        if (proactiveAutoDismissTimer.current) {
+          window.clearTimeout(proactiveAutoDismissTimer.current);
+        }
+        proactiveAutoDismissTimer.current = window.setTimeout(() => {
+          setProactiveCheckIn(null);
+        }, 32000);
+      } catch {
+        // ignore transient check-in errors
+      }
+    };
+
+    if (prevTimerStatusRef.current === 'running' && timerState.status === 'completed') {
+      void triggerCheckIn(true);
+    }
+    prevTimerStatusRef.current = timerState.status;
+
+    const interval = window.setInterval(() => {
+      void triggerCheckIn(false);
+    }, 120000);
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [
+    timerState.status,
+    userConversationBusy,
+    isSpeaking,
+    isSynthesizingVoice,
+    isLiveVoiceActive,
+    isLoading,
+    isScreenAssisting,
+    setEmotion,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (proactiveAutoDismissTimer.current) {
+        window.clearTimeout(proactiveAutoDismissTimer.current);
+      }
+    };
+  }, []);
 
   const activeProvider = providers.find((p) => p.is_active === 1) ?? providers[0] ?? null;
 
@@ -2237,6 +2671,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         rejectGameInvite,
         dismissGameInvite,
         registerGameVoiceHandler,
+        companionContext,
+        proactiveCheckIn,
+        dismissProactiveCheckIn,
+        handleProactiveAction,
+        isScreenAssisting,
+        lastScreenAssist,
+        clearLastScreenAssist,
+        runScreenAssist,
       }}
     >
       {children}

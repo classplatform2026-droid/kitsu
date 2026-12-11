@@ -587,3 +587,93 @@ export interface PcControlCommandResponse {
   data?: Record<string, unknown>;
   error?: string;
 }
+
+export type CompanionAppCategory =
+  | 'idle'
+  | 'music'
+  | 'coding'
+  | 'gaming'
+  | 'reading'
+  | 'video'
+  | 'browsing';
+
+export type ContextActivitySuggestion =
+  | 'listen_music'
+  | 'coding_buddy'
+  | 'gaming_cheer'
+  | 'read_book'
+  | 'cozy_tea';
+
+export interface CompanionContextSnapshot {
+  ok: boolean;
+  platform: string;
+  category: CompanionAppCategory;
+  appName: string | null;
+  windowTitle: string | null;
+  mediaHint: string | null;
+  batteryPct: number | null;
+  batteryCharging: boolean | null;
+  ramUsagePct: number;
+  suggestedActivity: ContextActivitySuggestion | null;
+  vibeLabel: string;
+  detectedAt: string;
+}
+
+export type ProactiveCheckInActionKind =
+  | 'start_break_timer'
+  | 'open_chat_prompt'
+  | 'screen_help'
+  | 'dismiss';
+
+export interface ProactiveCheckInAction {
+  label: string;
+  kind: ProactiveCheckInActionKind;
+  payload?: string;
+}
+
+export interface ProactiveCheckInPayload {
+  id: string;
+  reason:
+    | 'break_reminder'
+    | 'timer_done'
+    | 'preference_care'
+    | 'low_battery'
+    | 'high_ram'
+    | 'music_vibe'
+    | 'coding_buddy'
+    | 'night_care';
+  emotion: KitsuEmotion;
+  message: string;
+  actions: ProactiveCheckInAction[];
+  createdAt: string;
+}
+
+export type ScreenAssistMode = 'explain' | 'fix_error' | 'translate' | 'custom';
+
+export interface ScreenAssistRequest {
+  mode?: ScreenAssistMode;
+  question?: string;
+  source?: 'auto' | 'desktop' | 'browser';
+  imageBase64?: string;
+  mimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
+  windowHint?: string;
+  conversationId?: string;
+  saveToConversation?: boolean;
+}
+
+export interface ScreenAssistResponse {
+  ok: boolean;
+  answer: string;
+  emotion: KitsuEmotion;
+  sourceUsed: 'desktop' | 'browser';
+  activeWindowTitle?: string | null;
+  appCategory?: CompanionAppCategory;
+  model?: string;
+  tokensInput?: number;
+  tokensOutput?: number;
+  conversationId?: string;
+  savedMessages?: ChatMessage[];
+  needsBrowserCapture?: boolean;
+  error?: string;
+}
+

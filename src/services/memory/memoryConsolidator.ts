@@ -4,9 +4,15 @@ import {
   getDb,
   listMemoryTopics,
   recordMemoryAudit,
+  updateMemory,
 } from '../../../database/db.ts';
 import type { MemoryItem } from '../../types/kitsu.ts';
-import { processQueuedAiExtractions } from './memoryPipeline.ts';
+import {
+  PREFERENCE_SLOT_TITLES,
+  classifyPreferenceSlot,
+  mergeCommaList,
+  processQueuedAiExtractions,
+} from './memoryPipeline.ts';
 import {
   summarizeConversationLocal,
   summarizeLongTermLocal,
@@ -71,7 +77,95 @@ export async function runIncrementalConsolidation(options?: {
     ).run();
   }
 
-  // 2. Deduplicate near-identical active memories within the same layer (excluding working)
+  // 2a. Merge fragmented legacy/duplicate personal preference rows into canonical compact slots
+  const personalPrefRows = db
+    .prepare(
+      `SELECT id, category, memory_type, title, content, tags, importance, confidence, updated_at
+       FROM memories
+       WHERE is_archived = 0
+         AND is_enabled = 1
+         AND consent_status = 'approved'
+         AND (memory_type = 'personal' OR category = 'user_preferences')
+       ORDER BY updated_at DESC
+       LIMIT 80`
+    )
+    .all() as unknown as Array<
+    Pick<
+      MemoryItem,
+      'id' | 'category' | 'memory_type' | 'title' | 'content' | 'tags' | 'importance' | 'confidence' | 'updated_at'
+    >
+  >;
+
+  const slotPrimaryByTitle = new Map<string, (typeof personalPrefRows)[number]>();
+  const archivedIds = new Set<string>();
+  let merged = 0;
+
+  for (const row of personalPrefRows) {
+    if (row.title === 'User Name') {
+      if (slotPrimaryByTitle.has('User Name')) {
+        archivedIds.add(row.id);
+        merged += 1;
+        db.prepare('UPDATE memories SET is_archived = 1, updated_at = ? WHERE id = ?').run(
+          nowIso,
+          row.id
+        );
+        db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(row.id);
+      } else {
+        slotPrimaryByTitle.set('User Name', row);
+      }
+      continue;
+    }
+
+    const isDislike =
+      row.title === 'Dislikes & Avoid' ||
+      /\b(?:hate|dislike|opochondo|avoid|pochondo na)\b/i.test(`${row.title} ${row.content}`);
+    const canonicalTitle = PREFERENCE_SLOT_TITLES.has(row.title)
+      ? row.title
+      : classifyPreferenceSlot(`${row.title} ${row.content}`, isDislike).title;
+
+    const existingPrimary = slotPrimaryByTitle.get(canonicalTitle);
+    const cleanItems = row.content
+      .replace(/^(?:Preference|Likes?|Dislikes?|Avoid):\s*/i, '')
+      .split(/[;,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (!existingPrimary) {
+      if (row.title !== canonicalTitle && cleanItems.length > 0) {
+        const compacted = mergeCommaList('', cleanItems);
+        updateMemory(row.id, { title: canonicalTitle, content: compacted });
+        slotPrimaryByTitle.set(canonicalTitle, { ...row, title: canonicalTitle, content: compacted });
+      } else {
+        slotPrimaryByTitle.set(canonicalTitle, row);
+      }
+      continue;
+    }
+
+    if (cleanItems.length > 0) {
+      const mergedContent = mergeCommaList(existingPrimary.content, cleanItems);
+      updateMemory(existingPrimary.id, {
+        content: mergedContent,
+        importance: Math.max(existingPrimary.importance || 6, row.importance || 6),
+      });
+      existingPrimary.content = mergedContent;
+    }
+
+    archivedIds.add(row.id);
+    merged += 1;
+    db.prepare('UPDATE memories SET is_archived = 1, updated_at = ? WHERE id = ?').run(
+      nowIso,
+      row.id
+    );
+    db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(row.id);
+    createMemoryLink({
+      sourceMemoryId: existingPrimary.id,
+      targetMemoryId: row.id,
+      relationType: 'updates',
+      strength: 0.95,
+    });
+  }
+
+  // 2b. Deduplicate near-identical active memories within the same layer (excluding working)
   const active = db
     .prepare(
       `SELECT id, category, memory_type, title, content, tags,
@@ -90,9 +184,6 @@ export async function runIncrementalConsolidation(options?: {
     item: m,
     tokens: tokenize(`${m.title} ${m.content}`),
   }));
-
-  const archivedIds = new Set<string>();
-  let merged = 0;
 
   for (let i = 0; i < tokenized.length; i++) {
     const a = tokenized[i];

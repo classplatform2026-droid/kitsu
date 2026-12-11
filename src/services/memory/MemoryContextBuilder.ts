@@ -30,7 +30,32 @@ const GREETING_ONLY_RX =
   /^(?:hi|hello|hey|yo|ok|okay|k|thanks|thank you|thx|bye|good morning|good night|assalamualaikum|salam|ki khobor|kemon acho|hy|hm|hmm)[!.\s?]*$/i;
 
 const DEEP_MEMORY_QUERY_RX =
-  /\b(?:remember|memory|memories|forgot|remind|last time|earlier|previous|before|my project|who am i|what do you know|amar|mone ache|kichu mone)\b/i;
+  /\b(?:remember|memory|memories|forgot|remind|last time|earlier|previous|before|my project|who am i|what do you know|amar|mone ache|kichu mone|somporke)\b|মনে আছে|মনে রাখ|আমার সম্পর্কে|আমি কে/i;
+
+const PREFERENCE_QUERY_RX =
+  /\b(?:suggest|recommend|suggestion|favorite|favourite|prefer|like|likes|love|hate|dislike|avoid|allergy|allergic|for me|gift|eat|food|drink|dinner|lunch|breakfast|snack|coffee|tea|color|colour|song|music|playlist|movie|film|anime|series|game|hobby|book|style|amar jonno|ki khabo|khete|posondo|pochondo|opochondo|priyo|bhalo lage|valo lage|rong|khabar|gaan|khela|boi)\b|পছন্দ|অপছন্দ|প্রিয়|প্রিয়|ভালো লাগে|ভাল লাগে|খাবার|খাবো|খেতে|রঙ|রং|গান|সিনেমা|গেম|সাজেস্ট|আমার কী/i;
+
+const BILINGUAL_SYNONYMS: Array<{ rx: RegExp; expansions: string[] }> = [
+  {
+    rx: /\b(?:khabar|khabo|khete|khai|eat|meal|food|drink|hungry|dinner|lunch|breakfast)\b|খাবার|খাবো|খেতে/,
+    expansions: ['food', 'drink', 'likes'],
+  },
+  { rx: /\b(?:rong|ronge|colou?r)\b|রঙ|রং/, expansions: ['color', 'style', 'likes'] },
+  { rx: /\b(?:gaan|shuni|song|music|playlist|singer)\b|গান|শুনতে/, expansions: ['music', 'media', 'hobby'] },
+  { rx: /\b(?:cinema|movie|film|anime|natok|series|dekhi)\b|সিনেমা|মুভি|অ্যানিমে/, expansions: ['media', 'hobby', 'likes'] },
+  { rx: /\b(?:khela|game|gaming|sport|hobby|shokh)\b|গেম|খেলা|শখ/, expansions: ['hobby', 'media', 'likes'] },
+  {
+    rx: /\b(?:posondo|pochondo|posondho|priyo|bhalo|valo|favorite|favourite|like|prefer)\b|পছন্দ|প্রিয়|প্রিয়|ভালো/,
+    expansions: ['preference', 'likes', 'favorite'],
+  },
+  {
+    rx: /\b(?:opochondo|oposondo|hate|dislike|avoid|allergy|allergic)\b|অপছন্দ/,
+    expansions: ['dislike', 'avoid'],
+  },
+  { rx: /\b(?:nam|name|identity|who)\b|নাম/, expansions: ['name', 'profile'] },
+  { rx: /\b(?:reply|talk|speak|bangla|banglish|english|language)\b|বাংলা|বাংলিশ/, expansions: ['reply', 'style'] },
+  { rx: /\b(?:suggest|recommend|amar jonno|for me)\b|সাজেস্ট/, expansions: ['preference', 'likes', 'dislike'] },
+];
 
 function getCacheKey(query: string, conversationId: string | undefined, budget: number): string {
   const normalized = query.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 180);
@@ -44,6 +69,16 @@ function tokenize(text: string): Set<string> {
     .map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, ''))
     .filter((t) => t.length >= 2);
   return new Set(tokens);
+}
+
+function expandQueryTokens(rawQuery: string): Set<string> {
+  const tokens = tokenize(rawQuery);
+  for (const rule of BILINGUAL_SYNONYMS) {
+    if (rule.rx.test(rawQuery)) {
+      for (const exp of rule.expansions) tokens.add(exp);
+    }
+  }
+  return tokens;
 }
 
 function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
@@ -60,6 +95,14 @@ function daysSince(iso: string): number {
   const ms = Date.now() - new Date(iso).getTime();
   if (!Number.isFinite(ms) || ms < 0) return 0;
   return ms / (1000 * 60 * 60 * 24);
+}
+
+function compactSlotTitle(title: string): string {
+  return title
+    .replace(/^Likes:\s*/i, '')
+    .replace(/^User\s+/i, '')
+    .replace(/^Preference:\s*/i, '')
+    .trim();
 }
 
 export class MemoryContextBuilder {
@@ -86,13 +129,16 @@ export class MemoryContextBuilder {
 
     const isGreetingOnly = GREETING_ONLY_RX.test(cleanQuery);
     const isDeepMemoryQuery = DEEP_MEMORY_QUERY_RX.test(cleanQuery);
-    const queryType: BuiltMemoryContext['queryType'] = isDeepMemoryQuery
-      ? 'memory_deep'
-      : isGreetingOnly
-        ? 'greeting_skip'
-        : 'standard';
+    const isPreferenceQuery = PREFERENCE_QUERY_RX.test(cleanQuery);
 
-    // Zero-token fast path for simple acknowledgements / greetings unless standing instructions exist
+    const queryType: BuiltMemoryContext['queryType'] =
+      isDeepMemoryQuery || isPreferenceQuery
+        ? 'memory_deep'
+        : isGreetingOnly
+          ? 'greeting_skip'
+          : 'standard';
+
+    // Zero-token fast path for simple acknowledgements / greetings
     if (isGreetingOnly) {
       if (!params.skipAudit) {
         recordMemoryAudit({
@@ -113,7 +159,14 @@ export class MemoryContextBuilder {
       };
     }
 
-    const effectiveBudget = isDeepMemoryQuery ? Math.min(600, Math.round(baseBudget * 1.9)) : baseBudget;
+    // Keep standard queries extra lean; expand budget modestly only when recalling/suggesting
+    const effectiveBudget =
+      isDeepMemoryQuery
+        ? Math.min(480, Math.round(baseBudget * 1.45))
+        : isPreferenceQuery
+          ? Math.min(340, Math.round(baseBudget * 1.15))
+          : Math.min(baseBudget, 180);
+
     const revision = getMemoryRevision();
     const cacheKey = getCacheKey(cleanQuery, params.conversationId, effectiveBudget);
     const cached = contextCache.get(cacheKey);
@@ -138,10 +191,20 @@ export class MemoryContextBuilder {
     const allowedScopes = new Set(permissions.filter((p) => p.allowed === 1).map((p) => p.scope));
     const nowIso = new Date().toISOString();
 
-    // 1. Local FTS5 search
-    const ftsCandidates = searchMemoriesFts(cleanQuery, isDeepMemoryQuery ? 24 : 16);
+    // 1. Local FTS5 search + bilingual keyword hints
+    const queryTokens = expandQueryTokens(cleanQuery);
+    const ftsQueryParts = [cleanQuery];
+    for (const rule of BILINGUAL_SYNONYMS) {
+      if (rule.rx.test(cleanQuery)) {
+        ftsQueryParts.push(rule.expansions.join(' '));
+      }
+    }
+    const ftsCandidates = searchMemoriesFts(
+      ftsQueryParts.join(' '),
+      isDeepMemoryQuery || isPreferenceQuery ? 24 : 14
+    );
 
-    // 2. Always pull high-importance standing instructions, active working state for this conversation, and core profile
+    // 2. Always consider standing rules, active working focus, and core personal preferences
     const coreCandidates = db
       .prepare(
         `SELECT id, category, memory_type, title, content, tags,
@@ -157,10 +220,11 @@ export class MemoryContextBuilder {
            AND (
              category = 'important_instructions'
              OR (memory_type = 'working' AND source_conversation_id = ?)
-             OR (memory_type IN ('personal', 'long_term') AND importance >= 7)
+             OR (memory_type = 'personal' AND importance >= 6)
+             OR (memory_type = 'long_term' AND importance >= 7)
            )
          ORDER BY importance DESC, updated_at DESC
-         LIMIT 16`
+         LIMIT 20`
       )
       .all(nowIso, params.conversationId || '') as unknown as MemoryItem[];
 
@@ -194,7 +258,7 @@ export class MemoryContextBuilder {
            WHERE relation_type != 'contradicts'
              AND (source_memory_id IN (${placeholders}) OR target_memory_id IN (${placeholders}))
            ORDER BY strength DESC
-           LIMIT 10`
+           LIMIT 8`
         )
         .all(...seedIds, ...seedIds) as unknown as MemoryLink[];
 
@@ -228,8 +292,7 @@ export class MemoryContextBuilder {
       }
     }
 
-    // 4. Multi-factor ranking (relevance, importance, recency, confidence, associative link)
-    const queryTokens = tokenize(cleanQuery);
+    // 4. Multi-factor ranking (relevance, preference-intent boost, importance, recency, confidence)
     const ranked = Array.from(candidateMap.values())
       .map(({ item, ftsBoost, linkBoost }) => {
         const hayTokens = tokenize(`${item.title} ${item.content} ${item.tags} ${item.topic || ''}`);
@@ -237,106 +300,158 @@ export class MemoryContextBuilder {
         for (const t of queryTokens) {
           if (hayTokens.has(t)) overlapHits += 1;
         }
+        const isPrefOrProfile =
+          item.memory_type === 'personal' || item.category === 'user_preferences';
         const importanceScore = (item.importance ?? 5) * 0.9;
         const confidenceScore = (item.confidence ?? 0.85) * 2.0;
         const ageDays = daysSince(item.updated_at || item.created_at);
         const recencyScore = Math.max(0, 3.0 - ageDays * 0.08);
         const workingBonus =
-          item.memory_type === 'working' && item.source_conversation_id === params.conversationId ? 5.0 : 0;
-        const instructionBonus = item.category === 'important_instructions' ? 3.5 : 0;
+          item.memory_type === 'working' && item.source_conversation_id === params.conversationId
+            ? 4.0
+            : 0;
+        const instructionBonus = item.category === 'important_instructions' ? 4.0 : 0;
+        const preferenceIntentBonus =
+          isPrefOrProfile && (isPreferenceQuery || isDeepMemoryQuery)
+            ? 5.5
+            : isPrefOrProfile && (item.importance ?? 5) >= 7
+              ? 1.5
+              : 0;
         const relevanceScore = ftsBoost + overlapHits * 3.2 + linkBoost;
 
         const totalScore =
-          relevanceScore + importanceScore + confidenceScore + recencyScore + workingBonus + instructionBonus;
-        return { item, totalScore, relevanceScore, hasCoreBonus: instructionBonus > 0 || workingBonus > 0 };
+          relevanceScore +
+          importanceScore +
+          confidenceScore +
+          recencyScore +
+          workingBonus +
+          instructionBonus +
+          preferenceIntentBonus;
+
+        return {
+          item,
+          totalScore,
+          relevanceScore,
+          isPrefOrProfile,
+          hasCoreBonus: instructionBonus > 0 || workingBonus > 0 || isPrefOrProfile,
+        };
       })
-      .filter((r) => r.relevanceScore > 0 || r.hasCoreBonus || (isDeepMemoryQuery && (r.item.importance ?? 5) >= 6));
+      .filter(
+        (r) =>
+          r.relevanceScore > 0 ||
+          r.hasCoreBonus ||
+          ((isDeepMemoryQuery || isPreferenceQuery) && (r.item.importance ?? 5) >= 6)
+      );
 
     ranked.sort((a, b) => b.totalScore - a.totalScore);
 
-    // 5. Deduplicate & pack strictly inside the token budget
+    // 5. Deduplicate & pack strictly inside compact token budget (no verbose [ref:...] noise)
     const selected: MemoryItem[] = [];
     const seenTokens: Array<Set<string>> = [];
     let usedTokens = 0;
 
-    // Include compact long-term or conversation summary if relevant and budget permits
-    const summaries = db
-      .prepare(
-        `SELECT * FROM memory_summaries
-         WHERE (level = 'long_term' OR (level = 'conversation' AND scope_key = ?))
-           AND length(summary_text) > 0
-         ORDER BY level ASC, updated_at DESC
-         LIMIT 2`
-      )
-      .all(params.conversationId || '') as unknown as MemorySummary[];
+    const prefSegments: string[] = [];
+    const dislikeSegments: string[] = [];
+    const projectSegments: string[] = [];
+    const otherSegments: string[] = [];
 
-    const profileLines: string[] = [];
-    const projectLines: string[] = [];
-    const decisionLines: string[] = [];
-    const relevantLines: string[] = [];
-    const emotionLines: string[] = [];
-
-    for (const s of summaries) {
-      const sumLine = `${s.summary_text.slice(0, 180)} [ref:sum:${s.scope_key.slice(0, 8)}]`;
-      const t = estimateTokens(sumLine);
-      if (usedTokens + t <= Math.round(effectiveBudget * 0.4)) {
-        decisionLines.push(sumLine);
-        usedTokens += t;
-      }
-    }
+    const maxItems = isDeepMemoryQuery || isPreferenceQuery ? 10 : 5;
+    const prefTokenCap =
+      isDeepMemoryQuery || isPreferenceQuery
+        ? Math.round(effectiveBudget * 0.72)
+        : Math.round(effectiveBudget * 0.55);
+    let prefTokensUsed = 0;
 
     for (const entry of ranked) {
       const m = entry.item;
       const mTokens = tokenize(`${m.title} ${m.content}`);
-      const isNearDup = seenTokens.some((prev) => jaccardSimilarity(prev, mTokens) > 0.78);
+      const isNearDup = seenTokens.some((prev) => jaccardSimilarity(prev, mTokens) > 0.8);
       if (isNearDup) continue;
 
-      const compactContent = m.content.replace(/\s+/g, ' ').trim().slice(0, 150);
-      const line = `${m.title}: ${compactContent} [ref:${m.id.slice(0, 8)}]`;
-      const lineTokens = estimateTokens(line) + 4;
+      const isDislike = m.title === 'Dislikes & Avoid' || /\bdislike\b/i.test(m.tags || '');
+      const cleanLabel = compactSlotTitle(m.title);
+      const compactVal = m.content
+        .replace(/^(?:Preference|Likes?|Dislikes?|Avoid):\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, entry.isPrefOrProfile ? 130 : 120);
 
-      if (usedTokens + lineTokens > effectiveBudget && selected.length > 0) {
+      const segment =
+        m.title === 'User Name'
+          ? `Name: ${compactVal}`
+          : entry.isPrefOrProfile && !isDislike
+            ? `${cleanLabel}: ${compactVal}`
+            : isDislike
+              ? compactVal
+              : `${m.title}: ${compactVal}`;
+
+      const segTokens = estimateTokens(segment) + 2;
+
+      if (entry.isPrefOrProfile && prefTokensUsed + segTokens > prefTokenCap && prefSegments.length > 0) {
         continue;
       }
-      if (usedTokens + lineTokens > effectiveBudget + 30) {
+      if (usedTokens + segTokens > effectiveBudget && selected.length > 0) {
+        continue;
+      }
+      if (usedTokens + segTokens > effectiveBudget + 16) {
         break;
       }
 
       selected.push(m);
       seenTokens.push(mTokens);
-      usedTokens += lineTokens;
-
-      if (m.memory_type === 'personal' || m.category === 'user_preferences') {
-        profileLines.push(line);
-      } else if (m.category === 'ongoing_projects' || m.topic === 'project') {
-        projectLines.push(line);
-      } else if (m.memory_type === 'emotional') {
-        emotionLines.push(line);
-      } else {
-        relevantLines.push(line);
+      usedTokens += segTokens;
+      if (entry.isPrefOrProfile) {
+        prefTokensUsed += segTokens;
       }
 
-      if (selected.length >= (isDeepMemoryQuery ? 10 : 6)) break;
+      if (isDislike) {
+        dislikeSegments.push(segment);
+      } else if (entry.isPrefOrProfile) {
+        prefSegments.push(segment);
+      } else if (m.category === 'ongoing_projects' || m.topic === 'project') {
+        projectSegments.push(segment);
+      } else {
+        otherSegments.push(segment);
+      }
+
+      if (selected.length >= maxItems) break;
     }
 
-    const sections: string[] = [];
-    if (profileLines.length > 0) {
-      sections.push(`USER PROFILE:\n${profileLines.join('\n')}`);
-    }
-    if (projectLines.length > 0) {
-      sections.push(`ACTIVE PROJECT:\n${projectLines.join('\n')}`);
-    }
-    if (decisionLines.length > 0) {
-      sections.push(`LAST DECISION:\n${decisionLines.join('\n')}`);
-    }
-    if (emotionLines.length > 0) {
-      sections.push(`EMOTIONAL CONTEXT:\n${emotionLines.join('\n')}`);
-    }
-    if (relevantLines.length > 0) {
-      sections.push(`RELEVANT MEMORY:\n${relevantLines.join('\n')}`);
+    // Only append compact conversation summary when explicitly recalling past context and budget allows
+    if (isDeepMemoryQuery && usedTokens + 28 <= effectiveBudget) {
+      const convSummary = db
+        .prepare(
+          `SELECT summary_text FROM memory_summaries
+           WHERE level = 'conversation' AND scope_key = ? AND length(summary_text) > 0
+           ORDER BY updated_at DESC LIMIT 1`
+        )
+        .get(params.conversationId || '') as Pick<MemorySummary, 'summary_text'> | undefined;
+
+      if (convSummary?.summary_text) {
+        const sumLine = convSummary.summary_text.slice(0, 130);
+        const sumTok = estimateTokens(sumLine) + 3;
+        if (usedTokens + sumTok <= effectiveBudget) {
+          otherSegments.push(`Recent: ${sumLine}`);
+          usedTokens += sumTok;
+        }
+      }
     }
 
-    const contextText = sections.join('\n\n');
+    const lines: string[] = [];
+    if (prefSegments.length > 0) {
+      lines.push(`PREFS: ${prefSegments.join(' | ')}`);
+    }
+    if (dislikeSegments.length > 0) {
+      lines.push(`AVOID: ${dislikeSegments.join(', ')}`);
+    }
+    if (projectSegments.length > 0) {
+      lines.push(`PROJECTS: ${projectSegments.join(' | ')}`);
+    }
+    if (otherSegments.length > 0) {
+      lines.push(`CONTEXT: ${otherSegments.join(' | ')}`);
+    }
+
+    const contextText = lines.join('\n');
     const estimatedTokens = estimateTokens(contextText);
 
     if (selected.length > 0) {
@@ -360,7 +475,7 @@ export class MemoryContextBuilder {
     if (!params.skipAudit) {
       recordMemoryAudit({
         operation: 'retrieve',
-        details: { queryType, budgetTokens: effectiveBudget, summaryCount: decisionLines.length },
+        details: { queryType, budgetTokens: effectiveBudget, prefCount: prefSegments.length + dislikeSegments.length },
         retrievedCount: selected.length,
         contextTokensEst: estimatedTokens,
         cacheHit: false,

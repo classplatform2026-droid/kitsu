@@ -46,13 +46,11 @@ export function buildStructuredSystemPrompt(
   const memoryBlock = compactMemoryContext?.trim()
     ? `\n\n${compactMemoryContext.trim()}`
     : relevantMemories.length > 0
-      ? `\n\nRelevant saved memories about the user (use naturally when helpful):\n${relevantMemories
-          .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
-          .join('\n')}`
+      ? `\n\nMEMORY:\n${relevantMemories.map((m) => `- ${m.title}: ${m.content}`).join('\n')}`
       : '';
 
   const suggestionInstruction = autoSuggestMemory
-    ? `Only if the user explicitly shares a durable preference, ongoing project, or instruction worth remembering long-term (never sensitive credentials, passwords, or private tokens), you may include "suggested_memory": {"title": "...", "category": "user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved", "content": "..."}. Otherwise set "suggested_memory": null.`
+    ? `Only if the user reveals a NEW durable personal like, dislike, preference, project, or rule NOT already in MEMORY (never secrets/passwords), set "suggested_memory": {"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise comma-separated <=70 chars"}. Otherwise set "suggested_memory": null.`
     : `Always set "suggested_memory": null.`;
 
   return `${baseSystemPrompt}${memoryBlock}
@@ -79,13 +77,11 @@ export function buildFastStreamSystemPrompt(
   const memoryBlock = compactMemoryContext?.trim()
     ? `\n\n${compactMemoryContext.trim()}`
     : relevantMemories.length > 0
-      ? `\n\nRelevant saved memories:\n${relevantMemories
-          .map((m) => `- [${m.category}] ${m.title}: ${m.content}`)
-          .join('\n')}`
+      ? `\n\nMEMORY:\n${relevantMemories.map((m) => `- ${m.title}: ${m.content}`).join('\n')}`
       : '';
 
   const memRule = autoSuggestMemory
-    ? `\n- Only if the user explicitly reveals a durable personal preference, ongoing project, or standing rule (never secrets/passwords), append at the very end: [[memory:{"title":"...","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"..."}]]`
+    ? `\n- Only if the user reveals a NEW durable like, dislike, preference, project, or rule NOT already in MEMORY (never secrets/passwords), append at the very end: [[memory:{"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=70 chars"}]]`
     : '';
 
   return `${baseSystemPrompt}${memoryBlock}

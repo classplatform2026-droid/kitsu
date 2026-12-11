@@ -1,40 +1,163 @@
 import path from 'node:path';
 import { BrowserWindow, screen } from 'electron';
 
+export const MIN_COMPANION_SIZE = 80;
+export const MAX_COMPANION_SIZE = 340;
+
+export function clampCompanionSize(size: number): number {
+  if (!Number.isFinite(size)) return 180;
+  return Math.max(MIN_COMPANION_SIZE, Math.min(MAX_COMPANION_SIZE, Math.round(size)));
+}
+
+export function getCompanionWindowDimensions(characterSize: number): {
+  size: number;
+  width: number;
+  height: number;
+} {
+  const safeSize = clampCompanionSize(characterSize);
+  // Extra width & top headroom prevent clipping ears, tail, sparkles, proactive bubbles, and quick buttons
+  const width = Math.max(220, safeSize + 76);
+  const height = Math.max(248, safeSize + 128);
+  return { size: safeSize, width, height };
+}
+
+export function clampBoundsToWorkArea(
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): { x: number; y: number; width: number; height: number } {
+  const displays = screen.getAllDisplays();
+  const matching =
+    displays.find((d) => {
+      const a = d.workArea;
+      return (
+        x + width / 2 >= a.x &&
+        x + width / 2 <= a.x + a.width &&
+        y + height / 2 >= a.y &&
+        y + height / 2 <= a.y + a.height
+      );
+    }) ?? screen.getDisplayMatching({ x: Math.round(x), y: Math.round(y), width, height });
+
+  const area = matching?.workArea ?? screen.getPrimaryDisplay().workArea;
+  const maxX = Math.max(area.x, area.x + area.width - width);
+  const maxY = Math.max(area.y, area.y + area.height - height);
+
+  return {
+    x: Math.round(Math.max(area.x, Math.min(maxX, x))),
+    y: Math.round(Math.max(area.y, Math.min(maxY, y))),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+function isPointInsideAnyDisplay(x: number, y: number, width: number, height: number): boolean {
+  const displays = screen.getAllDisplays();
+  return displays.some((d) => {
+    const a = d.bounds;
+    const overlapX = Math.min(x + width, a.x + a.width) - Math.max(x, a.x);
+    const overlapY = Math.min(y + height, a.y + a.height) - Math.max(y, a.y);
+    return overlapX >= Math.min(48, width * 0.4) && overlapY >= Math.min(48, height * 0.4);
+  });
+}
+
+export function moveCompanionWindow(
+  win: BrowserWindow,
+  x: number,
+  y: number
+): { x: number; y: number; width: number; height: number } | null {
+  if (win.isDestroyed()) return null;
+  const current = win.getBounds();
+  const clamped = clampBoundsToWorkArea(x, y, current.width, current.height);
+  win.setBounds(clamped);
+  return clamped;
+}
+
+export function resizeCompanionWindow(
+  win: BrowserWindow,
+  characterSize: number
+): { x: number; y: number; width: number; height: number; size: number } | null {
+  if (win.isDestroyed()) return null;
+  const { size, width: nextW, height: nextH } = getCompanionWindowDimensions(characterSize);
+  const current = win.getBounds();
+
+  const centeredX = current.x + (current.width - nextW) / 2;
+  const centeredY = current.y + (current.height - nextH) / 2;
+  const clamped = clampBoundsToWorkArea(centeredX, centeredY, nextW, nextH);
+
+  // On Windows, non-resizable frameless windows ignore setSize/setBounds unless toggled temporarily
+  const wasResizable = win.isResizable();
+  if (!wasResizable) win.setResizable(true);
+  win.setMinimumSize(nextW, nextH);
+  win.setMaximumSize(nextW, nextH);
+  win.setBounds(clamped);
+  win.setResizable(false);
+
+  return { ...clamped, size };
+}
+
 export function createCompanionWindow(params: {
   appUrl: string;
   preloadPath: string;
   initialX?: number;
   initialY?: number;
   size?: number;
+  alwaysOnTop?: boolean;
   onMoveEnd: (x: number, y: number) => void;
 }): BrowserWindow {
-  const display = screen.getPrimaryDisplay();
-  const winSize = Math.max(160, Math.min(340, (params.size ?? 180) + 60));
-  const defaultX = display.workArea.x + display.workArea.width - winSize - 32;
-  const defaultY = display.workArea.y + display.workArea.height - winSize - 32;
+  const { width, height } = getCompanionWindowDimensions(params.size ?? 180);
+  const primary = screen.getPrimaryDisplay();
+  const defaultX = primary.workArea.x + primary.workArea.width - width - 32;
+  const defaultY = primary.workArea.y + primary.workArea.height - height - 32;
 
-  const x = typeof params.initialX === 'number' && params.initialX > 0 ? params.initialX : defaultX;
-  const y = typeof params.initialY === 'number' && params.initialY > 0 ? params.initialY : defaultY;
+  const hasSavedCoords =
+    typeof params.initialX === 'number' &&
+    Number.isFinite(params.initialX) &&
+    typeof params.initialY === 'number' &&
+    Number.isFinite(params.initialY) &&
+    isPointInsideAnyDisplay(params.initialX, params.initialY, width, height);
+
+  const initialBounds = clampBoundsToWorkArea(
+    hasSavedCoords ? params.initialX! : defaultX,
+    hasSavedCoords ? params.initialY! : defaultY,
+    width,
+    height
+  );
+
+  const alwaysOnTop = params.alwaysOnTop !== false;
 
   const win = new BrowserWindow({
-    width: winSize,
-    height: winSize,
-    x,
-    y,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    minWidth: initialBounds.width,
+    minHeight: initialBounds.height,
+    maxWidth: initialBounds.width,
+    maxHeight: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
     frame: false,
     transparent: true,
-    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop,
     skipTaskbar: true,
     resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
     hasShadow: false,
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.resolve(params.preloadPath),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
+
+  if (alwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver');
+  }
 
   const companionUrl = params.appUrl.includes('#')
     ? params.appUrl
@@ -43,8 +166,9 @@ export function createCompanionWindow(params: {
   void win.loadURL(companionUrl);
 
   win.on('moved', () => {
-    const [nx, ny] = win.getPosition();
-    params.onMoveEnd(nx, ny);
+    if (win.isDestroyed()) return;
+    const bounds = win.getBounds();
+    params.onMoveEnd(bounds.x, bounds.y);
   });
 
   return win;

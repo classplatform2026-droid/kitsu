@@ -73,6 +73,8 @@ export function ChatPage() {
     setUserConversationBusy,
     applyQuickActionCommand,
     notifyPcAction,
+    isScreenAssisting,
+    runScreenAssist,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -90,6 +92,7 @@ export function ChatPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [screenModeBarOpen, setScreenModeBarOpen] = useState(false);
   const [pcActionsByMsgId, setPcActionsByMsgId] = useState<Record<string, PcControlCommandResponse>>({});
   const [quickActionsByMsgId, setQuickActionsByMsgId] = useState<
     Record<string, QuickActionCommandResult>
@@ -251,6 +254,9 @@ export function ChatPage() {
             setEmotion(payload.emotion, { durationMs: 6000 });
             if (payload.suggested_memory) {
               setSuggestedMemory(payload.suggested_memory);
+            }
+            if (payload.memory_saved) {
+              void refreshMemories();
             }
             if (autoSpeakRef.current) {
               void speakMessage(payload.message.content, payload.emotion);
@@ -424,6 +430,46 @@ export function ChatPage() {
       setErrorMsg(err instanceof Error ? err.message : 'PC action confirmation failed.');
     } finally {
       setConfirmingMsgId(null);
+    }
+  };
+
+  const handleChatScreenHelp = async (mode: 'explain' | 'fix_error' | 'translate' | 'custom') => {
+    if (isStreaming || isScreenAssisting) return;
+    notifyUserInteraction();
+    setScreenModeBarOpen(false);
+    if (!isOnline) {
+      setErrorMsg('Offline Mode: Screen analysis requires an internet connection.');
+      return;
+    }
+    if (autoSpeakRef.current) {
+      unlockAudioContext();
+    }
+    stopVoicePlayback();
+    setErrorMsg(null);
+
+    const typedQuestion = input.trim();
+    const convId = await ensureConversation();
+    const res = await runScreenAssist({
+      mode: typedQuestion && mode === 'explain' ? 'custom' : mode,
+      question: typedQuestion || undefined,
+      conversationId: convId,
+      saveToConversation: true,
+    });
+
+    if (res.ok) {
+      if (typedQuestion) setInput('');
+      if (res.savedMessages && res.savedMessages.length > 0) {
+        setMessages((prev) => {
+          const next = [...prev, ...res.savedMessages!];
+          void cacheConversationMessages(convId, next);
+          return next;
+        });
+      }
+      if (autoSpeakRef.current && res.answer) {
+        void speakMessage(res.answer, res.emotion || 'happy');
+      }
+    } else if (res.error) {
+      setErrorMsg(res.error);
     }
   };
 
@@ -880,6 +926,46 @@ export function ChatPage() {
 
         {/* Input Composer */}
         <div className="border-t border-[#2C3340] bg-[#161A22] p-3 sm:p-4">
+          {screenModeBarOpen && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#368BFF]/40 bg-[#1D222B] px-3 py-2 text-xs">
+              <span className="text-[#8F9BAD]">
+                {input.trim()
+                  ? `Analyze screen with your question: "${input.trim().slice(0, 40)}"`
+                  : 'Choose how Kitsu should help with your screen:'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleChatScreenHelp(input.trim() ? 'custom' : 'explain')}
+                  className="rounded-md bg-[#368BFF] px-2.5 py-1 text-[11px] font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  {input.trim() ? 'Analyze Screen' : 'Explain Screen'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleChatScreenHelp('fix_error')}
+                  className="rounded-md border border-[#2C3340] bg-[#161A22] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  Fix Error
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleChatScreenHelp('translate')}
+                  className="rounded-md border border-[#2C3340] bg-[#161A22] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  Translate
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreenModeBarOpen(false)}
+                  className="rounded-md px-2 py-1 text-[11px] text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -898,6 +984,20 @@ export function ChatPage() {
               title={isRecording ? 'Stop voice input' : 'Start voice input'}
             >
               {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScreenModeBarOpen((v) => !v)}
+              disabled={isStreaming || isScreenAssisting}
+              className={`flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                screenModeBarOpen || isScreenAssisting
+                  ? 'border-[#368BFF] bg-[#263C5B] text-[#5BA2FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+              title={isScreenAssisting ? 'Reading screen...' : 'Analyze current screen with Kitsu'}
+            >
+              <Monitor className="h-4 w-4" />
             </button>
 
             <textarea

@@ -1,11 +1,33 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Gamepad2, Mic, MicOff, PhoneCall, PhoneOff, Sparkles, Volume2 } from 'lucide-react';
+import {
+  Gamepad2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Monitor,
+  PhoneCall,
+  PhoneOff,
+  Sparkles,
+  Volume2,
+  X,
+} from 'lucide-react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { GameInvitation, GameReactionState } from '../../services/games/gameTypes';
 import type { LiveVoiceState } from '../../services/voice/liveVoiceClient';
-import type { CharacterPreferences, KitsuEmotion } from '../../types/kitsu';
-import { KitsuCharacter } from '../character/KitsuCharacter';
+import type {
+  CharacterPreferences,
+  KitsuEmotion,
+  ProactiveCheckInAction,
+  ProactiveCheckInPayload,
+  ScreenAssistMode,
+  ScreenAssistResponse,
+} from '../../types/kitsu';
+import {
+  KitsuCharacter,
+  type KitsuParticleBurst,
+  type KitsuPetZone,
+} from '../character/KitsuCharacter';
 
 interface KitsuStageCardProps {
   emotion: KitsuEmotion;
@@ -26,9 +48,21 @@ interface KitsuStageCardProps {
   approachScale?: number;
   gameReaction?: GameReactionState;
   pendingGameInvite?: GameInvitation | null;
+  proactiveCheckIn?: ProactiveCheckInPayload | null;
+  isScreenAssisting?: boolean;
+  screenAssistResult?: ScreenAssistResponse | null;
+  particleBurst?: KitsuParticleBurst;
+  particleBurstKey?: number;
   onAcceptGameInvite?: () => void;
   onRejectGameInvite?: () => void;
+  onProactiveAction?: (action: ProactiveCheckInAction) => void;
+  onDismissProactive?: () => void;
+  onRequestScreenAssist?: (mode: ScreenAssistMode, question?: string) => void;
+  onDismissScreenAssist?: () => void;
+  onContinueScreenInChat?: (summary: string) => void;
   onInteractKitsu: () => void;
+  onInteractZone?: (zone: KitsuPetZone) => void;
+  onPetZone?: (zone: KitsuPetZone) => void;
   onSpeakBubble: () => void;
   onToggleLiveVoice?: () => void;
   onToggleLiveMute?: () => void;
@@ -76,15 +110,29 @@ export function KitsuStageCard({
   approachScale = 1,
   gameReaction = 'idle',
   pendingGameInvite = null,
+  proactiveCheckIn = null,
+  isScreenAssisting = false,
+  screenAssistResult = null,
+  particleBurst = 'none',
+  particleBurstKey = 0,
   onAcceptGameInvite,
   onRejectGameInvite,
+  onProactiveAction,
+  onDismissProactive,
+  onRequestScreenAssist,
+  onDismissScreenAssist,
+  onContinueScreenInChat,
   onInteractKitsu,
+  onInteractZone,
+  onPetZone,
   onSpeakBubble,
   onToggleLiveVoice,
   onToggleLiveMute,
 }: KitsuStageCardProps) {
   const [gazeOffset, setGazeOffset] = useState({ x: 0, y: 0 });
   const [imgFailed, setImgFailed] = useState(false);
+  const [screenPanelOpen, setScreenPanelOpen] = useState(false);
+  const [screenQuestion, setScreenQuestion] = useState('');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -96,18 +144,44 @@ export function KitsuStageCard({
     });
   };
 
-  const stageSubtitle = isLiveVoiceActive
-    ? isMicMuted
-      ? 'Mic Muted'
-      : LIVE_STAGE_LABELS[liveVoiceState] || 'Live Active'
-    : autonomousActivity !== 'idle' && activityLabel
-      ? activityLabel
-      : 'Kitsu Companion';
+  const stageSubtitle = isScreenAssisting
+    ? 'Looking at screen...'
+    : isLiveVoiceActive
+      ? isMicMuted
+        ? 'Mic Muted'
+        : LIVE_STAGE_LABELS[liveVoiceState] || 'Live Active'
+      : autonomousActivity !== 'idle' && activityLabel
+        ? activityLabel
+        : 'Kitsu Companion';
 
-  // Clamp room wandering to stay safely inside small mobile viewports too
   const roomOffsetX = autonomousActivity === 'walk_room' ? Math.round(walkX * 0.72) : 0;
   const roomOffsetY = autonomousActivity === 'walk_room' ? walkY : 0;
   const roomScale = autonomousActivity === 'seek_attention' ? approachScale : 1;
+
+  const activeScreenBubble =
+    !pendingGameInvite && screenAssistResult && (screenAssistResult.ok || screenAssistResult.error)
+      ? screenAssistResult
+      : null;
+
+  const activeProactiveBubble =
+    !pendingGameInvite && !activeScreenBubble ? proactiveCheckIn : null;
+
+  const activeBubbleText = pendingGameInvite
+    ? pendingGameInvite.message
+    : activeScreenBubble
+      ? activeScreenBubble.ok
+        ? activeScreenBubble.answer
+        : activeScreenBubble.error || 'স্ক্রিন দেখা সম্ভব হয়নি।'
+      : activeProactiveBubble
+        ? activeProactiveBubble.message
+        : speechText;
+
+  const triggerScreenMode = (mode: ScreenAssistMode) => {
+    setScreenPanelOpen(false);
+    const q = screenQuestion.trim();
+    setScreenQuestion('');
+    onRequestScreenAssist?.(mode, q || undefined);
+  };
 
   return (
     <section
@@ -132,8 +206,8 @@ export function KitsuStageCard({
         aria-hidden="true"
       />
 
-      {/* Top Row: Emotion + Live Voice Controls */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
+      {/* Top Row: Emotion + Screen Help + Live Voice Controls */}
+      <div className="relative z-20 flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-2 text-xs text-[#E8F0FF] min-w-0">
           <Sparkles className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
           <span className="font-medium shrink-0">{EMOTION_LABELS[emotion]}</span>
@@ -151,7 +225,24 @@ export function KitsuStageCard({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="relative flex items-center gap-2 shrink-0">
+          {onRequestScreenAssist && (
+            <button
+              type="button"
+              onClick={() => setScreenPanelOpen((v) => !v)}
+              disabled={isScreenAssisting}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                screenPanelOpen || isScreenAssisting
+                  ? 'border-[#368BFF] bg-[#263C5B] text-[#E8F0FF]'
+                  : 'border-[#343B48] bg-[#222630]/85 text-[#E8F0FF] hover:border-[#368BFF]/60'
+              }`}
+              title="Let Kitsu see your screen and help"
+            >
+              <Monitor className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+              <span>{isScreenAssisting ? 'Reading...' : 'Screen Help'}</span>
+            </button>
+          )}
+
           {isLiveVoiceActive && onToggleLiveMute && (
             <button
               type="button"
@@ -199,6 +290,66 @@ export function KitsuStageCard({
               <span>Listen</span>
             </button>
           )}
+
+          {/* Compact Screen Help Popover */}
+          {screenPanelOpen && (
+            <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
+              <div className="flex items-center justify-between pb-2 border-b border-[#2C3340]">
+                <span className="text-xs font-semibold text-[#E8F0FF]">Screen-Aware Help</span>
+                <button
+                  type="button"
+                  onClick={() => setScreenPanelOpen(false)}
+                  className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => triggerScreenMode('explain')}
+                  className="rounded-lg border border-[#368BFF]/50 bg-[#223552] px-2 py-1.5 text-[11px] font-medium text-[#E8F0FF] hover:bg-[#2A4266] cursor-pointer"
+                >
+                  Explain
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerScreenMode('fix_error')}
+                  className="rounded-lg border border-[#343B48] bg-[#222630] px-2 py-1.5 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF]/50 cursor-pointer"
+                >
+                  Fix Error
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerScreenMode('translate')}
+                  className="rounded-lg border border-[#343B48] bg-[#222630] px-2 py-1.5 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF]/50 cursor-pointer"
+                >
+                  Translate
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  triggerScreenMode(screenQuestion.trim() ? 'custom' : 'explain');
+                }}
+                className="mt-2 flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={screenQuestion}
+                  onChange={(e) => setScreenQuestion(e.target.value)}
+                  placeholder="Optional question..."
+                  className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-1.5 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/60 focus:border-[#368BFF] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#368BFF] px-2.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer shrink-0"
+                >
+                  Ask
+                </button>
+              </form>
+            </div>
+          )}
         </div>
       </div>
 
@@ -217,16 +368,26 @@ export function KitsuStageCard({
         }}
       >
         <motion.div
-          key={pendingGameInvite ? pendingGameInvite.id : speechText}
+          key={
+            pendingGameInvite
+              ? pendingGameInvite.id
+              : activeProactiveBubble
+                ? activeProactiveBubble.id
+                : activeScreenBubble
+                  ? `screen-${activeScreenBubble.answer.slice(0, 24)}`
+                  : speechText
+          }
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2 }}
           className={`relative mb-4 max-w-md rounded-xl border bg-[#222630]/95 px-4 py-2.5 shadow-sm ${
-            pendingGameInvite ? 'border-[#368BFF]/70' : 'border-[#343B48]'
+            pendingGameInvite || activeProactiveBubble || activeScreenBubble
+              ? 'border-[#368BFF]/70'
+              : 'border-[#343B48]'
           }`}
         >
-          <p className="text-sm leading-relaxed text-[#E8F0FF]">
-            {pendingGameInvite ? pendingGameInvite.message : speechText}
+          <p className="text-sm leading-relaxed text-[#E8F0FF] max-h-36 overflow-y-auto">
+            {activeBubbleText}
           </p>
 
           {pendingGameInvite && onAcceptGameInvite && onRejectGameInvite && (
@@ -249,6 +410,58 @@ export function KitsuStageCard({
             </div>
           )}
 
+          {activeScreenBubble && (
+            <div className="mt-2.5 flex items-center justify-center gap-2">
+              {activeScreenBubble.ok && onContinueScreenInChat && (
+                <button
+                  type="button"
+                  onClick={() => onContinueScreenInChat(activeScreenBubble.answer)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Continue in Chat</span>
+                </button>
+              )}
+              {onDismissScreenAssist && (
+                <button
+                  type="button"
+                  onClick={onDismissScreenAssist}
+                  className="inline-flex items-center rounded-lg border border-[#343B48] bg-[#191D25] px-3 py-1.5 text-xs font-medium text-[#929DAD] hover:text-[#E8F0FF] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Close
+                </button>
+              )}
+            </div>
+          )}
+
+          {activeProactiveBubble && onProactiveAction && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
+              {activeProactiveBubble.actions.map((act, idx) => (
+                <button
+                  key={`${activeProactiveBubble.id}-${idx}`}
+                  type="button"
+                  onClick={() => onProactiveAction(act)}
+                  className={`inline-flex items-center rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    act.kind === 'dismiss'
+                      ? 'border border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF]'
+                      : 'bg-[#368BFF] font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF]'
+                  }`}
+                >
+                  {act.label}
+                </button>
+              ))}
+              {onDismissProactive && !activeProactiveBubble.actions.some((a) => a.kind === 'dismiss') && (
+                <button
+                  type="button"
+                  onClick={onDismissProactive}
+                  className="inline-flex items-center rounded-lg border border-[#343B48] bg-[#191D25] px-2.5 py-1.5 text-xs text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                >
+                  Close
+                </button>
+              )}
+            </div>
+          )}
+
           <span
             className="absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border-b border-r border-[#343B48] bg-[#222630]"
             aria-hidden="true"
@@ -267,7 +480,11 @@ export function KitsuStageCard({
           autonomousActivity={autonomousActivity}
           activityFacing={activityFacing}
           gameReaction={gameReaction}
-          onInteractClick={onInteractKitsu}
+          particleBurst={particleBurst}
+          particleBurstKey={particleBurstKey}
+          onInteractZone={onInteractZone ? (zone) => onInteractZone(zone) : undefined}
+          onPetZone={onPetZone}
+          onInteractClick={onInteractZone ? undefined : onInteractKitsu}
         />
       </motion.div>
 
@@ -275,7 +492,7 @@ export function KitsuStageCard({
       <div className="relative z-10 text-center text-xs text-[#929DAD]">
         {isLiveVoiceActive
           ? 'Hands-free voice session active · Speak naturally or interrupt Kitsu anytime'
-          : 'Click Kitsu to interact or start Live Voice above'}
+          : 'Tap or pet Kitsu’s head, cheeks, or paws · Use Screen Help or Live Voice above'}
       </div>
     </section>
   );

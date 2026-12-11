@@ -792,21 +792,38 @@ const TOOLS: PcToolDefinition[] = [
   {
     name: 'ANALYZE_SCREENSHOT',
     intent: 'ANALYZE_SCREENSHOT',
-    description: 'Analyze a locally saved screenshot with Gemini Vision API (requires explicit user confirmation)',
+    description: 'Capture or analyze a screenshot with Gemini Vision AI (requires explicit user confirmation)',
     riskLevel: 'high',
     confirmPromptBangla: () =>
-      'স্ক্রিনশটের ছবিটি বিশ্লেষণের জন্য এক্সটার্নাল AI-তে পাঠানোর আগে তোমার অনুমতি লাগবে। পাঠাবো কি?',
+      'বর্তমান স্ক্রিনের ছবিটি বিশ্লেষণের জন্য এক্সটার্নাল AI-তে পাঠানোর আগে তোমার অনুমতি লাগবে। পাঠাবো কি?',
     validate: (p) => {
       const filename = String(p.filename || '').trim();
-      if (!filename) return { valid: false, normalized: {}, errorBangla: 'বিশ্লেষণের জন্য স্ক্রিনশট ফাইল পাওয়া যায়নি।' };
       return {
         valid: true,
-        normalized: { filename, question: String(p.question || '').trim() },
+        normalized: {
+          filename,
+          question: String(p.question || '').trim(),
+        },
       };
     },
     execute: async (p) => {
+      let targetFilename = String(p.filename || '').trim();
+      if (!targetFilename) {
+        const shot = await captureLocalScreenshot();
+        if (!shot.ok || !shot.filename) {
+          return {
+            ok: false,
+            resultSummary: 'Screenshot capture failed before vision analysis',
+            bengaliResponse: shot.errorBangla || 'ডেস্কটপ স্ক্রিনশট নেওয়া যায়নি।',
+            emotion: 'thinking',
+            error: shot.errorBangla,
+          };
+        }
+        targetFilename = shot.filename;
+      }
+
       const res = await analyzeScreenshotWithVision({
-        filename: String(p.filename),
+        filename: targetFilename,
         question: String(p.question || '') || undefined,
       });
       if (!res.ok || !res.analysis) {
@@ -823,7 +840,7 @@ const TOOLS: PcToolDefinition[] = [
         resultSummary: 'Analyzed screenshot with Vision AI',
         bengaliResponse: res.analysis,
         emotion: 'happy',
-        data: { analysis: res.analysis },
+        data: { analysis: res.analysis, filename: targetFilename },
       };
     },
   },

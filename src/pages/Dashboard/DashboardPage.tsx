@@ -1,34 +1,57 @@
 import { useEffect, useRef, useState } from 'react';
+import {
+  type KitsuParticleBurst,
+  type KitsuPetZone,
+} from '../../components/character/KitsuCharacter';
 import { DashboardBottomBar } from '../../components/dashboard/DashboardBottomBar';
 import { KitsuStageCard } from '../../components/dashboard/KitsuStageCard';
 import { RightInfoPanel } from '../../components/dashboard/RightInfoPanel';
 import { api } from '../../services/apiClient';
 import { unlockAudioContext } from '../../services/voice/voiceEngine';
 import { useKitsu } from '../../store/KitsuContext';
-import type { KitsuEmotion } from '../../types/kitsu';
+import type { KitsuEmotion, ScreenAssistMode } from '../../types/kitsu';
 
-const INTERACT_REACTIONS: Array<{ emotion: KitsuEmotion; line: string; activity: string }> = [
-  {
-    emotion: 'happy',
-    line: 'Hehe, ready whenever you are! What are we building today?',
-    activity: 'Enjoying your company',
-  },
-  {
-    emotion: 'excited',
-    line: 'Yay! My tail is wagging already—let us get things done together!',
-    activity: 'Playing together happily',
-  },
-  {
-    emotion: 'caring',
-    line: 'Remember to take a quick sip of water if you have been working long.',
-    activity: 'Looking out for you',
-  },
-  {
-    emotion: 'shy',
-    line: 'Oh! Did you just pat my scarf? That always makes me smile.',
-    activity: 'Blushing softly',
-  },
-];
+const ZONE_STAGE_REACTIONS: Record<
+  KitsuPetZone,
+  Array<{ emotion: KitsuEmotion; line: string; burst: KitsuParticleBurst }>
+> = {
+  head: [
+    {
+      emotion: 'caring',
+      line: 'ম্মম~ মাথায় আদর পেলে মনটা একদম শান্ত হয়ে যায়!',
+      burst: 'hearts',
+    },
+    {
+      emotion: 'happy',
+      line: 'Hehe, headpats are my favorite~ Ready whenever you are!',
+      burst: 'hearts',
+    },
+  ],
+  cheek: [
+    {
+      emotion: 'shy',
+      line: 'ইহ! গাল আর লাল স্কার্ফে সুড়সুড়ি লাগে তো~',
+      burst: 'sparkles',
+    },
+    {
+      emotion: 'shy',
+      line: 'Oh! Did you just pat my scarf bell? That always makes me smile.',
+      burst: 'sparkles',
+    },
+  ],
+  paws: [
+    {
+      emotion: 'excited',
+      line: 'হাই-ফাইভ! চলো আজকের সব কাজ জমিয়ে শেষ করি ♪',
+      burst: 'notes',
+    },
+    {
+      emotion: 'happy',
+      line: 'Yay! High paw—my tail is wagging already!',
+      burst: 'sparkles',
+    },
+  ],
+};
 
 function getTimeGreeting(): string {
   const hour = new Date().getHours();
@@ -77,6 +100,13 @@ export function DashboardPage() {
     pendingGameInvite,
     acceptGameInvite,
     rejectGameInvite,
+    proactiveCheckIn,
+    dismissProactiveCheckIn,
+    handleProactiveAction,
+    isScreenAssisting,
+    lastScreenAssist,
+    clearLastScreenAssist,
+    runScreenAssist,
   } = useKitsu();
 
   const [systemInfo, setSystemInfo] = useState<{
@@ -90,7 +120,10 @@ export function DashboardPage() {
 
   const [manualSpeechText, setManualSpeechText] = useState<string | null>(null);
   const [reactionIndex, setReactionIndex] = useState(0);
+  const [particleBurst, setParticleBurst] = useState<KitsuParticleBurst>('none');
+  const [particleBurstKey, setParticleBurstKey] = useState(0);
   const manualOverrideTimerRef = useRef<number | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     api
@@ -101,12 +134,20 @@ export function DashboardPage() {
 
   useEffect(() => {
     return () => {
-      if (manualOverrideTimerRef.current) {
-        window.clearTimeout(manualOverrideTimerRef.current);
-      }
+      if (manualOverrideTimerRef.current) window.clearTimeout(manualOverrideTimerRef.current);
+      if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
       setUserConversationBusy(false);
     };
   }, [setUserConversationBusy]);
+
+  const triggerBurst = (burst: KitsuParticleBurst) => {
+    if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
+    setParticleBurst(burst);
+    setParticleBurstKey((k) => k + 1);
+    burstTimerRef.current = window.setTimeout(() => {
+      setParticleBurst('none');
+    }, 1150);
+  };
 
   const setTemporaryManualReaction = (line: string, ms = 5500) => {
     if (manualOverrideTimerRef.current) {
@@ -120,13 +161,47 @@ export function DashboardPage() {
 
   const enabledMemoriesCount = memories.filter((m) => m.is_enabled === 1).length;
 
-  const triggerPlayReaction = () => {
+  const triggerZoneReaction = (zone: KitsuPetZone) => {
     notifyUserInteraction();
-    const next = INTERACT_REACTIONS[reactionIndex % INTERACT_REACTIONS.length];
+    clearLastScreenAssist();
+    const pool = ZONE_STAGE_REACTIONS[zone];
+    const next = pool[reactionIndex % pool.length];
     setReactionIndex((i) => i + 1);
     setEmotion(next.emotion, { durationMs: 3600 });
+    triggerBurst(next.burst);
     setTemporaryManualReaction(next.line, 5500);
     recordInteraction();
+  };
+
+  const triggerZonePet = (zone: KitsuPetZone) => {
+    notifyUserInteraction();
+    setEmotion('caring', { durationMs: 3600 });
+    triggerBurst(zone === 'paws' ? 'sparkles' : 'hearts');
+    setTemporaryManualReaction(
+      zone === 'head'
+        ? 'পারর~ এভাবে মাথায় হাত বুলিয়ে দিলে খুব শান্তি লাগে!'
+        : zone === 'cheek'
+          ? 'হাহা~ স্কার্ফের কাছে খুব সুড়সুড়ি লাগে!'
+          : 'থ্যাংক ইউ~ পাশে থেকে কাজ দেখছি!',
+      4200
+    );
+    recordInteraction();
+  };
+
+  const handleRequestScreenAssist = async (mode: ScreenAssistMode, question?: string) => {
+    notifyUserInteraction();
+    recordInteraction();
+    const shouldSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
+    if (shouldSpeak) {
+      unlockAudioContext();
+    }
+    const res = await runScreenAssist({ mode, question });
+    if (res.ok && res.answer) {
+      triggerBurst('sparkles');
+      if (shouldSpeak) {
+        void speakMessage(res.answer, res.emotion || 'happy');
+      }
+    }
   };
 
   const handleAddTask = (
@@ -159,7 +234,6 @@ export function DashboardPage() {
       unlockAudioContext();
     }
 
-    // Check PC Control commands only when explicit, otherwise let AI reply first
     if (!cleaned.includes('Attached file (') && settings.pc_control?.enabled !== false) {
       try {
         const pc = await api.tryPcCommand(cleaned, 'chat');
@@ -191,6 +265,7 @@ export function DashboardPage() {
   const isAutonomousStageActive =
     !isLiveVoiceActive &&
     !isSpeaking &&
+    !isScreenAssisting &&
     !manualSpeechText &&
     emotion === 'neutral' &&
     autonomousState.activity !== 'idle';
@@ -216,13 +291,19 @@ export function DashboardPage() {
             : isMicMuted
               ? 'মাইক্রোফোন মিউট করা আছে — কথা বলতে Unmute চাপো।'
               : 'শুনছি... বাংলাদেশি বাংলায় বা ইংরেজিতে নির্দ্বিধায় বলো।'
-    : idleSpeechText;
+    : isScreenAssisting
+      ? 'স্ক্রিনটা ভালো করে দেখে নিচ্ছি...'
+      : idleSpeechText;
 
   const handleSpeakBubble = () => {
     notifyUserInteraction();
     unlockAudioContext();
-    setTemporaryManualReaction(stageSpeechText, 6000);
-    void speakMessage(stageSpeechText, stageEmotion);
+    const spokenText =
+      lastScreenAssist?.ok
+        ? lastScreenAssist.answer
+        : proactiveCheckIn?.message || stageSpeechText;
+    setTemporaryManualReaction(spokenText, 6000);
+    void speakMessage(spokenText, stageEmotion);
   };
 
   return (
@@ -249,9 +330,26 @@ export function DashboardPage() {
             approachScale={autonomousState.approachScale}
             gameReaction={gameReaction}
             pendingGameInvite={pendingGameInvite}
+            proactiveCheckIn={proactiveCheckIn}
+            isScreenAssisting={isScreenAssisting}
+            screenAssistResult={lastScreenAssist}
+            particleBurst={particleBurst}
+            particleBurstKey={particleBurstKey}
             onAcceptGameInvite={acceptGameInvite}
             onRejectGameInvite={rejectGameInvite}
-            onInteractKitsu={triggerPlayReaction}
+            onProactiveAction={handleProactiveAction}
+            onDismissProactive={dismissProactiveCheckIn}
+            onRequestScreenAssist={(mode, q) => void handleRequestScreenAssist(mode, q)}
+            onDismissScreenAssist={clearLastScreenAssist}
+            onContinueScreenInChat={(summary) => {
+              clearLastScreenAssist();
+              launchChatWithPrompt(
+                `এই স্ক্রিন ব্যাখ্যার পরের ধাপ নিয়ে সাহায্য করো: ${summary.slice(0, 260)}`
+              );
+            }}
+            onInteractKitsu={() => triggerZoneReaction('head')}
+            onInteractZone={triggerZoneReaction}
+            onPetZone={triggerZonePet}
             onSpeakBubble={handleSpeakBubble}
             onToggleLiveVoice={() => {
               notifyUserInteraction();

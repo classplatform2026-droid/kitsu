@@ -156,7 +156,7 @@ function buildLiveVoiceSystemInstruction(params: {
     query: lastUserMsg || 'user preferences and recent conversation context',
     conversationId: params.conversationId,
     memoryEnabled: settings.memory_enabled,
-    defaultBudgetTokens: Math.min(180, settings.memory_context_budget || 180),
+    defaultBudgetTokens: Math.min(150, settings.memory_context_budget || 150),
     skipAudit: true,
   });
 

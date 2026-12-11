@@ -13,11 +13,109 @@ const ALLOWED_EMOTIONS = new Set([
   'caring',
 ]);
 
+const ALLOWED_PAGES = new Set(['dashboard', 'chats', 'tools', 'memory', 'character', 'settings']);
+
+const NUMERIC_PREF_KEYS = new Set([
+  'character_size',
+  'floating_size',
+  'animation_speed',
+  'idle_breathing',
+  'gentle_floating',
+  'blinking',
+  'tail_wagging',
+  'ear_movement',
+  'head_tilting',
+  'floating_enabled',
+  'floating_x',
+  'floating_y',
+]);
+
+function sanitizeCharacterPrefs(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object') return {};
+  const clean: Record<string, number> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (NUMERIC_PREF_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val)) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
 contextBridge.exposeInMainWorld('kitsuDesktop', {
   isElectron: true,
-  openMainWindow: () => ipcRenderer.send('kitsu:open-main'),
-  toggleCompanion: (show?: boolean) => ipcRenderer.send('kitsu:toggle-companion', show),
+  openMainWindow: (page?: string) => {
+    const safePage = typeof page === 'string' && ALLOWED_PAGES.has(page) ? page : undefined;
+    ipcRenderer.send('kitsu:open-main', safePage);
+  },
+  openMainChat: () => ipcRenderer.send('kitsu:open-main', 'chats'),
+  onNavigatePage: (callback: (page: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, page: string) => {
+      if (typeof page === 'string' && ALLOWED_PAGES.has(page)) {
+        callback(page);
+      }
+    };
+    ipcRenderer.on('kitsu:navigate-page', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:navigate-page', listener);
+    };
+  },
+  toggleCompanion: (show?: boolean) =>
+    ipcRenderer.send('kitsu:toggle-companion', typeof show === 'boolean' ? show : undefined),
   hideCompanion: () => ipcRenderer.send('kitsu:hide-companion'),
+  getCompanionVisibility: () =>
+    ipcRenderer.invoke('kitsu:get-companion-visibility') as Promise<boolean>,
+  onCompanionVisibilityChange: (callback: (visible: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, visible: boolean) => {
+      callback(Boolean(visible));
+    };
+    ipcRenderer.on('kitsu:companion-visibility', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:companion-visibility', listener);
+    };
+  },
+  getCompanionBounds: () =>
+    ipcRenderer.sendSync('kitsu:get-companion-bounds') as {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    } | null,
+  moveCompanion: (x: number, y: number) => {
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      ipcRenderer.send('kitsu:move-companion', { x: Math.round(x), y: Math.round(y) });
+    }
+  },
+  resizeCompanion: (size: number) => {
+    if (Number.isFinite(size)) {
+      ipcRenderer.send('kitsu:resize-companion', Math.round(size));
+    }
+  },
+  showCompanionMenu: (opts?: { currentSize?: number }) => {
+    const currentSize =
+      typeof opts?.currentSize === 'number' && Number.isFinite(opts.currentSize)
+        ? Math.round(opts.currentSize)
+        : undefined;
+    ipcRenderer.send('kitsu:show-companion-menu', { currentSize });
+  },
+  onCompanionAction: (
+    callback: (action: { type: 'cheer' | 'size' | 'screen_help'; size?: number }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      action: { type: 'cheer' | 'size' | 'screen_help'; size?: number }
+    ) => {
+      if (
+        action &&
+        (action.type === 'cheer' || action.type === 'size' || action.type === 'screen_help')
+      ) {
+        callback(action);
+      }
+    };
+    ipcRenderer.on('kitsu:companion-action', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:companion-action', listener);
+    };
+  },
   quitApp: () => ipcRenderer.send('kitsu:quit'),
   syncEmotion: (emotion: string) => {
     if (ALLOWED_EMOTIONS.has(emotion)) {
@@ -35,6 +133,66 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
       ipcRenderer.removeListener('kitsu:emotion-updated', listener);
     };
   },
+  syncCharacterPrefs: (prefs: Record<string, unknown>) => {
+    const clean = sanitizeCharacterPrefs(prefs);
+    if (Object.keys(clean).length > 0) {
+      ipcRenderer.send('kitsu:sync-character-prefs', clean);
+    }
+  },
+  onCharacterPrefsUpdate: (callback: (prefs: Record<string, number>) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, prefs: Record<string, number>) => {
+      const clean = sanitizeCharacterPrefs(prefs);
+      if (Object.keys(clean).length > 0) {
+        callback(clean);
+      }
+    };
+    ipcRenderer.on('kitsu:character-prefs-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:character-prefs-updated', listener);
+    };
+  },
+  syncVoiceState: (state: {
+    isSpeaking: boolean;
+    isLiveVoiceActive: boolean;
+    mouthLevel: number;
+  }) => {
+    if (!state || typeof state !== 'object') return;
+    ipcRenderer.send('kitsu:sync-voice-state', {
+      isSpeaking: Boolean(state.isSpeaking),
+      isLiveVoiceActive: Boolean(state.isLiveVoiceActive),
+      mouthLevel:
+        typeof state.mouthLevel === 'number' && Number.isFinite(state.mouthLevel)
+          ? Math.max(0, Math.min(1, state.mouthLevel))
+          : 0,
+    });
+  },
+  onVoiceStateUpdate: (
+    callback: (state: {
+      isSpeaking: boolean;
+      isLiveVoiceActive: boolean;
+      mouthLevel: number;
+    }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      state: { isSpeaking: boolean; isLiveVoiceActive: boolean; mouthLevel: number }
+    ) => {
+      if (state && typeof state === 'object') {
+        callback({
+          isSpeaking: Boolean(state.isSpeaking),
+          isLiveVoiceActive: Boolean(state.isLiveVoiceActive),
+          mouthLevel:
+            typeof state.mouthLevel === 'number' && Number.isFinite(state.mouthLevel)
+              ? state.mouthLevel
+              : 0,
+        });
+      }
+    };
+    ipcRenderer.on('kitsu:voice-state-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:voice-state-updated', listener);
+    };
+  },
   saveCompanionPosition: (x: number, y: number) => {
     if (Number.isFinite(x) && Number.isFinite(y)) {
       ipcRenderer.send('kitsu:save-companion-pos', { x: Math.round(x), y: Math.round(y) });
@@ -47,6 +205,9 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
   },
   setStartWithWindows: (enabled: boolean) => {
     ipcRenderer.send('kitsu:set-startup', Boolean(enabled));
+  },
+  setMinimizeToTray: (enabled: boolean) => {
+    ipcRenderer.send('kitsu:set-minimize-to-tray', Boolean(enabled));
   },
   memory: {
     getDiagnostics: () => ipcRenderer.invoke('kitsu:memory-diagnostics'),

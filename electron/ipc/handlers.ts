@@ -1,21 +1,33 @@
-import { app, ipcMain, shell } from 'electron';
+import { Menu, app, ipcMain, shell } from 'electron';
 import type { BrowserWindow } from 'electron';
 
 export function registerIpcHandlers(params: {
   serverUrl?: string;
   getMainWindow: () => BrowserWindow | null;
   getCompanionWindow: () => BrowserWindow | null;
-  toggleCompanion: (forceShow?: boolean) => void;
+  getCompanionSize: () => number;
+  getAlwaysOnTop: () => boolean;
+  setAlwaysOnTop: (enabled: boolean) => void;
+  setMinimizeToTray: (enabled: boolean) => void;
+  toggleCompanion: (forceShow?: boolean, opts?: { skipPersist?: boolean }) => void;
+  moveCompanion: (x: number, y: number) => void;
+  resizeCompanion: (size: number, opts?: { persist?: boolean; notifySender?: boolean }) => void;
   saveCompanionPosition: (x: number, y: number) => void;
   quitApp: () => void;
 }): void {
-  ipcMain.on('kitsu:open-main', () => {
+  const openMainWindow = (page?: string) => {
     const win = params.getMainWindow();
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (typeof page === 'string' && page) {
+      win.webContents.send('kitsu:navigate-page', page);
     }
+  };
+
+  ipcMain.on('kitsu:open-main', (_event, page?: string) => {
+    openMainWindow(page);
   });
 
   ipcMain.on('kitsu:toggle-companion', (_event, show?: boolean) => {
@@ -26,12 +38,173 @@ export function registerIpcHandlers(params: {
     params.toggleCompanion(false);
   });
 
-  ipcMain.on('kitsu:sync-emotion', (_event, emotion: string) => {
+  ipcMain.handle('kitsu:get-companion-visibility', () => {
+    const compWin = params.getCompanionWindow();
+    return Boolean(compWin && !compWin.isDestroyed() && compWin.isVisible());
+  });
+
+  ipcMain.on('kitsu:get-companion-bounds', (event) => {
+    const compWin = params.getCompanionWindow();
+    if (!compWin || compWin.isDestroyed()) {
+      event.returnValue = null;
+      return;
+    }
+    event.returnValue = compWin.getBounds();
+  });
+
+  ipcMain.on('kitsu:move-companion', (_event, pos: { x: number; y: number }) => {
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+      params.moveCompanion(pos.x, pos.y);
+    }
+  });
+
+  ipcMain.on('kitsu:resize-companion', (_event, size: number) => {
+    if (typeof size === 'number' && Number.isFinite(size)) {
+      params.resizeCompanion(size, { persist: false, notifySender: false });
+    }
+  });
+
+  ipcMain.on('kitsu:show-companion-menu', (_event, opts?: { currentSize?: number }) => {
+    const compWin = params.getCompanionWindow();
+    if (!compWin || compWin.isDestroyed()) return;
+
+    const currentSize =
+      typeof opts?.currentSize === 'number' && Number.isFinite(opts.currentSize)
+        ? opts.currentSize
+        : params.getCompanionSize();
+
+    const applyMenuSize = (val: number) => {
+      params.resizeCompanion(val, { persist: true, notifySender: true });
+      if (!compWin.isDestroyed()) {
+        compWin.webContents.send('kitsu:companion-action', { type: 'size', size: val });
+      }
+    };
+
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: 'Open Kitsu',
+        click: () => openMainWindow(),
+      },
+      {
+        label: 'Chat with Kitsu',
+        click: () => openMainWindow('chats'),
+      },
+      {
+        label: 'Help with Current Screen',
+        click: () => {
+          if (!compWin.isDestroyed()) {
+            compWin.webContents.send('kitsu:companion-action', { type: 'screen_help' });
+          }
+        },
+      },
+      {
+        label: 'Cheer Up Kitsu',
+        click: () => {
+          if (!compWin.isDestroyed()) {
+            compWin.webContents.send('kitsu:companion-action', { type: 'cheer' });
+          }
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Floating Size',
+        submenu: [
+          {
+            label: 'Small (130px)',
+            type: 'radio',
+            checked: currentSize <= 155,
+            click: () => applyMenuSize(130),
+          },
+          {
+            label: 'Medium (180px)',
+            type: 'radio',
+            checked: currentSize > 155 && currentSize <= 205,
+            click: () => applyMenuSize(180),
+          },
+          {
+            label: 'Large (230px)',
+            type: 'radio',
+            checked: currentSize > 205 && currentSize <= 255,
+            click: () => applyMenuSize(230),
+          },
+          {
+            label: 'Extra Large (280px)',
+            type: 'radio',
+            checked: currentSize > 255,
+            click: () => applyMenuSize(280),
+          },
+        ],
+      },
+      {
+        label: 'Always on Top',
+        type: 'checkbox',
+        checked: params.getAlwaysOnTop(),
+        click: (menuItem) => {
+          params.setAlwaysOnTop(menuItem.checked);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Hide Floating Kitsu',
+        click: () => params.toggleCompanion(false),
+      },
+      {
+        label: 'Exit Kitsu',
+        click: () => params.quitApp(),
+      },
+    ];
+
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: compWin });
+  });
+
+  ipcMain.on('kitsu:sync-emotion', (event, emotion: string) => {
     const mainWin = params.getMainWindow();
     const compWin = params.getCompanionWindow();
-    mainWin?.webContents.send('kitsu:emotion-updated', emotion);
-    compWin?.webContents.send('kitsu:emotion-updated', emotion);
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:emotion-updated', emotion);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:emotion-updated', emotion);
+    }
   });
+
+  ipcMain.on('kitsu:sync-character-prefs', (event, prefs: Record<string, number>) => {
+    if (!prefs || typeof prefs !== 'object') return;
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+
+    if (typeof prefs.floating_size === 'number' && Number.isFinite(prefs.floating_size)) {
+      params.resizeCompanion(prefs.floating_size, { persist: false, notifySender: false });
+    }
+    if (typeof prefs.floating_enabled === 'number') {
+      params.toggleCompanion(prefs.floating_enabled === 1, { skipPersist: true });
+    }
+
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:character-prefs-updated', prefs);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:character-prefs-updated', prefs);
+    }
+  });
+
+  ipcMain.on(
+    'kitsu:sync-voice-state',
+    (
+      event,
+      state: { isSpeaking: boolean; isLiveVoiceActive: boolean; mouthLevel: number }
+    ) => {
+      const mainWin = params.getMainWindow();
+      const compWin = params.getCompanionWindow();
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+        mainWin.webContents.send('kitsu:voice-state-updated', state);
+      }
+      if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+        compWin.webContents.send('kitsu:voice-state-updated', state);
+      }
+    }
+  );
 
   ipcMain.on('kitsu:save-companion-pos', (_event, pos: { x: number; y: number }) => {
     if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
@@ -49,6 +222,10 @@ export function registerIpcHandlers(params: {
     if (process.platform === 'win32' || process.platform === 'darwin') {
       app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
     }
+  });
+
+  ipcMain.on('kitsu:set-minimize-to-tray', (_event, enabled: boolean) => {
+    params.setMinimizeToTray(Boolean(enabled));
   });
 
   ipcMain.on('kitsu:quit', () => {

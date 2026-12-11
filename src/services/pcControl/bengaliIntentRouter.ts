@@ -248,6 +248,22 @@ export function parseLocalBengaliIntent(
   }
 
   // 3. Screenshot & Screen awareness
+  if (
+    /(?:স্ক্রিন\s*দেখে|আমার\s*স্ক্রিন|স্ক্রিনে\s*কী|স্ক্রিনের\s*(?:এরর|সমস্যা|লেখা)|\bscreen\s*(?:dekhe|dekho|explain|translate|help|assist)\b|\bhelp\s+with\s+(?:my\s+)?screen\b|\bexplain\s+(?:my\s+|this\s+)?screen\b|\bfix\s+(?:this\s+|screen\s+)?error\b)/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      kind: 'tool',
+      toolName: 'ANALYZE_SCREENSHOT',
+      intent: 'ANALYZE_SCREENSHOT',
+      parameters: { question: cleaned },
+      riskLevel: 'high',
+      confidence: 0.94,
+      usedAiRouter: false,
+      emotion: 'thinking',
+    };
+  }
   if (/স্ক্রিনশট|স্ক্রিন\s*শট|\bscreen\s*shot\b|স্ক্রিন\s*(?:ছবি|ক্যাপচার)|screen\s*er\s*chobi/i.test(cleaned)) {
     return {
       kind: 'tool',

@@ -10,7 +10,11 @@ export type AutonomousActivityId =
   | 'play_magic_orb'
   | 'random_expression'
   | 'stretch_yawn'
-  | 'seek_attention';
+  | 'seek_attention'
+  | 'listen_music'
+  | 'coding_buddy'
+  | 'gaming_cheer'
+  | 'cozy_tea';
 
 export type ActiveMiniActivityId = Exclude<AutonomousActivityId, 'idle'>;
 
@@ -25,6 +29,7 @@ export interface ActivityDescriptor {
   bubbleLines: string[];
   weights: Record<TimeWindow, number>;
   followUps?: ActiveMiniActivityId[];
+  contextOnly?: boolean;
 }
 
 export interface AutonomousActivitySnapshot {
@@ -39,6 +44,7 @@ export interface AutonomousActivitySnapshot {
   pausedByVisibility: boolean;
   pausedByConversation: boolean;
   enabled: boolean;
+  contextDriven: boolean;
 }
 
 interface PersistedActivityState {
@@ -177,11 +183,72 @@ export const ACTIVITY_CATALOG: Record<ActiveMiniActivityId, ActivityDescriptor> 
     weights: { morning: 4, afternoon: 3, evening: 4, night: 2 },
     followUps: ['sit_relax', 'play_tails'],
   },
+  listen_music: {
+    id: 'listen_music',
+    label: 'Vibing to your music',
+    emotion: 'happy',
+    minDurationMs: 18000,
+    maxDurationMs: 26000,
+    bubbleLines: [
+      'দারুণ বিট তো! তালে তালে মাথা নাড়াচ্ছি~',
+      'Cozy music vibes~ listening along with you ♪',
+      'এই সুরটা বেশ আরামদায়ক লাগছে~',
+    ],
+    weights: { morning: 1, afternoon: 2, evening: 2, night: 1 },
+    followUps: ['sit_relax', 'play_tails'],
+  },
+  coding_buddy: {
+    id: 'coding_buddy',
+    label: 'Coding alongside you',
+    emotion: 'thinking',
+    minDurationMs: 18000,
+    maxDurationMs: 28000,
+    bubbleLines: [
+      'মন দিয়ে কোড চলছে! কোনো এরর এলে আমাকে বলো~',
+      'Tap tap tap~ helping keep focus steady!',
+      'কোড বা বাগ বুঝতে স্ক্রিন দেখালেও সাহায্য করবো!',
+    ],
+    weights: { morning: 0, afternoon: 0, evening: 0, night: 0 },
+    contextOnly: true,
+    followUps: ['cozy_tea', 'stretch_yawn'],
+  },
+  gaming_cheer: {
+    id: 'gaming_cheer',
+    label: 'Cheering on your game',
+    emotion: 'excited',
+    minDurationMs: 16000,
+    maxDurationMs: 24000,
+    bubbleLines: [
+      'জিততে হবে কিন্তু! আমি পাশ থেকে চিয়ার করছি~',
+      'Go go go! Cheering for your next round!',
+      'দারুণ মুভ! গেমটা জমিয়ে খেলো~',
+    ],
+    weights: { morning: 0, afternoon: 0, evening: 0, night: 0 },
+    contextOnly: true,
+    followUps: ['play_tails', 'cozy_tea'],
+  },
+  cozy_tea: {
+    id: 'cozy_tea',
+    label: 'Sipping warm tea quietly',
+    emotion: 'caring',
+    minDurationMs: 15000,
+    maxDurationMs: 22000,
+    bubbleLines: [
+      'গরম এক কাপ চা নিয়ে বসলাম—তুমিও একটু পানি খেয়ো~',
+      'Warm tea break~ relaxing right beside your screen.',
+      'হালকা বিশ্রাম নিয়ে নিলে মাথাটা ফুরফুরে লাগে!',
+    ],
+    weights: { morning: 2, afternoon: 2, evening: 3, night: 2 },
+    followUps: ['read_book', 'sit_relax'],
+  },
 };
 
 const ALL_ACTIVITIES: ActiveMiniActivityId[] = Object.keys(
   ACTIVITY_CATALOG
 ) as ActiveMiniActivityId[];
+const RANDOM_IDLE_ACTIVITIES: ActiveMiniActivityId[] = ALL_ACTIVITIES.filter(
+  (id) => !ACTIVITY_CATALOG[id].contextOnly
+);
 
 const RANDOM_EXPRESSIONS: KitsuEmotion[] = ['happy', 'shy', 'surprised', 'caring', 'excited'];
 const WALK_WAYPOINTS = [-64, -28, 22, 62, 14, -44];
@@ -242,14 +309,19 @@ function savePersistedState(state: PersistedActivityState) {
 
 export class AutonomousActivityController {
   private listeners = new Set<(snapshot: AutonomousActivitySnapshot) => void>();
-  private mainTimer: number | null = null;
-  private walkTimer: number | null = null;
-  private exprTimer: number | null = null;
+  private mainTimer: ReturnType<typeof setTimeout> | null = null;
+  private walkTimer: ReturnType<typeof setTimeout> | null = null;
+  private exprTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenAt: number | null = null;
 
   private persisted: PersistedActivityState;
   private snapshot: AutonomousActivitySnapshot;
   private lastCompletedActivity: ActiveMiniActivityId | null = null;
+  private contextOverride: {
+    activity: ActiveMiniActivityId;
+    label?: string | null;
+    bubbleText?: string | null;
+  } | null = null;
   private started = false;
 
   constructor() {
@@ -266,6 +338,7 @@ export class AutonomousActivityController {
       pausedByVisibility: typeof document !== 'undefined' ? document.hidden : false,
       pausedByConversation: false,
       enabled: this.persisted.enabled,
+      contextDriven: false,
     };
   }
 
@@ -285,8 +358,11 @@ export class AutonomousActivityController {
     if (this.started) return;
     this.started = true;
     if (this.canSchedule()) {
-      // Gentle initial idle delay before first autonomous activity
-      this.scheduleNextIdleGap(randomBetween(5500, 9500));
+      if (this.contextOverride) {
+        this.applyContextSnapshot();
+      } else {
+        this.scheduleNextIdleGap(randomBetween(5500, 9500));
+      }
     }
   }
 
@@ -316,13 +392,67 @@ export class AutonomousActivityController {
         walkY: 0,
         facing: 1,
         approachScale: 1,
+        contextDriven: false,
       });
       return;
     }
 
     this.updateSnapshot({ enabled: true });
     if (this.canSchedule()) {
-      this.scheduleNextIdleGap(randomBetween(3500, 6500));
+      if (this.contextOverride) {
+        this.applyContextSnapshot();
+      } else {
+        this.scheduleNextIdleGap(randomBetween(3500, 6500));
+      }
+    }
+  }
+
+  /**
+   * Sync real-time desktop/app/music/focus context into Kitsu's animation state.
+   * Passing `null` clears context lock and resumes gentle autonomous idle activities.
+   */
+  setExternalContextActivity(
+    activity: ActiveMiniActivityId | null,
+    options?: { label?: string | null; bubbleText?: string | null }
+  ) {
+    if (!activity) {
+      const hadOverride = this.contextOverride !== null;
+      this.contextOverride = null;
+      if (hadOverride && this.snapshot.contextDriven) {
+        this.clearAllTimers();
+        this.updateSnapshot({
+          activity: 'idle',
+          label: 'Relaxing in study room',
+          emotion: 'neutral',
+          bubbleText: null,
+          walkX: 0,
+          walkY: 0,
+          facing: 1,
+          approachScale: 1,
+          contextDriven: false,
+        });
+        if (this.canSchedule()) {
+          this.scheduleNextIdleGap(randomBetween(4500, 9000));
+        }
+      }
+      return;
+    }
+
+    const nextOverride = {
+      activity,
+      label: options?.label ?? null,
+      bubbleText: options?.bubbleText ?? null,
+    };
+
+    const unchanged =
+      this.contextOverride &&
+      this.contextOverride.activity === nextOverride.activity &&
+      this.contextOverride.label === nextOverride.label &&
+      this.snapshot.contextDriven;
+
+    this.contextOverride = nextOverride;
+    if (!unchanged && this.canSchedule()) {
+      this.applyContextSnapshot();
     }
   }
 
@@ -339,6 +469,7 @@ export class AutonomousActivityController {
           walkX: 0,
           walkY: 0,
           approachScale: 1,
+          contextDriven: false,
         });
       } else {
         this.updateSnapshot({ pausedByVisibility: true });
@@ -351,6 +482,11 @@ export class AutonomousActivityController {
     this.updateSnapshot({ pausedByVisibility: false });
 
     if (!this.canSchedule()) return;
+
+    if (this.contextOverride) {
+      this.applyContextSnapshot();
+      return;
+    }
 
     // React warmly when the user returns after stepping away
     if (awayMs >= 22000 && Math.random() < 0.7) {
@@ -374,6 +510,7 @@ export class AutonomousActivityController {
         walkY: 0,
         facing: 1,
         approachScale: 1,
+        contextDriven: false,
       });
       return;
     }
@@ -384,8 +521,11 @@ export class AutonomousActivityController {
     });
 
     if (this.canSchedule()) {
-      // Natural calm period after a conversation finishes before roaming/napping again
-      this.scheduleNextIdleGap(randomBetween(11000, 17000));
+      if (this.contextOverride) {
+        this.applyContextSnapshot();
+      } else {
+        this.scheduleNextIdleGap(randomBetween(11000, 17000));
+      }
     }
   }
 
@@ -401,6 +541,7 @@ export class AutonomousActivityController {
         walkY: 0,
         facing: 1,
         approachScale: 1,
+        contextDriven: false,
       });
     }
     if (this.canSchedule()) {
@@ -414,6 +555,28 @@ export class AutonomousActivityController {
     this.startActivity(chosen);
   }
 
+  private applyContextSnapshot() {
+    if (!this.contextOverride) return;
+    this.clearAllTimers();
+    const desc = ACTIVITY_CATALOG[this.contextOverride.activity];
+    const line =
+      this.contextOverride.bubbleText ||
+      desc.bubbleLines[0] ||
+      null;
+
+    this.updateSnapshot({
+      activity: this.contextOverride.activity,
+      label: this.contextOverride.label || desc.label,
+      emotion: desc.emotion,
+      bubbleText: line,
+      walkX: 0,
+      walkY: 0,
+      facing: 1,
+      approachScale: 1,
+      contextDriven: true,
+    });
+  }
+
   private canSchedule(): boolean {
     return (
       this.started &&
@@ -425,15 +588,15 @@ export class AutonomousActivityController {
 
   private clearAllTimers() {
     if (this.mainTimer !== null) {
-      window.clearTimeout(this.mainTimer);
+      clearTimeout(this.mainTimer);
       this.mainTimer = null;
     }
     if (this.walkTimer !== null) {
-      window.clearTimeout(this.walkTimer);
+      clearTimeout(this.walkTimer);
       this.walkTimer = null;
     }
     if (this.exprTimer !== null) {
-      window.clearTimeout(this.exprTimer);
+      clearTimeout(this.exprTimer);
       this.exprTimer = null;
     }
   }
@@ -441,8 +604,12 @@ export class AutonomousActivityController {
   private scheduleNextIdleGap(delayMs: number) {
     this.clearAllTimers();
     if (!this.canSchedule()) return;
-    this.mainTimer = window.setTimeout(() => {
+    this.mainTimer = setTimeout(() => {
       if (!this.canSchedule()) return;
+      if (this.contextOverride) {
+        this.applyContextSnapshot();
+        return;
+      }
       const next = this.pickSmartActivity();
       this.startActivity(next);
     }, delayMs);
@@ -451,9 +618,9 @@ export class AutonomousActivityController {
   private pickSmartActivity(): ActiveMiniActivityId {
     const windowName = getTimeWindow();
     const recentSet = new Set(this.persisted.recentHistory.slice(-3));
-    let candidates = ALL_ACTIVITIES.filter((id) => !recentSet.has(id));
+    let candidates = RANDOM_IDLE_ACTIVITIES.filter((id) => !recentSet.has(id));
     if (candidates.length === 0) {
-      candidates = ALL_ACTIVITIES.filter((id) => id !== this.lastCompletedActivity);
+      candidates = RANDOM_IDLE_ACTIVITIES.filter((id) => id !== this.lastCompletedActivity);
     }
 
     const followUps = this.lastCompletedActivity
@@ -510,6 +677,7 @@ export class AutonomousActivityController {
       walkY: 0,
       facing: 1,
       approachScale: id === 'seek_attention' ? 1.09 : 1,
+      contextDriven: false,
     });
 
     if (id === 'walk_room') {
@@ -517,15 +685,14 @@ export class AutonomousActivityController {
     } else if (id === 'random_expression') {
       this.runExpressionCycle();
     } else if (id === 'stretch_yawn') {
-      // Shift smoothly from excited stretch to sleepy yawn halfway through
-      this.exprTimer = window.setTimeout(() => {
+      this.exprTimer = setTimeout(() => {
         if (this.snapshot.activity === 'stretch_yawn') {
           this.updateSnapshot({ emotion: 'sleepy' });
         }
       }, Math.round(duration * 0.42));
     }
 
-    this.mainTimer = window.setTimeout(() => {
+    this.mainTimer = setTimeout(() => {
       this.finishActivity(id);
     }, duration);
   }
@@ -544,9 +711,9 @@ export class AutonomousActivityController {
         walkY: targetY,
         facing,
       });
-      this.walkTimer = window.setTimeout(step, randomBetween(2400, 3400));
+      this.walkTimer = setTimeout(step, randomBetween(2400, 3400));
     };
-    this.walkTimer = window.setTimeout(step, 350);
+    this.walkTimer = setTimeout(step, 350);
   }
 
   private runExpressionCycle() {
@@ -554,14 +721,18 @@ export class AutonomousActivityController {
       if (this.snapshot.activity !== 'random_expression' || !this.canSchedule()) return;
       const next = RANDOM_EXPRESSIONS[Math.floor(Math.random() * RANDOM_EXPRESSIONS.length)];
       this.updateSnapshot({ emotion: next });
-      this.exprTimer = window.setTimeout(cycle, randomBetween(2800, 4200));
+      this.exprTimer = setTimeout(cycle, randomBetween(2800, 4200));
     };
-    this.exprTimer = window.setTimeout(cycle, 3000);
+    this.exprTimer = setTimeout(cycle, 3000);
   }
 
   private finishActivity(id: ActiveMiniActivityId) {
     this.clearAllTimers();
     this.lastCompletedActivity = id;
+    if (this.contextOverride && this.canSchedule()) {
+      this.applyContextSnapshot();
+      return;
+    }
     this.updateSnapshot({
       activity: 'idle',
       label: 'Relaxing in study room',
@@ -571,6 +742,7 @@ export class AutonomousActivityController {
       walkY: 0,
       facing: 1,
       approachScale: 1,
+      contextDriven: false,
     });
     if (this.canSchedule()) {
       this.scheduleNextIdleGap(randomBetween(7000, 14000));

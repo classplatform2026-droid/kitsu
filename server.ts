@@ -90,7 +90,14 @@ import {
   processBanglaPcCommand,
   tryProcessChatPcCommand,
 } from './src/services/pcControl/bengaliIntentRouter.ts';
-import { resolveSafeScreenshotPath } from './src/services/pcControl/screenController.ts';
+import {
+  assistWithScreenVision,
+  resolveSafeScreenshotPath,
+} from './src/services/pcControl/screenController.ts';
+import {
+  buildProactiveCheckIn,
+  getCachedCompanionContext,
+} from './src/services/companion/companionContextService.ts';
 import {
   resetEmergencyStop,
   triggerEmergencyStop,
@@ -128,7 +135,7 @@ import {
   executeAiQuickActionsBatch,
   runAiGuidedQuickAction,
 } from './src/services/quickActions/aiQuickActionBridge.ts';
-import type { ClientTimeContext } from './src/types/kitsu.ts';
+import type { ClientTimeContext, ScreenAssistMode } from './src/types/kitsu.ts';
 import {
   executeTaskWithKitsuAI,
   processDueScheduledTasks,
@@ -501,12 +508,36 @@ export async function startServer(options?: {
         tokensOutput: result.completionTokens,
       });
 
+      let memorySaved = false;
+      if (!opts.isRegenerate && savedUserMessageId) {
+        try {
+          const memOutcome = runLocalMemoryPipeline({
+            conversationId,
+            userMessageId: savedUserMessageId,
+            userMessage: effectiveUserMessage,
+            assistantEmotion: result.structured.emotion,
+            assistantIntent: result.structured.intent,
+            assistantTaskStatus: result.structured.task_status,
+            memoryEnabled: settings.memory_enabled,
+            autoSaveSuggested: settings.memory_enabled && settings.auto_suggest_memory,
+            assistantSuggestedMemory: result.structured.suggested_memory ?? null,
+          });
+          memorySaved = memOutcome.savedCount > 0;
+        } catch {
+          // non-fatal local extraction failure
+        }
+      }
+
       sendEvent('done', {
         message: savedAssistant,
         emotion: result.structured.emotion,
         intent: finalIntent,
         task_status: result.structured.task_status,
-        suggested_memory: result.structured.suggested_memory ?? null,
+        suggested_memory:
+          settings.memory_enabled && settings.auto_suggest_memory && memorySaved
+            ? null
+            : (result.structured.suggested_memory ?? null),
+        memory_saved: memorySaved,
         provider_name: winningProvider.config.name,
         failover_used: failoverUsed,
         quick_action: primaryQuickAction,
@@ -514,7 +545,7 @@ export async function startServer(options?: {
       });
       res.end();
 
-      // Defer non-critical usage recording & deterministic local memory pipeline off the response critical path
+      // Defer non-critical usage recording & incremental consolidation off the response critical path
       setImmediate(() => {
         try {
           if (result.promptTokens > 0 || result.completionTokens > 0) {
@@ -527,15 +558,6 @@ export async function startServer(options?: {
             });
           }
           if (!opts.isRegenerate && savedUserMessageId) {
-            runLocalMemoryPipeline({
-              conversationId,
-              userMessageId: savedUserMessageId,
-              userMessage: effectiveUserMessage,
-              assistantEmotion: result.structured.emotion,
-              assistantIntent: result.structured.intent,
-              assistantTaskStatus: result.structured.task_status,
-              memoryEnabled: settings.memory_enabled,
-            });
             scheduleConversationConsolidation(conversationId);
           }
         } catch {
@@ -1182,6 +1204,179 @@ export async function startServer(options?: {
     const details = typeof req.body?.details === 'string' ? req.body.details : null;
     addLog('info', 'desktop', action, details);
     res.json({ ok: true });
+  });
+
+  // Companion Context, Proactive Check-In & User-Triggered Screen-Aware Vision Assist
+  app.get('/api/companion/context', async (req, res) => {
+    try {
+      const force = req.query.force === '1' || req.query.force === 'true';
+      const context = await getCachedCompanionContext(force);
+      res.json(context);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to detect companion context.' });
+    }
+  });
+
+  app.post('/api/companion/proactive-checkin', async (req, res) => {
+    try {
+      const sessionMinutesRaw = Number(req.body?.sessionMinutes ?? 0);
+      const sessionMinutes = Number.isFinite(sessionMinutesRaw)
+        ? Math.max(0, Math.min(1440, sessionMinutesRaw))
+        : 0;
+      const timerJustCompleted = Boolean(req.body?.timerJustCompleted);
+      const lastCheckInReason =
+        typeof req.body?.lastCheckInReason === 'string'
+          ? req.body.lastCheckInReason.slice(0, 60)
+          : null;
+      const hour =
+        typeof req.body?.hour === 'number' && Number.isFinite(req.body.hour)
+          ? Math.max(0, Math.min(23, Math.floor(req.body.hour)))
+          : new Date().getHours();
+
+      const [context, settings] = await Promise.all([
+        getCachedCompanionContext(false).catch(() => undefined),
+        Promise.resolve(getSettings()),
+      ]);
+      const memories = settings.memory_enabled
+        ? listMemories().map((m) => ({
+            category: m.category,
+            title: m.title,
+            content: m.content,
+          }))
+        : [];
+
+      const checkIn = buildProactiveCheckIn({
+        sessionMinutes,
+        timerJustCompleted,
+        context,
+        memoryRows: memories,
+        hour,
+        lastCheckInReason,
+      });
+
+      res.json({ checkIn });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Proactive check-in failed.' });
+    }
+  });
+
+  app.post('/api/screen/assist', async (req, res) => {
+    try {
+      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim() : 'explain';
+      const mode: ScreenAssistMode =
+        rawMode === 'fix_error' || rawMode === 'translate' || rawMode === 'custom'
+          ? rawMode
+          : 'explain';
+      const question =
+        typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 500) : '';
+      const source =
+        req.body?.source === 'desktop' || req.body?.source === 'browser' ? req.body.source : 'auto';
+      const imageBase64 =
+        typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined;
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
+      const windowHint =
+        typeof req.body?.windowHint === 'string' ? req.body.windowHint.slice(0, 200) : undefined;
+
+      const result = await assistWithScreenVision({
+        mode,
+        question,
+        source,
+        imageBase64,
+        mimeType,
+        windowHint,
+      });
+
+      if (!result.ok) {
+        res.status(result.statusCode || 400).json({
+          ok: false,
+          answer: '',
+          emotion: 'thinking',
+          sourceUsed: result.sourceUsed,
+          needsBrowserCapture: Boolean(result.needsBrowserCapture),
+          error: result.error || 'Screen analysis failed.',
+        });
+        return;
+      }
+
+      const answerText = result.answer || '';
+      const emotion = result.emotion || 'happy';
+
+      const activeProv = getActiveProviderRaw()?.config;
+      let savedMessages: ReturnType<typeof addMessage>[] | undefined;
+      let resolvedConversationId: string | undefined;
+      if (req.body?.saveToConversation) {
+        const requestedConvId =
+          typeof req.body?.conversationId === 'string' ? req.body.conversationId.trim() : '';
+        const existingConv = requestedConvId ? getConversation(requestedConvId) : null;
+        const conv = existingConv || createConversation('Screen Help');
+        resolvedConversationId = conv.id;
+
+        const userLabelMap: Record<ScreenAssistMode, string> = {
+          explain: 'আমার বর্তমান স্ক্রিন দেখে সংক্ষেপে বুঝিয়ে দাও।',
+          fix_error: 'আমার স্ক্রিনের এরর বা সমস্যা দেখে সমাধান দাও।',
+          translate: 'আমার স্ক্রিনের লেখাগুলো বাংলায় অনুবাদ করে দাও।',
+          custom: question || 'আমার স্ক্রিন দেখে সাহায্য করো।',
+        };
+        const userPromptText =
+          mode !== 'custom' && question
+            ? `${userLabelMap[mode]} (${question})`
+            : userLabelMap[mode];
+
+        const userMsg = addMessage({
+          conversationId: conv.id,
+          role: 'user',
+          content: `[Screen Assist · ${result.activeWindowTitle || result.sourceUsed}] ${userPromptText}`,
+        });
+        const assistantMsg = addMessage({
+          conversationId: conv.id,
+          role: 'assistant',
+          content: answerText,
+          emotion,
+          intent: 'screen_assist',
+          taskStatus: 'completed',
+          providerId: activeProv?.id || null,
+          model: result.model || 'gemini-4-hydrogen',
+          tokensInput: result.tokensInput ?? 0,
+          tokensOutput: result.tokensOutput ?? 0,
+        });
+        savedMessages = [userMsg, assistantMsg];
+      }
+
+      // Log token usage for observability if available
+      if ((result.tokensInput ?? 0) > 0 || (result.tokensOutput ?? 0) > 0) {
+        recordTokenUsage({
+          providerId: activeProv?.id || 'provider-gemini-default',
+          model: result.model || 'gemini-4-hydrogen',
+          conversationId: resolvedConversationId ?? null,
+          promptTokens: result.tokensInput ?? 0,
+          completionTokens: result.tokensOutput ?? 0,
+        });
+      }
+
+      const ctx = await getCachedCompanionContext(false).catch(() => null);
+
+      res.json({
+        ok: true,
+        answer: answerText,
+        emotion,
+        sourceUsed: result.sourceUsed,
+        activeWindowTitle: result.activeWindowTitle ?? ctx?.windowTitle ?? null,
+        appCategory: ctx?.category ?? 'idle',
+        model: result.model,
+        tokensInput: result.tokensInput,
+        tokensOutput: result.tokensOutput,
+        conversationId: resolvedConversationId,
+        savedMessages,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        answer: '',
+        emotion: 'sad',
+        sourceUsed: 'desktop',
+        error: err instanceof Error ? err.message : 'Screen assistance failed.',
+      });
+    }
   });
 
   // Advanced Windows PC Control System (protected by authenticated loopback bridge middleware)

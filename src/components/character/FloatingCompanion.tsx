@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KitsuCharacter } from './KitsuCharacter';
+import { Monitor, MessageSquare, X } from 'lucide-react';
+import {
+  KitsuCharacter,
+  type KitsuParticleBurst,
+  type KitsuPetZone,
+} from './KitsuCharacter';
 import { useKitsu } from '../../store/KitsuContext';
 import type { KitsuEmotion } from '../../types/kitsu';
 
@@ -11,18 +16,22 @@ const MIN_FLOATING_SIZE = 80;
 const MAX_FLOATING_SIZE = 340;
 const VIEWPORT_PADDING = 12;
 
-const QUICK_REACTION_EMOTIONS: KitsuEmotion[] = ['happy', 'excited', 'caring', 'shy', 'surprised'];
-const REACTION_LINES: Record<KitsuEmotion, string> = {
-  neutral: 'I am right here!',
-  happy: 'Hehe, hi!',
-  excited: 'Yay! Ready to help!',
-  caring: 'Take a quick breather too~',
-  shy: 'Eep, that tickles!',
-  surprised: 'Whoa! What is up?',
-  thinking: 'Hmm, let me think...',
-  sleepy: 'Zzz... sleepy fox...',
-  sad: 'Aww, need a hug?',
-  angry: 'Hey! Too many pokes!',
+const ZONE_REACTIONS: Record<
+  KitsuPetZone,
+  Array<{ emotion: KitsuEmotion; line: string; burst: KitsuParticleBurst }>
+> = {
+  head: [
+    { emotion: 'caring', line: 'ম্মম~ মাথায় আদর করলে খুব আরাম লাগে!', burst: 'hearts' },
+    { emotion: 'happy', line: 'Hehe~ headpats give me extra energy!', burst: 'hearts' },
+  ],
+  cheek: [
+    { emotion: 'shy', line: 'ইহ! গাল আর স্কার্ফে সুড়সুড়ি লাগে তো~', burst: 'sparkles' },
+    { emotion: 'shy', line: 'Eep! My scarf bell is ticklish~', burst: 'sparkles' },
+  ],
+  paws: [
+    { emotion: 'excited', line: 'হাই-ফাইভ! আজকের কাজ দারুণ হবে ♪', burst: 'notes' },
+    { emotion: 'happy', line: 'High paw! Ready to help anytime~', burst: 'sparkles' },
+  ],
 };
 
 function clampSize(val: number): number {
@@ -52,6 +61,14 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setFloatingOverlayOpen,
     autonomousState,
     notifyUserInteraction,
+    proactiveCheckIn,
+    dismissProactiveCheckIn,
+    handleProactiveAction,
+    isScreenAssisting,
+    lastScreenAssist,
+    clearLastScreenAssist,
+    runScreenAssist,
+    launchChatWithPrompt,
   } = useKitsu();
 
   const initialSize = clampSize(characterPrefs.floating_size || 180);
@@ -65,20 +82,18 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [dragTilt, setDragTilt] = useState(0);
   const [bubbleText, setBubbleText] = useState<string | null>(null);
+  const [particleBurst, setParticleBurst] = useState<KitsuParticleBurst>('none');
+  const [particleBurstKey, setParticleBurstKey] = useState(0);
+  const [showAssistCard, setShowAssistCard] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const posRef = useRef(pos);
   const liveSizeRef = useRef(liveSize);
   const bubbleTimerRef = useRef<number | null>(null);
+  const burstTimerRef = useRef<number | null>(null);
   const wheelSaveTimerRef = useRef<number | null>(null);
   const suppressClickUntilRef = useRef(0);
   const clickTimestampsRef = useRef<number[]>([]);
-  const petTrackerRef = useRef<{ lastX: number; reversals: number; lastDir: number; lastPetAt: number }>({
-    lastX: 0,
-    reversals: 0,
-    lastDir: 0,
-    lastPetAt: 0,
-  });
 
   const draggingRef = useRef<{
     active: boolean;
@@ -103,7 +118,16 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   posRef.current = pos;
   liveSizeRef.current = liveSize;
 
-  const showBubble = useCallback((text: string, ms = 2200) => {
+  const triggerBurst = useCallback((burst: KitsuParticleBurst) => {
+    if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
+    setParticleBurst(burst);
+    setParticleBurstKey((k) => k + 1);
+    burstTimerRef.current = window.setTimeout(() => {
+      setParticleBurst('none');
+    }, 1150);
+  }, []);
+
+  const showBubble = useCallback((text: string, ms = 2400) => {
     if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     setBubbleText(text);
     bubbleTimerRef.current = window.setTimeout(() => {
@@ -112,8 +136,15 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   }, []);
 
   useEffect(() => {
+    if (lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error)) {
+      setShowAssistCard(true);
+    }
+  }, [lastScreenAssist]);
+
+  useEffect(() => {
     return () => {
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
+      if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
       if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
     };
   }, []);
@@ -126,7 +157,39 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setLiveSize(syncedSize);
   }, [characterPrefs.floating_size]);
 
-  // Sync position from persisted prefs when floating_x / floating_y change externally (never mid-drag)
+  const triggerFloatingScreenHelp = useCallback(async () => {
+    notifyUserInteraction();
+    showBubble('স্ক্রিন দেখে নিচ্ছি...', 6000);
+    const res = await runScreenAssist({ mode: 'explain' });
+    if (res.ok) {
+      setShowAssistCard(true);
+      triggerBurst('sparkles');
+    } else if (res.error) {
+      showBubble(res.error, 3600);
+    }
+  }, [notifyUserInteraction, runScreenAssist, showBubble, triggerBurst]);
+
+  // Listen to native Electron context-menu actions
+  useEffect(() => {
+    if (mode !== 'electron-window' || !window.kitsuDesktop?.onCompanionAction) return;
+    return window.kitsuDesktop.onCompanionAction((action) => {
+      notifyUserInteraction();
+      if (action.type === 'cheer') {
+        setEmotion('happy', { durationMs: 3200 });
+        triggerBurst('hearts');
+        showBubble('হেহে, ধন্যবাদ! মুড ফুরফুরে হয়ে গেল~');
+      } else if (action.type === 'size' && typeof action.size === 'number') {
+        const safe = clampSize(action.size);
+        liveSizeRef.current = safe;
+        setLiveSize(safe);
+        showBubble(`Size: ${safe}px`, 1100);
+      } else if (action.type === 'screen_help') {
+        void triggerFloatingScreenHelp();
+      }
+    });
+  }, [mode, notifyUserInteraction, setEmotion, showBubble, triggerBurst, triggerFloatingScreenHelp]);
+
+  // Sync position from persisted prefs when floating_x / floating_y change externally (overlay mode only)
   useEffect(() => {
     if (mode !== 'overlay' || draggingRef.current.active) return;
     const clamped = clampPosToViewport(
@@ -138,7 +201,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setPos(clamped);
   }, [characterPrefs.floating_x, characterPrefs.floating_y, mode]);
 
-  // Keep companion inside viewport when size changes or window resizes (without resetting position)
+  // Keep companion inside viewport when size changes or window resizes (overlay mode)
   useEffect(() => {
     if (mode !== 'overlay') return;
     const clampCurrentPosition = () => {
@@ -189,38 +252,43 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     return () => window.removeEventListener('pointermove', onGlobalPointerMove);
   }, []);
 
-  // Window-level drag tracking so fast movement, SVG children, or iframes never drop drag state
+  // Unified drag tracking for both web overlay and Electron frameless desktop window
   useEffect(() => {
-    if (mode !== 'overlay') return;
-
     const onWindowPointerMove = (e: PointerEvent) => {
       const drag = draggingRef.current;
       if (!drag.active) return;
       if (drag.pointerId !== null && e.pointerId !== drag.pointerId) return;
 
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      const vx = e.clientX - drag.lastX;
-      drag.lastX = e.clientX;
+      const curX = mode === 'electron-window' ? e.screenX : e.clientX;
+      const curY = mode === 'electron-window' ? e.screenY : e.clientY;
+      const dx = curX - drag.startX;
+      const dy = curY - drag.startY;
+      const vx = curX - drag.lastX;
+      drag.lastX = curX;
 
       if (!drag.moved && Math.hypot(dx, dy) > 4) {
         drag.moved = true;
         setContextMenu(null);
         setIsDragging(true);
         setEmotion('surprised', { persistent: true });
-        showBubble('Wheee~!', 1400);
+        showBubble('উইই~!', 1300);
       }
 
       if (!drag.moved) return;
 
       setDragTilt(Math.max(-16, Math.min(16, vx * 1.15)));
-      const next = clampPosToViewport(
-        drag.originX + dx,
-        drag.originY + dy,
-        liveSizeRef.current
-      );
-      posRef.current = next;
-      setPos(next);
+
+      if (mode === 'electron-window') {
+        window.kitsuDesktop?.moveCompanion?.(drag.originX + dx, drag.originY + dy);
+      } else {
+        const next = clampPosToViewport(
+          drag.originX + dx,
+          drag.originY + dy,
+          liveSizeRef.current
+        );
+        posRef.current = next;
+        setPos(next);
+      }
     };
 
     const finishDrag = (e: PointerEvent) => {
@@ -249,11 +317,18 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       if (wasMoved) {
         suppressClickUntilRef.current = Date.now() + 260;
         setEmotion('happy', { durationMs: 2400 });
-        const finalPos = posRef.current;
-        void updateCharacterPrefs({
-          floating_x: Math.round(finalPos.x),
-          floating_y: Math.round(finalPos.y),
-        });
+        if (mode === 'electron-window') {
+          const finalBounds = window.kitsuDesktop?.getCompanionBounds?.();
+          const finalX = finalBounds?.x ?? drag.originX;
+          const finalY = finalBounds?.y ?? drag.originY;
+          window.kitsuDesktop?.saveCompanionPosition?.(finalX, finalY);
+        } else {
+          const finalPos = posRef.current;
+          void updateCharacterPrefs({
+            floating_x: Math.round(finalPos.x),
+            floating_y: Math.round(finalPos.y),
+          });
+        }
       }
     };
 
@@ -267,13 +342,15 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     };
   }, [mode, setEmotion, showBubble, updateCharacterPrefs]);
 
-  // Non-passive wheel listener so scrolling on Kitsu smoothly resizes without scrolling the page behind it
+  // Non-passive wheel listener so scrolling on Kitsu smoothly resizes both SVG and native Electron window
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement | null)?.closest('[data-kitsu-context-menu]')) return;
+      if ((e.target as HTMLElement | null)?.closest('[data-kitsu-context-menu],[data-kitsu-interactive-bubble]')) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
 
@@ -295,7 +372,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       liveSizeRef.current = nextSize;
       setLiveSize(nextSize);
 
-      if (mode === 'overlay') {
+      if (mode === 'electron-window') {
+        window.kitsuDesktop?.resizeCompanion?.(nextSize);
+      } else {
         const clamped = clampPosToViewport(posRef.current.x, posRef.current.y, nextSize);
         posRef.current = clamped;
         setPos(clamped);
@@ -318,21 +397,43 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
   const handlePointerDown = (e: React.PointerEvent) => {
     notifyUserInteraction();
-    if (mode !== 'overlay') return;
-    if ((e.target as HTMLElement | null)?.closest('[data-kitsu-context-menu]')) return;
+    if (
+      (e.target as HTMLElement | null)?.closest(
+        '[data-kitsu-context-menu],[data-kitsu-interactive-bubble]'
+      )
+    ) {
+      return;
+    }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     e.preventDefault();
-    draggingRef.current = {
-      active: true,
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      originX: posRef.current.x,
-      originY: posRef.current.y,
-      moved: false,
-    };
+
+    if (mode === 'electron-window') {
+      const bounds = window.kitsuDesktop?.getCompanionBounds?.();
+      const originX = bounds?.x ?? characterPrefs.floating_x ?? 40;
+      const originY = bounds?.y ?? characterPrefs.floating_y ?? 40;
+      draggingRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.screenX,
+        startY: e.screenY,
+        lastX: e.screenX,
+        originX,
+        originY,
+        moved: false,
+      };
+    } else {
+      draggingRef.current = {
+        active: true,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        originX: posRef.current.x,
+        originY: posRef.current.y,
+        moved: false,
+      };
+    }
 
     try {
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -341,40 +442,34 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }
   };
 
-  const handlePointerMoveHover = (e: React.PointerEvent) => {
-    // Detect gentle head petting while hovering over upper half of Kitsu
-    if (draggingRef.current.active || !containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-    if (relY > 0.1 && relY < 0.55) {
-      const diff = e.clientX - petTrackerRef.current.lastX;
-      if (Math.abs(diff) > 5) {
-        const dir = diff > 0 ? 1 : -1;
-        if (petTrackerRef.current.lastDir !== 0 && dir !== petTrackerRef.current.lastDir) {
-          petTrackerRef.current.reversals += 1;
-        }
-        petTrackerRef.current.lastDir = dir;
-        petTrackerRef.current.lastX = e.clientX;
-        const now = Date.now();
-        if (petTrackerRef.current.reversals >= 3 && now - petTrackerRef.current.lastPetAt > 2500) {
-          petTrackerRef.current.reversals = 0;
-          petTrackerRef.current.lastPetAt = now;
-          setEmotion('caring', { durationMs: 3600 });
-          showBubble('Purr~ that feels cozy!');
-        }
-      }
-    }
-  };
+  const handlePetZone = useCallback(
+    (zone: KitsuPetZone) => {
+      if (draggingRef.current.active) return;
+      notifyUserInteraction();
+      setEmotion('caring', { durationMs: 3600 });
+      triggerBurst(zone === 'paws' ? 'sparkles' : 'hearts');
+      showBubble(
+        zone === 'head'
+          ? 'পারর~ মাথায় আদর খুব ভালো লাগছে!'
+          : zone === 'cheek'
+            ? 'হাহা~ স্কার্ফে সুড়সুড়ি লাগে তো!'
+            : 'থ্যাংক ইউ~ আমার থাবা ধরে আছো!',
+        2400
+      );
+    },
+    [notifyUserInteraction, setEmotion, showBubble, triggerBurst]
+  );
 
   const handleHoverWake = () => {
     notifyUserInteraction();
     if (emotion === 'sleepy' || autonomousState.activity === 'nap') {
       setEmotion('surprised', { durationMs: 2200 });
-      showBubble('Oh! I am awake!');
+      triggerBurst('sparkles');
+      showBubble('ওহ! জেগে গেছি~');
     }
   };
 
-  const handleClick = () => {
+  const handleZoneClick = (zone: KitsuPetZone) => {
     notifyUserInteraction();
     if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
 
@@ -385,20 +480,27 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     if (clickTimestampsRef.current.length >= 4) {
       clickTimestampsRef.current = [];
       setEmotion('angry', { durationMs: 2800 });
-      showBubble(REACTION_LINES.angry);
+      showBubble('এই! এত খোঁচা দিচ্ছো কেন?');
       return;
     }
 
-    const nextEm = QUICK_REACTION_EMOTIONS[reactionIndex % QUICK_REACTION_EMOTIONS.length];
+    const pool = ZONE_REACTIONS[zone];
+    const picked = pool[reactionIndex % pool.length];
     setReactionIndex((i) => i + 1);
-    setEmotion(nextEm, { durationMs: 3200 });
-    showBubble(REACTION_LINES[nextEm]);
+    setEmotion(picked.emotion, { durationMs: 3200 });
+    triggerBurst(picked.burst);
+    showBubble(picked.line);
   };
 
   const handleDoubleClick = () => {
     if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
-    if (mode === 'electron-window' && window.kitsuDesktop?.openMainWindow) {
-      window.kitsuDesktop.openMainWindow();
+    if (mode === 'electron-window') {
+      if (window.kitsuDesktop?.openMainChat) {
+        window.kitsuDesktop.openMainChat();
+      } else {
+        window.kitsuDesktop?.openMainWindow?.('chats');
+      }
+      showBubble('Opening chat!');
     } else {
       setPage('chats');
       showBubble('Opening chat!');
@@ -408,6 +510,10 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (mode === 'electron-window' && window.kitsuDesktop?.showCompanionMenu) {
+      window.kitsuDesktop.showCompanionMenu({ currentSize: liveSizeRef.current });
+      return;
+    }
     setContextMenu({ x: e.clientX, y: e.clientY });
   };
 
@@ -419,7 +525,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }
     liveSizeRef.current = safe;
     setLiveSize(safe);
-    if (mode === 'overlay') {
+    if (mode === 'electron-window') {
+      window.kitsuDesktop?.resizeCompanion?.(safe);
+    } else {
       const clamped = clampPosToViewport(posRef.current.x, posRef.current.y, safe);
       posRef.current = clamped;
       setPos(clamped);
@@ -429,6 +537,14 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setContextMenu(null);
   };
 
+  const bubblePlacementClass =
+    mode === 'overlay' && pos.y < 110 ? 'top-full mt-1.5' : 'bottom-full mb-1.5';
+
+  const activeScreenCard =
+    showAssistCard && lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error)
+      ? lastScreenAssist
+      : null;
+
   return (
     <div
       ref={containerRef}
@@ -436,7 +552,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       onDragStart={(e) => e.preventDefault()}
       className={
         mode === 'electron-window'
-          ? 'flex h-screen w-screen items-center justify-center bg-transparent select-none'
+          ? `flex h-screen w-screen flex-col items-center justify-end pb-3.5 bg-transparent select-none overflow-hidden ${
+              isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            }`
           : `fixed z-50 select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`
       }
       style={
@@ -447,32 +565,109 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
               touchAction: 'none',
             }
           : {
-              // @ts-expect-error Electron CSS drag region
-              WebkitAppRegion: 'drag',
               touchAction: 'none',
             }
       }
       onMouseEnter={handleHoverWake}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMoveHover}
       onContextMenu={handleContextMenu}
     >
-      <div
-        className="relative group"
-        style={
-          mode === 'electron-window'
-            ? {
-                // @ts-expect-error Allow clicking character inside drag window
-                WebkitAppRegion: 'no-drag',
-              }
-            : undefined
-        }
-      >
-        {bubbleText && (
+      <div className="relative group flex flex-col items-center">
+        {/* Interactive Screen-Help Result Card (highest priority when requested) */}
+        {activeScreenCard && !isDragging && (
           <div
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
-              mode === 'overlay' && pos.y < 52 ? 'top-full mt-1.5' : '-top-8'
-            }`}
+            data-kitsu-interactive-bubble="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute left-1/2 -translate-x-1/2 w-[212px] rounded-xl border border-[#368BFF]/60 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#2C3340]">
+              <span className="font-semibold text-[#5BA2FF] inline-flex items-center gap-1">
+                <Monitor className="h-3 w-3" />
+                Screen Help
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAssistCard(false);
+                  clearLastScreenAssist();
+                }}
+                className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                title="Close"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="mt-1.5 max-h-24 overflow-y-auto leading-relaxed text-[#E8F0FF]/95">
+              {activeScreenCard.ok ? activeScreenCard.answer : activeScreenCard.error}
+            </p>
+            {activeScreenCard.ok && (
+              <div className="mt-2 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const summary = activeScreenCard.answer.slice(0, 260);
+                    setShowAssistCard(false);
+                    if (mode === 'electron-window') {
+                      window.kitsuDesktop?.openMainChat?.();
+                    } else {
+                      launchChatWithPrompt(
+                        `এই স্ক্রিন ব্যাখ্যার ওপর ভিত্তি করে আমার সাথে চালিয়ে কথা বলো: ${summary}`
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-[#368BFF] px-2 py-0.5 text-[10px] font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <MessageSquare className="h-2.5 w-2.5" />
+                  <span>Chat</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Interactive Proactive Check-In Bubble */}
+        {!activeScreenCard && proactiveCheckIn && !isDragging && (
+          <div
+            data-kitsu-interactive-bubble="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute left-1/2 -translate-x-1/2 w-[212px] rounded-xl border border-[#368BFF]/55 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
+          >
+            <div className="flex items-start justify-between gap-1.5">
+              <p className="leading-relaxed text-[#E8F0FF]">{proactiveCheckIn.message}</p>
+              <button
+                type="button"
+                onClick={dismissProactiveCheckIn}
+                className="text-[#929DAD] hover:text-[#E8F0FF] shrink-0 cursor-pointer"
+                title="Dismiss"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1">
+              {proactiveCheckIn.actions.map((act, idx) => (
+                <button
+                  key={`${proactiveCheckIn.id}-${idx}`}
+                  type="button"
+                  onClick={() => handleProactiveAction(act)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
+                    act.kind === 'dismiss'
+                      ? 'border border-[#343B48] bg-[#222630] text-[#929DAD] hover:text-[#E8F0FF]'
+                      : 'bg-[#368BFF] text-[#E8F0FF] hover:bg-[#5BA2FF]'
+                  }`}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Lightweight Transient Speech Bubble */}
+        {!activeScreenCard && !proactiveCheckIn && bubbleText && (
+          <div
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${bubblePlacementClass}`}
           >
             {bubbleText}
           </div>
@@ -480,13 +675,15 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
         <KitsuCharacter
           emotion={
-            !isDragging &&
-            !isSpeaking &&
-            !isLiveVoiceActive &&
-            emotion === 'neutral' &&
-            autonomousState.activity !== 'idle'
-              ? autonomousState.emotion
-              : emotion
+            isScreenAssisting
+              ? 'thinking'
+              : !isDragging &&
+                  !isSpeaking &&
+                  !isLiveVoiceActive &&
+                  emotion === 'neutral' &&
+                  autonomousState.activity !== 'idle'
+                ? autonomousState.emotion
+                : emotion
           }
           preferences={characterPrefs}
           isSpeaking={isSpeaking}
@@ -496,34 +693,46 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           gazeOffset={gazeOffset}
           externalTilt={dragTilt}
           autonomousActivity={
-            !isDragging && !isSpeaking && !isLiveVoiceActive && emotion === 'neutral'
+            !isDragging && !isSpeaking && !isLiveVoiceActive && !isScreenAssisting && emotion === 'neutral'
               ? autonomousState.activity
               : 'idle'
           }
           activityFacing={autonomousState.facing}
           isDragging={isDragging}
-          onInteractClick={handleClick}
+          particleBurst={particleBurst}
+          particleBurstKey={particleBurstKey}
+          onInteractZone={handleZoneClick}
+          onPetZone={handlePetZone}
           onInteractDoubleClick={handleDoubleClick}
-          className={mode === 'overlay' ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : ''}
+          className={isDragging ? 'cursor-grabbing' : 'cursor-grab'}
         />
 
         {mode === 'overlay' && !isDragging && (
-          <div className="pointer-events-none mt-1 text-center opacity-0 group-hover:opacity-100 transition-opacity">
-            <span className="rounded bg-[#191D25]/90 border border-[#343B48] px-2 py-0.5 text-[10px] text-[#929DAD]">
-              Drag · Scroll Resize · Double-click Chat
-            </span>
+          <div className="mt-1 flex items-center justify-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              data-kitsu-interactive-bubble="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => void triggerFloatingScreenHelp()}
+              disabled={isScreenAssisting}
+              className="inline-flex items-center gap-1 rounded bg-[#191D25]/95 border border-[#368BFF]/50 px-2 py-0.5 text-[10px] font-medium text-[#E8F0FF] hover:bg-[#263C5B] cursor-pointer"
+              title="Help with current screen"
+            >
+              <Monitor className="h-2.5 w-2.5 text-[#5BA2FF]" />
+              <span>{isScreenAssisting ? 'Reading...' : 'Screen Help'}</span>
+            </button>
           </div>
         )}
       </div>
 
-      {/* Right-Click Context Menu */}
+      {/* Right-Click Context Menu (Web Overlay fallback; Electron uses native OS Menu popup) */}
       {contextMenu && (
         <div
           data-kitsu-context-menu="true"
           className="fixed z-50 w-48 rounded-lg border border-[#2C3340] bg-[#161A22] py-1.5 shadow-xl text-xs text-[#E8F0FF]"
           style={{
             left: Math.max(12, Math.min(contextMenu.x, window.innerWidth - 204)),
-            top: Math.max(12, Math.min(contextMenu.y, window.innerHeight - 230)),
+            top: Math.max(12, Math.min(contextMenu.y, window.innerHeight - 260)),
           }}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -543,8 +752,20 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
             type="button"
             onClick={() => {
               setContextMenu(null);
+              void triggerFloatingScreenHelp();
+            }}
+            className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
+          >
+            <span>Help with Screen</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
               setEmotion('happy', { durationMs: 3000 });
-              showBubble(REACTION_LINES.happy);
+              triggerBurst('hearts');
+              showBubble('হাহা, ধন্যবাদ~');
             }}
             className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
           >

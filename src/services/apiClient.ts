@@ -484,6 +484,31 @@ export const api = {
       body: JSON.stringify({ active }),
     }),
 
+  getCompanionContext: (force = false) =>
+    requestJson<import('../types/kitsu').CompanionContextSnapshot>(
+      `/api/companion/context${force ? '?force=1' : ''}`
+    ),
+
+  getProactiveCheckIn: (params: {
+    sessionMinutes: number;
+    timerJustCompleted?: boolean;
+    lastCheckInReason?: string | null;
+    hour?: number;
+  }) =>
+    requestJson<{ checkIn: import('../types/kitsu').ProactiveCheckInPayload | null }>(
+      '/api/companion/proactive-checkin',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      }
+    ),
+
+  assistWithScreen: (payload: import('../types/kitsu').ScreenAssistRequest) =>
+    requestJson<import('../types/kitsu').ScreenAssistResponse>('/api/screen/assist', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listTasks: () => requestJson<{ tasks: TodoTaskItem[] }>('/api/tasks'),
 
   createTask: (input: {
@@ -618,6 +643,7 @@ export interface StreamChatCallbacks {
       category: MemoryCategory;
       content: string;
     } | null;
+    memory_saved?: boolean;
   }) => void;
   onError: (err: string) => void;
 }

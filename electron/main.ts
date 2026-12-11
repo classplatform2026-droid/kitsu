@@ -4,7 +4,12 @@ import path from 'node:path';
 import { app, BrowserWindow, dialog, session } from 'electron';
 import { registerIpcHandlers } from './ipc/handlers';
 import { createSystemTray } from './tray';
-import { createCompanionWindow } from './windows/companionWindow';
+import {
+  clampCompanionSize,
+  createCompanionWindow,
+  moveCompanionWindow,
+  resizeCompanionWindow,
+} from './windows/companionWindow';
 import { createMainWindow } from './windows/mainWindow';
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -137,7 +142,7 @@ async function startEmbeddedBackend(): Promise<string> {
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
@@ -162,7 +167,82 @@ void app.whenReady().then(async () => {
 
     const prefs = await fetchCharacterPrefs(activeServerUrl);
     const preloadPath = path.join(__dirname, 'preload.cjs');
-    const minimizeToTray = prefs.minimize_to_tray;
+    let minimizeToTray = prefs.minimize_to_tray;
+    let alwaysOnTop = true;
+    let latestX = prefs.floating_x;
+    let latestY = prefs.floating_y;
+    let latestSize = clampCompanionSize(prefs.floating_size);
+    let savePosTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const patchCharacterPrefs = (body: Record<string, number>) => {
+      void fetch(`${activeServerUrl}/api/character`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    };
+
+    const broadcastVisibility = (visible: boolean) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('kitsu:companion-visibility', visible);
+      }
+    };
+
+    const broadcastPrefsToWindows = (updates: Record<string, number>) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('kitsu:character-prefs-updated', updates);
+      }
+      if (companionWindow && !companionWindow.isDestroyed()) {
+        companionWindow.webContents.send('kitsu:character-prefs-updated', updates);
+      }
+    };
+
+    const scheduleSavePosition = (x: number, y: number) => {
+      latestX = Math.round(x);
+      latestY = Math.round(y);
+      if (savePosTimer) clearTimeout(savePosTimer);
+      savePosTimer = setTimeout(() => {
+        savePosTimer = null;
+        patchCharacterPrefs({ floating_x: latestX, floating_y: latestY });
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('kitsu:character-prefs-updated', {
+            floating_x: latestX,
+            floating_y: latestY,
+          });
+        }
+      }, 220);
+    };
+
+    const spawnCompanionWindow = () => {
+      const win = createCompanionWindow({
+        appUrl: activeServerUrl,
+        preloadPath,
+        initialX: latestX,
+        initialY: latestY,
+        size: latestSize,
+        alwaysOnTop,
+        onMoveEnd: (x, y) => {
+          scheduleSavePosition(x, y);
+        },
+      });
+      win.on('show', () => {
+        if (!win.isDestroyed()) {
+          win.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal');
+        }
+        broadcastVisibility(true);
+      });
+      win.on('hide', () => {
+        broadcastVisibility(false);
+      });
+      win.on('closed', () => {
+        if (companionWindow === win) {
+          companionWindow = null;
+        }
+        broadcastVisibility(false);
+      });
+      companionWindow = win;
+      return win;
+    };
 
     mainWindow = createMainWindow({
       appUrl: activeServerUrl,
@@ -172,57 +252,100 @@ void app.whenReady().then(async () => {
     });
 
     if (prefs.floating_enabled === 1) {
-      companionWindow = createCompanionWindow({
-        appUrl: activeServerUrl,
-        preloadPath,
-        initialX: prefs.floating_x,
-        initialY: prefs.floating_y,
-        size: prefs.floating_size,
-        onMoveEnd: (x, y) => {
-          void fetch(`${activeServerUrl}/api/character`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ floating_x: x, floating_y: y }),
-          });
-        },
-      });
+      spawnCompanionWindow();
     }
 
-    const toggleCompanion = (forceShow?: boolean) => {
-      if (!companionWindow) {
-        if (forceShow === false) return;
-        companionWindow = createCompanionWindow({
-          appUrl: activeServerUrl,
-          preloadPath,
-          initialX: prefs.floating_x,
-          initialY: prefs.floating_y,
-          size: prefs.floating_size,
-          onMoveEnd: (x, y) => {
-            void fetch(`${activeServerUrl}/api/character`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ floating_x: x, floating_y: y }),
-            });
-          },
-        });
+    const toggleCompanion = (forceShow?: boolean, opts?: { skipPersist?: boolean }) => {
+      if (!companionWindow || companionWindow.isDestroyed()) {
+        if (forceShow === false) {
+          broadcastVisibility(false);
+          if (!opts?.skipPersist) {
+            patchCharacterPrefs({ floating_enabled: 0 });
+            broadcastPrefsToWindows({ floating_enabled: 0 });
+          }
+          return;
+        }
+        spawnCompanionWindow();
+        broadcastVisibility(true);
+        if (!opts?.skipPersist) {
+          patchCharacterPrefs({ floating_enabled: 1 });
+          broadcastPrefsToWindows({ floating_enabled: 1 });
+        }
         return;
       }
+
       const show = typeof forceShow === 'boolean' ? forceShow : !companionWindow.isVisible();
-      if (show) companionWindow.show();
-      else companionWindow.hide();
+      if (show) {
+        companionWindow.show();
+        companionWindow.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal');
+      } else {
+        companionWindow.hide();
+      }
+      broadcastVisibility(show);
+      if (!opts?.skipPersist) {
+        patchCharacterPrefs({ floating_enabled: show ? 1 : 0 });
+        broadcastPrefsToWindows({ floating_enabled: show ? 1 : 0 });
+      }
     };
 
     registerIpcHandlers({
       serverUrl: activeServerUrl,
       getMainWindow: () => mainWindow,
       getCompanionWindow: () => companionWindow,
+      getCompanionSize: () => latestSize,
+      getAlwaysOnTop: () => alwaysOnTop,
+      setAlwaysOnTop: (enabled: boolean) => {
+        alwaysOnTop = Boolean(enabled);
+        if (companionWindow && !companionWindow.isDestroyed()) {
+          companionWindow.setAlwaysOnTop(
+            alwaysOnTop,
+            alwaysOnTop ? 'screen-saver' : 'normal'
+          );
+        }
+      },
+      setMinimizeToTray: (enabled: boolean) => {
+        minimizeToTray = Boolean(enabled);
+      },
       toggleCompanion,
-      saveCompanionPosition: (x, y) => {
-        void fetch(`${activeServerUrl}/api/character`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ floating_x: x, floating_y: y }),
-        });
+      moveCompanion: (x: number, y: number) => {
+        if (!companionWindow || companionWindow.isDestroyed()) return;
+        const moved = moveCompanionWindow(companionWindow, x, y);
+        if (moved) {
+          latestX = moved.x;
+          latestY = moved.y;
+        }
+      },
+      resizeCompanion: (size: number, opts?: { persist?: boolean; notifySender?: boolean }) => {
+        const safe = clampCompanionSize(size);
+        latestSize = safe;
+        if (companionWindow && !companionWindow.isDestroyed()) {
+          const resized = resizeCompanionWindow(companionWindow, safe);
+          if (resized) {
+            latestX = resized.x;
+            latestY = resized.y;
+          }
+        }
+        if (opts?.persist) {
+          patchCharacterPrefs({ floating_size: safe, floating_x: latestX, floating_y: latestY });
+        }
+        if (opts?.notifySender) {
+          broadcastPrefsToWindows({ floating_size: safe, floating_x: latestX, floating_y: latestY });
+        }
+      },
+      saveCompanionPosition: (x: number, y: number) => {
+        if (savePosTimer) {
+          clearTimeout(savePosTimer);
+          savePosTimer = null;
+        }
+        latestX = Math.round(x);
+        latestY = Math.round(y);
+        patchCharacterPrefs({ floating_x: latestX, floating_y: latestY });
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('kitsu:character-prefs-updated', {
+            floating_x: latestX,
+            floating_y: latestY,
+          });
+        }
       },
       quitApp: () => {
         isQuitting = true;
@@ -232,7 +355,8 @@ void app.whenReady().then(async () => {
 
     createSystemTray({
       onOpenMain: () => {
-        if (mainWindow) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
           mainWindow.show();
           mainWindow.focus();
         }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { GameReactionState } from '../../services/games/gameTypes';
@@ -13,6 +13,9 @@ import { KitsuHead } from './KitsuHead';
 import { KitsuEyes } from './KitsuEyes';
 import { KitsuEyebrows } from './KitsuEyebrows';
 import { KitsuMouth } from './KitsuMouth';
+
+export type KitsuPetZone = 'head' | 'cheek' | 'paws';
+export type KitsuParticleBurst = 'none' | 'hearts' | 'sparkles' | 'notes';
 
 interface KitsuCharacterProps {
   emotion: KitsuEmotion;
@@ -29,7 +32,11 @@ interface KitsuCharacterProps {
   activityFacing?: -1 | 1;
   gameReaction?: GameReactionState;
   isDragging?: boolean;
+  particleBurst?: KitsuParticleBurst;
+  particleBurstKey?: number;
   onInteractClick?: () => void;
+  onInteractZone?: (zone: KitsuPetZone, e: React.MouseEvent) => void;
+  onPetZone?: (zone: KitsuPetZone) => void;
   onInteractDoubleClick?: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   className?: string;
@@ -54,7 +61,11 @@ export function KitsuCharacter({
   activityFacing = 1,
   gameReaction = 'idle',
   isDragging = false,
+  particleBurst = 'none',
+  particleBurstKey = 0,
   onInteractClick,
+  onInteractZone,
+  onPetZone,
   onInteractDoubleClick,
   onContextMenu,
   className = '',
@@ -70,9 +81,22 @@ export function KitsuCharacter({
   const [isHovered, setIsHovered] = useState(false);
   const [idleAction, setIdleAction] = useState<IdleMicroAction>('none');
   const [activityGaze, setActivityGaze] = useState({ x: 0, y: 0 });
+  const petTrackRef = useRef<{ lastX: number; lastDir: number; reversals: number; lastTriggerAt: number }>({
+    lastX: 0,
+    lastDir: 0,
+    reversals: 0,
+    lastTriggerAt: 0,
+  });
 
   const speed = Math.max(0.3, preferences.animation_speed || 1.0);
   const baseWidth = sizePx ?? Math.round(220 * (preferences.character_size || 1.0));
+
+  const resolveZone = (clientY: number, rect: DOMRect): KitsuPetZone => {
+    const relY = (clientY - rect.top) / Math.max(1, rect.height);
+    if (relY < 0.44) return 'head';
+    if (relY < 0.65) return 'cheek';
+    return 'paws';
+  };
 
   useEffect(() => {
     if (!preferences.blinking) {
@@ -202,9 +226,18 @@ export function KitsuCharacter({
   const isNapping = autonomousActivity === 'nap';
   const isReading = autonomousActivity === 'read_book';
   const isOrbPlay = autonomousActivity === 'play_magic_orb';
+  const isMusic = autonomousActivity === 'listen_music';
+  const isCoding = autonomousActivity === 'coding_buddy';
+  const isGaming = autonomousActivity === 'gaming_cheer';
+  const isTea = autonomousActivity === 'cozy_tea';
   const isYawning = autonomousActivity === 'stretch_yawn' && !isSpeaking;
 
-  const isHappyHop = emotion === 'excited' || effectiveMicroAction === 'happy_wag' || isCelebrating;
+  const isHappyHop =
+    emotion === 'excited' ||
+    effectiveMicroAction === 'happy_wag' ||
+    isCelebrating ||
+    isMusic ||
+    isGaming;
 
   const floatY = isDragging
     ? [0]
@@ -218,27 +251,35 @@ export function KitsuCharacter({
             ? [0, -8, 0]
             : isWalking
               ? [0, -6, 0, -5, 0]
-              : isNapping
-                ? [3, 4.5, 3]
-                : effectiveMicroAction === 'happy_wag'
-                  ? [0, -10, 0, -7, 0]
-                  : preferences.gentle_floating
-                    ? emotion === 'excited'
-                      ? [0, -11, 0, -7, 0]
-                      : emotion === 'happy'
-                        ? [0, -7, 0]
-                        : [0, -5, 0]
-                    : emotion === 'excited'
-                      ? [0, -8, 0]
-                      : [0];
+              : isMusic
+                ? [0, -6, 0, -4, 0]
+                : isGaming
+                  ? [0, -8, 0, -5, 0]
+                  : isNapping
+                    ? [3, 4.5, 3]
+                    : effectiveMicroAction === 'happy_wag'
+                      ? [0, -10, 0, -7, 0]
+                      : preferences.gentle_floating
+                        ? emotion === 'excited'
+                          ? [0, -11, 0, -7, 0]
+                          : emotion === 'happy'
+                            ? [0, -7, 0]
+                            : [0, -5, 0]
+                        : emotion === 'excited'
+                          ? [0, -8, 0]
+                          : [0];
 
   const floatDuration = isWalking
     ? 0.54 / speed
-    : isCelebrating
-      ? 0.68 / speed
-      : isTeasing
-        ? 0.9 / speed
-        : (isHappyHop ? 0.86 : emotion === 'happy' ? 1.45 : isNapping ? 3.8 : 3.2) / speed;
+    : isMusic
+      ? 0.72 / speed
+      : isGaming
+        ? 0.66 / speed
+        : isCelebrating
+          ? 0.68 / speed
+          : isTeasing
+            ? 0.9 / speed
+            : (isHappyHop ? 0.86 : emotion === 'happy' ? 1.45 : isNapping ? 3.8 : 3.2) / speed;
 
   const squashX = isDragging
     ? [1]
@@ -328,7 +369,35 @@ export function KitsuCharacter({
       style={{ width: baseWidth, height: baseWidth }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      onClick={onInteractClick}
+      onPointerMove={(e) => {
+        if (!onPetZone || isDragging) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const diff = e.clientX - petTrackRef.current.lastX;
+        if (Math.abs(diff) > 5) {
+          const dir = diff > 0 ? 1 : -1;
+          if (petTrackRef.current.lastDir !== 0 && dir !== petTrackRef.current.lastDir) {
+            petTrackRef.current.reversals += 1;
+          }
+          petTrackRef.current.lastDir = dir;
+          petTrackRef.current.lastX = e.clientX;
+          const now = Date.now();
+          if (
+            petTrackRef.current.reversals >= 3 &&
+            now - petTrackRef.current.lastTriggerAt > 2400
+          ) {
+            petTrackRef.current.reversals = 0;
+            petTrackRef.current.lastTriggerAt = now;
+            onPetZone(resolveZone(e.clientY, rect));
+          }
+        }
+      }}
+      onClick={(e) => {
+        if (onInteractZone) {
+          const rect = e.currentTarget.getBoundingClientRect();
+          onInteractZone(resolveZone(e.clientY, rect), e);
+        }
+        onInteractClick?.();
+      }}
       onDoubleClick={onInteractDoubleClick}
       onContextMenu={onContextMenu}
       whileHover={{ scale: 1.04 }}
@@ -543,6 +612,123 @@ export function KitsuCharacter({
           </motion.g>
         )}
 
+        {/* Prop: Cute Fox Over-Ear Headphones + Floating Notes during listen_music */}
+        {isMusic && (
+          <g>
+            {/* Headband & Earcups */}
+            <motion.g
+              animate={{ rotate: [-2.5, 2.5, -2.5], y: [0, -1.5, 0] }}
+              transition={{ duration: 0.72 / speed, repeat: Infinity, ease: 'easeInOut' }}
+              style={{ transformOrigin: '124px 104px' }}
+            >
+              <path
+                d="M 74 102 C 74 58, 174 58, 174 102"
+                fill="none"
+                stroke="#2563EB"
+                strokeWidth="5.5"
+                strokeLinecap="round"
+              />
+              <rect x="65" y="96" width="13" height="24" rx="6" fill="#1E293B" stroke="#3B82F6" strokeWidth="2" />
+              <circle cx="71.5" cy="108" r="3.4" fill="#60A5FA" />
+              <rect x="170" y="96" width="13" height="24" rx="6" fill="#1E293B" stroke="#3B82F6" strokeWidth="2" />
+              <circle cx="176.5" cy="108" r="3.4" fill="#60A5FA" />
+            </motion.g>
+            <motion.text
+              x="44"
+              y="72"
+              fill="#60A5FA"
+              fontFamily="Plus Jakarta Sans, sans-serif"
+              fontSize="16"
+              fontWeight="700"
+              animate={{ y: [0, -10, 0], opacity: [0.45, 1, 0.45] }}
+              transition={{ duration: 1.4 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            >
+              ♪
+            </motion.text>
+            <motion.text
+              x="194"
+              y="62"
+              fill="#FBBF24"
+              fontFamily="Plus Jakarta Sans, sans-serif"
+              fontSize="17"
+              fontWeight="700"
+              animate={{ y: [0, -12, 0], opacity: [0.35, 1, 0.35] }}
+              transition={{ duration: 1.6 / speed, delay: 0.35, repeat: Infinity, ease: 'easeInOut' }}
+            >
+              ♫
+            </motion.text>
+          </g>
+        )}
+
+        {/* Prop: Mini Glowing Fox Laptop during coding_buddy */}
+        {isCoding && (
+          <motion.g
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: [0, -1.5, 0] }}
+            transition={{
+              opacity: { duration: 0.25 },
+              y: { duration: 1.8 / speed, repeat: Infinity, ease: 'easeInOut' },
+            }}
+          >
+            {/* Laptop Lid */}
+            <rect x="94" y="182" width="60" height="32" rx="4" fill="#1E293B" stroke="#475569" strokeWidth="2" />
+            <rect x="98" y="186" width="52" height="24" rx="2" fill="#0F172A" />
+            {/* Tiny Glowing Code Lines */}
+            <path d="M 103 192 L 121 192 M 103 197 L 134 197 M 103 202 L 126 202" stroke="#60A5FA" strokeWidth="2" strokeLinecap="round" />
+            <path d="M 126 192 L 143 192 M 131 202 L 145 202" stroke="#42C98A" strokeWidth="2" strokeLinecap="round" />
+            {/* Mini Fox Mark */}
+            <circle cx="124" cy="184" r="1.4" fill="#94A3B8" />
+            {/* Keyboard Base */}
+            <path d="M 88 214 L 160 214 L 165 220 L 83 220 Z" fill="#334155" stroke="#475569" strokeWidth="1.5" strokeLinejoin="round" />
+          </motion.g>
+        )}
+
+        {/* Prop: Cute Mini Gamepad during gaming_cheer */}
+        {isGaming && (
+          <motion.g
+            animate={{ rotate: [-4, 4, -4], y: [0, -2.5, 0] }}
+            transition={{ duration: 0.56 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            style={{ transformOrigin: '124px 202px' }}
+          >
+            <path
+              d="M 101 194 Q 124 191 147 194 Q 154 202 149 212 Q 142 215 137 207 L 111 207 Q 106 215 99 212 Q 94 202 101 194 Z"
+              fill="#1E293B"
+              stroke="#60A5FA"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+            <path d="M 107 198 L 107 204 M 104 201 L 110 201" stroke="#E2E8F0" strokeWidth="1.8" strokeLinecap="round" />
+            <circle cx="137" cy="199" r="1.8" fill="#42C98A" />
+            <circle cx="142" cy="202" r="1.8" fill="#F06D78" />
+            <circle cx="137" cy="204" r="1.8" fill="#60A5FA" />
+          </motion.g>
+        )}
+
+        {/* Prop: Warm Ceramic Teacup during cozy_tea */}
+        {isTea && (
+          <motion.g
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: [0, -1.5, 0] }}
+            transition={{
+              opacity: { duration: 0.25 },
+              y: { duration: 2.4 / speed, repeat: Infinity, ease: 'easeInOut' },
+            }}
+          >
+            <path d="M 135 196 C 142 196, 142 206, 135 206" fill="none" stroke="#CBD5E1" strokeWidth="2.4" strokeLinecap="round" />
+            <path d="M 111 193 L 137 193 L 134 212 C 134 215, 114 215, 114 212 Z" fill="#FFFDF5" stroke="#94A3B8" strokeWidth="1.8" strokeLinejoin="round" />
+            <rect x="113" y="199" width="22" height="4" fill="#F06D78" opacity="0.8" />
+            <motion.path
+              d="M 118 189 Q 116 184 119 179 M 126 189 Q 129 184 126 179"
+              fill="none"
+              stroke="#E2E8F0"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              animate={{ y: [0, -4, 0], opacity: [0.35, 0.85, 0.35] }}
+              transition={{ duration: 1.9 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            />
+          </motion.g>
+        )}
+
         {/* Prop: Floating Fox-Fire Magical Orb during play_magic_orb */}
         {isOrbPlay && (
           <motion.g
@@ -740,6 +926,65 @@ export function KitsuCharacter({
             animate={{ y: [0, -8, 0], scale: [0.95, 1.12, 0.95], opacity: [0.75, 1, 0.75] }}
             transition={{ duration: 1.6 / speed, repeat: Infinity, ease: 'easeInOut' }}
           />
+        )}
+
+        {/* Touch / Petting Particle Burst Overlay */}
+        {particleBurst === 'hearts' && (
+          <g key={`hearts-${particleBurstKey}`}>
+            {[
+              { x: 66, y: 82, delay: 0 },
+              { x: 124, y: 42, delay: 0.08 },
+              { x: 184, y: 80, delay: 0.14 },
+            ].map((item, idx) => (
+              <motion.path
+                key={idx}
+                d={`M ${item.x - 5} ${item.y} C ${item.x - 5} ${item.y - 4}, ${item.x} ${item.y - 4}, ${item.x} ${item.y} C ${item.x} ${item.y - 4}, ${item.x + 5} ${item.y - 4}, ${item.x + 5} ${item.y} C ${item.x + 5} ${item.y + 5}, ${item.x} ${item.y + 8}, ${item.x} ${item.y + 8} C ${item.x} ${item.y + 8}, ${item.x - 5} ${item.y + 5}, ${item.x - 5} ${item.y} Z`}
+                fill="#F06D78"
+                initial={{ opacity: 0, y: 6, scale: 0.6 }}
+                animate={{ opacity: [0, 1, 0], y: [6, -18, -32], scale: [0.6, 1.15, 0.85] }}
+                transition={{ duration: 1.05, delay: item.delay, ease: 'easeOut' }}
+              />
+            ))}
+          </g>
+        )}
+
+        {particleBurst === 'sparkles' && (
+          <g key={`sparkles-${particleBurstKey}`} fill="#FBBF24">
+            {[
+              { x: 64, y: 74, delay: 0 },
+              { x: 124, y: 36, delay: 0.06 },
+              { x: 188, y: 72, delay: 0.12 },
+            ].map((item, idx) => (
+              <motion.path
+                key={idx}
+                d={`M ${item.x} ${item.y - 7} L ${item.x + 2} ${item.y - 2} L ${item.x + 7} ${item.y} L ${item.x + 2} ${item.y + 2} L ${item.x} ${item.y + 7} L ${item.x - 2} ${item.y + 2} L ${item.x - 7} ${item.y} L ${item.x - 2} ${item.y - 2} Z`}
+                initial={{ opacity: 0, scale: 0.5, y: 4 }}
+                animate={{ opacity: [0, 1, 0], scale: [0.5, 1.25, 0.7], y: [4, -14, -24] }}
+                transition={{ duration: 0.95, delay: item.delay, ease: 'easeOut' }}
+              />
+            ))}
+          </g>
+        )}
+
+        {particleBurst === 'notes' && (
+          <g key={`notes-${particleBurstKey}`} fill="#60A5FA" fontFamily="Plus Jakarta Sans, sans-serif" fontWeight="700">
+            {[
+              { x: 70, y: 78, glyph: '♪', delay: 0 },
+              { x: 182, y: 74, glyph: '♫', delay: 0.1 },
+            ].map((item, idx) => (
+              <motion.text
+                key={idx}
+                x={item.x}
+                y={item.y}
+                fontSize="16"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: [0, 1, 0], y: [6, -16, -28] }}
+                transition={{ duration: 1.05, delay: item.delay, ease: 'easeOut' }}
+              >
+                {item.glyph}
+              </motion.text>
+            ))}
+          </g>
         )}
       </svg>
     </motion.div>
