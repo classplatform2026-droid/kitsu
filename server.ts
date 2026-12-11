@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import {
   DATA_DIR,
   DB_PATH,
@@ -111,7 +110,30 @@ import {
   registerPhoneMicRoutes,
 } from './src/services/voice/phoneMicServer.ts';
 
-async function startServer(): Promise<void> {
+export interface StartedKitsuServer {
+  httpServer: http.Server;
+  port: number;
+  close: () => Promise<void>;
+}
+
+function resolveDistDir(): string {
+  const candidates = [
+    process.env.KITSU_DIST_DIR,
+    path.resolve(process.cwd(), 'dist'),
+  ].filter((v): v is string => Boolean(v && v.trim()));
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return path.resolve(candidate);
+    }
+  }
+  return path.resolve(candidates[0] || path.join(process.cwd(), 'dist'));
+}
+
+export async function startServer(options?: {
+  embedded?: boolean;
+  port?: number;
+}): Promise<StartedKitsuServer> {
   // Initialize SQLite database and run versioned migrations on startup
   getDb();
 
@@ -1132,8 +1154,9 @@ async function startServer(): Promise<void> {
   attachPhoneMicWebSocket(httpServer);
 
   // Vite dev middleware or static dist serving
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = process.env.NODE_ENV === 'production' || Boolean(options?.embedded);
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const disableHmr =
       process.env.DISABLE_HMR === 'true' ||
       Boolean(process.env.K_SERVICE) ||
@@ -1150,7 +1173,7 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = resolveDistDir();
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
@@ -1170,25 +1193,70 @@ async function startServer(): Promise<void> {
     });
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Kitsu server listening on http://0.0.0.0:${PORT}`);
-    setTimeout(() => {
-      warmUpCustomVoiceEngine();
-    }, 1200);
+  const preferredPort =
+    typeof options?.port === 'number' && Number.isFinite(options.port)
+      ? options.port
+      : Number(process.env.PORT) || 3000;
+  const host = options?.embedded ? '127.0.0.1' : '0.0.0.0';
+
+  const actualPort = await new Promise<number>((resolve, reject) => {
+    const tryListen = (portToTry: number, allowFallback: boolean) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        httpServer.removeListener('listening', onListening);
+        if (allowFallback && err.code === 'EADDRINUSE' && portToTry !== 0) {
+          tryListen(0, false);
+          return;
+        }
+        reject(err);
+      };
+      const onListening = () => {
+        httpServer.removeListener('error', onError);
+        const addr = httpServer.address();
+        const boundPort = typeof addr === 'object' && addr ? addr.port : portToTry;
+        resolve(boundPort);
+      };
+      httpServer.once('error', onError);
+      httpServer.once('listening', onListening);
+      httpServer.listen(portToTry, host);
+    };
+    tryListen(preferredPort, Boolean(options?.embedded));
   });
 
-  const shutdown = () => {
-    httpServer.close(() => {
-      closeDb();
-      process.exit(0);
+  console.log(`Kitsu server listening on http://${host}:${actualPort}`);
+  setTimeout(() => {
+    warmUpCustomVoiceEngine();
+  }, 1200);
+
+  let closed = false;
+  const close = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        closeDb();
+        resolve();
+      });
     });
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+
+  if (!options?.embedded) {
+    const shutdown = () => {
+      void close().then(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  }
+
+  return {
+    httpServer,
+    port: actualPort,
+    close,
+  };
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start Kitsu server:', err);
-  process.exit(1);
-});
+if (process.env.KITSU_EMBEDDED_SERVER !== '1') {
+  startServer().catch((err) => {
+    console.error('Failed to start Kitsu server:', err);
+    process.exit(1);
+  });
+}

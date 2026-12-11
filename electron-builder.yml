@@ -7,15 +7,11 @@ directories:
 files:
   - dist/**/*
   - dist-electron/**/*
-  - server.ts
-  - database/**/*
-  - src/types/**/*
-  - src/services/ai/**/*
-  - src/services/desktop/**/*
-  - src/services/pcControl/**/*
-  - src/services/memory/**/*
-  - src/services/voice/**/*
   - package.json
+asarUnpack:
+  - dist/**/*
+  - node_modules/onnxruntime-node/**/*
+  - node_modules/sharp/**/*
 win:
   target:
     - target: nsis

@@ -1,4 +1,7 @@
-import { KokoroTTS, TextSplitterStream } from 'kokoro-js';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { KokoroTTS as KokoroTtsType } from 'kokoro-js';
+import { DATA_DIR } from '../../../database/db.ts';
 import type { KitsuEmotion, KitsuVoicePersona } from '../../types/kitsu.ts';
 import { getPersonaProfile } from './voicePersonas.ts';
 
@@ -10,8 +13,28 @@ export type CustomEngineState = 'idle' | 'loading' | 'ready' | 'error';
 
 let engineStatus: CustomEngineState = 'idle';
 let engineError = '';
-let ttsInstance: KokoroTTS | null = null;
-let ttsLoadPromise: Promise<KokoroTTS> | null = null;
+let ttsInstance: KokoroTtsType | null = null;
+let ttsLoadPromise: Promise<KokoroTtsType> | null = null;
+let kokoroModulePromise: Promise<typeof import('kokoro-js')> | null = null;
+
+async function getKokoroModule(): Promise<typeof import('kokoro-js')> {
+  if (!kokoroModulePromise) {
+    kokoroModulePromise = (async () => {
+      try {
+        const transformers = await import('@huggingface/transformers');
+        const cacheDir = path.join(DATA_DIR, 'voice-models');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        if (transformers?.env) {
+          transformers.env.cacheDir = cacheDir;
+        }
+      } catch {
+        // Non-fatal: continue with default transformers cache configuration
+      }
+      return import('kokoro-js');
+    })();
+  }
+  return kokoroModulePromise;
+}
 
 const customPcmCache = new Map<string, Buffer>();
 
@@ -47,17 +70,20 @@ export function getCustomVoiceEngineStatus(): {
   };
 }
 
-export async function getOrLoadCustomTts(): Promise<KokoroTTS> {
+export async function getOrLoadCustomTts(): Promise<KokoroTtsType> {
   if (ttsInstance) return ttsInstance;
   if (ttsLoadPromise) return ttsLoadPromise;
 
   engineStatus = 'loading';
   engineError = '';
 
-  ttsLoadPromise = KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
-    dtype: 'q8',
-    device: 'cpu',
-  })
+  ttsLoadPromise = getKokoroModule()
+    .then(({ KokoroTTS }) =>
+      KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
+        dtype: 'q8',
+        device: 'cpu',
+      })
+    )
     .then((loaded) => {
       ttsInstance = loaded;
       engineStatus = 'ready';
@@ -621,7 +647,10 @@ export async function streamCustomKitsuVoicePcm(params: {
     return;
   }
 
-  const tts = await getOrLoadCustomTts();
+  const [{ TextSplitterStream }, tts] = await Promise.all([
+    getKokoroModule(),
+    getOrLoadCustomTts(),
+  ]);
   if (params.signal?.aborted) return;
 
   const splitter = new TextSplitterStream();

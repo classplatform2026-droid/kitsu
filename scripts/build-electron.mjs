@@ -12,7 +12,7 @@ await Promise.all([
     platform: 'node',
     format: 'cjs',
     outfile: 'dist-electron/main.cjs',
-    external: ['electron'],
+    external: ['electron', './server.cjs'],
     target: 'node22',
   }),
   build({
@@ -24,6 +24,26 @@ await Promise.all([
     external: ['electron'],
     target: 'node22',
   }),
+  build({
+    entryPoints: ['server.ts'],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    outfile: 'dist-electron/server.cjs',
+    external: [
+      'electron',
+      'vite',
+      'express',
+      'ws',
+      '@google/genai',
+      'dotenv',
+      'kokoro-js',
+      '@huggingface/transformers',
+      'onnxruntime-node',
+      'sharp',
+    ],
+    target: 'node22',
+  }),
 ]);
 
-console.log('Built Electron main and preload bundles into dist-electron/');
+console.log('Built Electron main, preload, and embedded server bundles into dist-electron/');

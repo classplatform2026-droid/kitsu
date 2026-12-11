@@ -2,6 +2,7 @@ import { app, ipcMain, shell } from 'electron';
 import type { BrowserWindow } from 'electron';
 
 export function registerIpcHandlers(params: {
+  serverUrl?: string;
   getMainWindow: () => BrowserWindow | null;
   getCompanionWindow: () => BrowserWindow | null;
   toggleCompanion: (forceShow?: boolean) => void;
@@ -54,7 +55,7 @@ export function registerIpcHandlers(params: {
     params.quitApp();
   });
 
-  const serverBaseUrl = process.env.KITSU_SERVER_URL || 'http://127.0.0.1:3000';
+  const serverBaseUrl = params.serverUrl || process.env.KITSU_SERVER_URL || 'http://127.0.0.1:3000';
 
   ipcMain.handle('kitsu:memory-diagnostics', async () => {
     const resp = await fetch(`${serverBaseUrl}/api/memories/diagnostics`);

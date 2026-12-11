@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, dialog, session } from 'electron';
 import { registerIpcHandlers } from './ipc/handlers';
 import { createSystemTray } from './tray';
 import { createCompanionWindow } from './windows/companionWindow';
@@ -11,16 +12,49 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
+  process.exit(0);
+}
+
+interface EmbeddedServerHandle {
+  port: number;
+  close: () => Promise<void>;
 }
 
 let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
-let serverProc: ChildProcess | null = null;
+let embeddedServer: EmbeddedServerHandle | null = null;
 let isQuitting = false;
 
-const SERVER_URL = process.env.KITSU_APP_URL || 'http://127.0.0.1:3000';
+function resolveDistDir(): string {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'dist'),
+    path.join(app.getAppPath(), 'dist'),
+    path.resolve(__dirname, '..', 'dist'),
+    path.resolve(process.cwd(), 'dist'),
+  ].filter(Boolean);
 
-async function fetchCharacterPrefs(): Promise<{
+  for (const candidate of candidates) {
+    if (fs.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+  return candidates[0];
+}
+
+function writeStartupErrorLog(err: unknown): string {
+  const message = err instanceof Error ? err.stack || err.message : String(err);
+  try {
+    const userDataDir = app.getPath('userData');
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const logPath = path.join(userDataDir, 'kitsu-startup.log');
+    fs.appendFileSync(logPath, `[${new Date().toISOString()}]\n${message}\n\n`, 'utf8');
+    return `${message}\n\nLog saved to: ${logPath}`;
+  } catch {
+    return message;
+  }
+}
+
+async function fetchCharacterPrefs(serverUrl: string): Promise<{
   floating_enabled: number;
   floating_x: number;
   floating_y: number;
@@ -29,8 +63,8 @@ async function fetchCharacterPrefs(): Promise<{
 }> {
   try {
     const [charRes, setRes] = await Promise.all([
-      fetch(`${SERVER_URL}/api/character`),
-      fetch(`${SERVER_URL}/api/settings`),
+      fetch(`${serverUrl}/api/character`),
+      fetch(`${serverUrl}/api/settings`),
     ]);
     const charJson = (await charRes.json()) as {
       preferences?: {
@@ -61,35 +95,45 @@ async function fetchCharacterPrefs(): Promise<{
   }
 }
 
-async function waitForServerReady(timeoutMs = 15000): Promise<void> {
+async function waitForServerReady(serverUrl: string, timeoutMs = 15000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${SERVER_URL}/api/health`);
+      const res = await fetch(`${serverUrl}/api/health`);
       if (res.ok) return;
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error('Kitsu backend server did not become ready in time.');
 }
 
-function startEmbeddedBackend(): void {
-  if (process.env.KITSU_EXTERNAL_SERVER === '1') return;
-  const appRoot = app.getAppPath();
+async function startEmbeddedBackend(): Promise<string> {
+  if (process.env.KITSU_EXTERNAL_SERVER === '1') {
+    const externalUrl = process.env.KITSU_APP_URL || 'http://127.0.0.1:3000';
+    await waitForServerReady(externalUrl);
+    return externalUrl;
+  }
+
   const dataDir = path.join(app.getPath('userData'), 'data');
-  serverProc = spawn(process.execPath, [path.join(appRoot, 'server.ts')], {
-    cwd: appRoot,
-    env: {
-      ...process.env,
-      NODE_ENV: 'production',
-      PORT: '3000',
-      KITSU_DATA_DIR: dataDir,
-      ELECTRON_RUN_AS_NODE: '1',
-    },
-    stdio: 'ignore',
-  });
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  process.env.NODE_ENV = 'production';
+  process.env.KITSU_EMBEDDED_SERVER = '1';
+  process.env.KITSU_DATA_DIR = dataDir;
+  process.env.KITSU_DIST_DIR = resolveDistDir();
+
+  const serverBundlePath = path.join(__dirname, 'server.cjs');
+  const runtimeRequire = createRequire(serverBundlePath);
+  const serverModule = runtimeRequire(serverBundlePath) as {
+    startServer: (opts?: { embedded?: boolean; port?: number }) => Promise<EmbeddedServerHandle>;
+  };
+
+  embeddedServer = await serverModule.startServer({ embedded: true, port: 3000 });
+  const localUrl = `http://127.0.0.1:${embeddedServer.port}`;
+  await waitForServerReady(localUrl);
+  return localUrl;
 }
 
 app.on('second-instance', () => {
@@ -101,108 +145,118 @@ app.on('second-instance', () => {
 });
 
 void app.whenReady().then(async () => {
-  const trustedOrigin = new URL(SERVER_URL).origin;
-  const mediaPerms = new Set(['media', 'audioCapture', 'microphone']);
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    const url = webContents.getURL();
-    const isLocalOrigin = url.startsWith(trustedOrigin);
-    callback(isLocalOrigin && mediaPerms.has(permission));
-  });
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    return requestingOrigin === trustedOrigin && mediaPerms.has(permission);
-  });
+  try {
+    const activeServerUrl = await startEmbeddedBackend();
+    process.env.KITSU_SERVER_URL = activeServerUrl;
 
-  startEmbeddedBackend();
-  await waitForServerReady();
-  const prefs = await fetchCharacterPrefs();
-
-  const preloadPath = path.join(__dirname, 'preload.cjs');
-  let minimizeToTray = prefs.minimize_to_tray;
-
-  mainWindow = createMainWindow({
-    appUrl: SERVER_URL,
-    preloadPath,
-    shouldMinimizeToTray: () => minimizeToTray,
-    isQuitting: () => isQuitting,
-  });
-
-  if (prefs.floating_enabled === 1) {
-    companionWindow = createCompanionWindow({
-      appUrl: SERVER_URL,
-      preloadPath,
-      initialX: prefs.floating_x,
-      initialY: prefs.floating_y,
-      size: prefs.floating_size,
-      onMoveEnd: (x, y) => {
-        void fetch(`${SERVER_URL}/api/character`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ floating_x: x, floating_y: y }),
-        });
-      },
+    const trustedOrigin = new URL(activeServerUrl).origin;
+    const mediaPerms = new Set(['media', 'audioCapture', 'microphone']);
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+      const url = webContents.getURL();
+      const isLocalOrigin = url.startsWith(trustedOrigin);
+      callback(isLocalOrigin && mediaPerms.has(permission));
     });
-  }
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
+      return requestingOrigin === trustedOrigin && mediaPerms.has(permission);
+    });
 
-  const toggleCompanion = (forceShow?: boolean) => {
-    if (!companionWindow) {
-      if (forceShow === false) return;
+    const prefs = await fetchCharacterPrefs(activeServerUrl);
+    const preloadPath = path.join(__dirname, 'preload.cjs');
+    const minimizeToTray = prefs.minimize_to_tray;
+
+    mainWindow = createMainWindow({
+      appUrl: activeServerUrl,
+      preloadPath,
+      shouldMinimizeToTray: () => minimizeToTray,
+      isQuitting: () => isQuitting,
+    });
+
+    if (prefs.floating_enabled === 1) {
       companionWindow = createCompanionWindow({
-        appUrl: SERVER_URL,
+        appUrl: activeServerUrl,
         preloadPath,
         initialX: prefs.floating_x,
         initialY: prefs.floating_y,
         size: prefs.floating_size,
         onMoveEnd: (x, y) => {
-          void fetch(`${SERVER_URL}/api/character`, {
+          void fetch(`${activeServerUrl}/api/character`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ floating_x: x, floating_y: y }),
           });
         },
       });
-      return;
     }
-    const show = typeof forceShow === 'boolean' ? forceShow : !companionWindow.isVisible();
-    if (show) companionWindow.show();
-    else companionWindow.hide();
-  };
 
-  registerIpcHandlers({
-    getMainWindow: () => mainWindow,
-    getCompanionWindow: () => companionWindow,
-    toggleCompanion,
-    saveCompanionPosition: (x, y) => {
-      void fetch(`${SERVER_URL}/api/character`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ floating_x: x, floating_y: y }),
-      });
-    },
-    quitApp: () => {
-      isQuitting = true;
-      app.quit();
-    },
-  });
-
-  createSystemTray({
-    onOpenMain: () => {
-      if (mainWindow) {
-        mainWindow.show();
-        mainWindow.focus();
+    const toggleCompanion = (forceShow?: boolean) => {
+      if (!companionWindow) {
+        if (forceShow === false) return;
+        companionWindow = createCompanionWindow({
+          appUrl: activeServerUrl,
+          preloadPath,
+          initialX: prefs.floating_x,
+          initialY: prefs.floating_y,
+          size: prefs.floating_size,
+          onMoveEnd: (x, y) => {
+            void fetch(`${activeServerUrl}/api/character`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ floating_x: x, floating_y: y }),
+            });
+          },
+        });
+        return;
       }
-    },
-    onToggleCompanion: () => toggleCompanion(),
-    onQuit: () => {
-      isQuitting = true;
-      app.quit();
-    },
-  });
+      const show = typeof forceShow === 'boolean' ? forceShow : !companionWindow.isVisible();
+      if (show) companionWindow.show();
+      else companionWindow.hide();
+    };
+
+    registerIpcHandlers({
+      serverUrl: activeServerUrl,
+      getMainWindow: () => mainWindow,
+      getCompanionWindow: () => companionWindow,
+      toggleCompanion,
+      saveCompanionPosition: (x, y) => {
+        void fetch(`${activeServerUrl}/api/character`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ floating_x: x, floating_y: y }),
+        });
+      },
+      quitApp: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    });
+
+    createSystemTray({
+      onOpenMain: () => {
+        if (mainWindow) {
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      },
+      onToggleCompanion: () => toggleCompanion(),
+      onQuit: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    });
+  } catch (err) {
+    const details = writeStartupErrorLog(err);
+    dialog.showErrorBox('Kitsu Desktop Assistant — Startup Failed', details);
+    isQuitting = true;
+    app.quit();
+  }
 });
 
 app.on('before-quit', () => {
   isQuitting = true;
-  if (serverProc && !serverProc.killed) {
-    serverProc.kill();
+  if (embeddedServer) {
+    const serverToClose = embeddedServer;
+    embeddedServer = null;
+    void serverToClose.close().catch(() => {});
   }
 });
 
