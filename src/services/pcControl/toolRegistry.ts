@@ -573,15 +573,17 @@ const TOOLS: PcToolDefinition[] = [
       }
       const volText = res.volumePct !== undefined ? ` (${res.volumePct}%)` : '';
       const msg =
-        action === 'mute'
-          ? 'হয়ে গেছে! সাউন্ড মিউট করে দিয়েছি।'
-          : action === 'unmute'
-            ? `হয়ে গেছে! সাউন্ড আনমিউট করে দিয়েছি${volText}।`
-            : action === 'up'
-              ? `হয়ে গেছে! ভলিউম বাড়িয়ে দিয়েছি${volText}।`
-              : action === 'down'
-                ? `হয়ে গেছে! ভলিউম কমিয়ে দিয়েছি${volText}।`
-                : `ভলিউম সেট করা হয়েছে${volText}।`;
+        action === 'status'
+          ? `এখন কম্পিউটারের ভলিউম ${res.volumePct ?? 0}%${res.muted ? ' (মিউট করা)' : ''} আছে।`
+          : action === 'mute'
+            ? 'হয়ে গেছে! সাউন্ড মিউট করে দিয়েছি।'
+            : action === 'unmute'
+              ? `হয়ে গেছে! সাউন্ড আনমিউট করে দিয়েছি${volText}।`
+              : action === 'up'
+                ? `হয়ে গেছে! ভলিউম বাড়িয়ে দিয়েছি${volText}।`
+                : action === 'down'
+                  ? `হয়ে গেছে! ভলিউম কমিয়ে দিয়েছি${volText}।`
+                  : `ভলিউম সেট করা হয়েছে${volText}।`;
       return {
         ok: true,
         resultSummary: `Volume ${action}${volText}`,

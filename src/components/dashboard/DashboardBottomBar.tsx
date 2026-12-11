@@ -1,13 +1,8 @@
 import { useRef, useState } from 'react';
 import { Mic, MicOff, Paperclip, Send, X } from 'lucide-react';
 import { startSpeechRecognition } from '../../services/voice/voiceEngine';
-import type { RelationshipStats } from '../../store/KitsuContext';
 
 interface DashboardBottomBarProps {
-  conversationsCount: number;
-  memoriesCount: number;
-  enabledMemoriesCount: number;
-  relationship: RelationshipStats;
   recognitionLang: string;
   onSendMessage: (message: string) => void;
   onUserInteraction?: () => void;
@@ -15,10 +10,6 @@ interface DashboardBottomBarProps {
 }
 
 export function DashboardBottomBar({
-  conversationsCount,
-  memoriesCount,
-  enabledMemoriesCount,
-  relationship,
   recognitionLang,
   onSendMessage,
   onUserInteraction,
@@ -31,10 +22,6 @@ export function DashboardBottomBar({
 
   const stopRecRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const convProgress = Math.min(100, Math.max(8, conversationsCount * 12));
-  const memProgress =
-    memoriesCount > 0 ? Math.min(100, Math.round((enabledMemoriesCount / memoriesCount) * 100)) : 8;
 
   const setRecordingState = (next: boolean) => {
     setIsRecording(next);
@@ -51,10 +38,19 @@ export function DashboardBottomBar({
     }
     setMicError(null);
     setRecordingState(true);
+    let sentFinal = false;
     const stop = startSpeechRecognition({
-      lang: recognitionLang || 'en-US',
-      onInterimOrFinal: (text) => {
+      lang: recognitionLang || 'bn-BD',
+      onInterimOrFinal: (text, isFinal) => {
         setInput(text);
+        if (isFinal && !sentFinal && text.trim()) {
+          sentFinal = true;
+          stopRecRef.current?.();
+          stopRecRef.current = null;
+          setRecordingState(false);
+          setInput('');
+          onSendMessage(text.trim());
+        }
       },
       onError: (err) => {
         setMicError(err);
@@ -106,55 +102,7 @@ export function DashboardBottomBar({
   };
 
   return (
-    <section className="space-y-4">
-      {/* Compact Statistics Area */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#343B48] rounded-xl border border-[#343B48] bg-[#222630]">
-        <div className="px-4 py-3 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#929DAD]">Conversations</span>
-            <span className="font-mono font-medium text-[#E8F0FF] tabular-nums">
-              {conversationsCount}
-            </span>
-          </div>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[#2B3240]">
-            <div
-              className="h-full rounded-full bg-[#368BFF] transition-[width] duration-300"
-              style={{ width: `${convProgress}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="px-4 py-3 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#929DAD]">Memories</span>
-            <span className="font-mono font-medium text-[#E8F0FF] tabular-nums">
-              {enabledMemoriesCount} / {memoriesCount}
-            </span>
-          </div>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[#2B3240]">
-            <div
-              className="h-full rounded-full bg-[#368BFF] transition-[width] duration-300"
-              style={{ width: `${memProgress}%` }}
-            />
-          </div>
-        </div>
-
-        <div className="px-4 py-3 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#929DAD]">Relationship Level</span>
-            <span className="font-mono font-medium text-[#E8F0FF] tabular-nums">
-              Lv. {relationship.level} · {relationship.progressPct}%
-            </span>
-          </div>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[#2B3240]">
-            <div
-              className="h-full rounded-full bg-[#368BFF] transition-[width] duration-300"
-              style={{ width: `${relationship.progressPct}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
+    <section>
       {/* Clean Bottom Chat Input */}
       <form
         onSubmit={handleSubmit}

@@ -22,6 +22,10 @@ import type {
   PcControlCommandResponse,
   PcSystemSnapshot,
   PcToolSummary,
+  QuickActionCommandResult,
+  StickyNoteColor,
+  StickyNoteItem,
+  TodoTaskItem,
   TokenUsageSummary,
 } from '../types/kitsu';
 
@@ -448,6 +452,15 @@ export const api = {
       body: JSON.stringify({ text, source }),
     }),
 
+  tryPcCommand: (text: string, source: 'voice' | 'chat' | 'ui' = 'voice') =>
+    requestPcJson<({ handled: true } & PcControlCommandResponse) | { handled: false }>(
+      '/api/pc/command',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, source, chatMode: true }),
+      }
+    ),
+
   runPcToolDirect: (
     toolName: string,
     parameters: Record<string, unknown> = {},
@@ -469,6 +482,92 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ active }),
     }),
+
+  listTasks: () => requestJson<{ tasks: TodoTaskItem[] }>('/api/tasks'),
+
+  createTask: (input: {
+    id?: string;
+    title: string;
+    note?: string;
+    due_at?: string | null;
+    priority?: 'normal' | 'high';
+    done?: boolean;
+    createdAt?: string;
+  }) =>
+    requestJson<{ task: TodoTaskItem }>('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateTask: (
+    id: string,
+    updates: Partial<{
+      title: string;
+      note: string;
+      due_at: string | null;
+      done: boolean;
+      priority: 'normal' | 'high';
+    }>
+  ) =>
+    requestJson<{ task: TodoTaskItem }>(`/api/tasks/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteTask: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/tasks/${id}`, {
+      method: 'DELETE',
+    }),
+
+  clearCompletedTasks: () =>
+    requestJson<{ ok: boolean; deletedCount: number; tasks: TodoTaskItem[] }>(
+      '/api/tasks/clear-completed',
+      { method: 'POST' }
+    ),
+
+  executeTaskWithAi: (id: string) =>
+    requestJson<{ task: TodoTaskItem; tasks: TodoTaskItem[] }>(`/api/tasks/${id}/execute`, {
+      method: 'POST',
+    }),
+
+  processDueTasks: () =>
+    requestJson<{ executed: TodoTaskItem[]; tasks: TodoTaskItem[] }>('/api/tasks/process-due', {
+      method: 'POST',
+    }),
+
+  listNotes: () => requestJson<{ notes: StickyNoteItem[] }>('/api/notes'),
+
+  createNote: (input: {
+    id?: string;
+    content: string;
+    pinned?: boolean;
+    color?: StickyNoteColor;
+    updatedAt?: string;
+  }) =>
+    requestJson<{ note: StickyNoteItem }>('/api/notes', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateNote: (
+    id: string,
+    updates: Partial<{ content: string; pinned: boolean; color: StickyNoteColor }>
+  ) =>
+    requestJson<{ note: StickyNoteItem }>(`/api/notes/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteNote: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/notes/${id}`, {
+      method: 'DELETE',
+    }),
+
+  runQuickActionCommand: (text: string) =>
+    requestJson<QuickActionCommandResult | { handled: false }>('/api/quick-actions/command', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
 };
 
 export interface StreamChatCallbacks {
@@ -489,6 +588,8 @@ export interface StreamChatCallbacks {
     task_status: string;
     provider_name?: string;
     failover_used?: boolean;
+    pc_action?: PcControlCommandResponse;
+    quick_action?: QuickActionCommandResult;
     suggested_memory?: {
       title: string;
       category: MemoryCategory;

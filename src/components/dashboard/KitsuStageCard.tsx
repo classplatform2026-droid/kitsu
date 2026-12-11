@@ -113,7 +113,7 @@ export function KitsuStageCard({
     <section
       onMouseMove={handleMouseMove}
       onMouseLeave={() => setGazeOffset({ x: 0, y: 0 })}
-      className="relative flex min-h-[420px] lg:min-h-[470px] flex-col justify-between overflow-hidden rounded-xl border border-[#343B48] bg-[#222630] p-5 md:p-6"
+      className="relative flex flex-1 min-h-[420px] lg:min-h-[470px] flex-col justify-between overflow-hidden rounded-xl border border-[#343B48] bg-[#222630] p-5 md:p-6"
     >
       {/* Simple Virtual Room Background */}
       {!imgFailed && (

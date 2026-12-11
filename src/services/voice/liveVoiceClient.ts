@@ -8,7 +8,11 @@ import {
   stopSpeaking,
   unlockAudioContext,
 } from './voiceEngine';
-import type { KitsuEmotion, VoiceSettingsState } from '../../types/kitsu';
+import type {
+  KitsuEmotion,
+  QuickActionCommandResult,
+  VoiceSettingsState,
+} from '../../types/kitsu';
 
 export type LiveVoiceState =
   | 'off'
@@ -41,6 +45,7 @@ export interface LiveVoiceCallbacks {
   onConversationAssigned?: (conversationId: string) => void;
   onNotice?: (message: string | null) => void;
   onError: (message: string | null) => void;
+  onQuickAction?: (cmd: QuickActionCommandResult) => void;
   interceptTranscript?: (transcript: string) => Promise<{
     handled: boolean;
     replyText?: string;
@@ -611,6 +616,7 @@ export class KitsuLiveVoiceSession {
         assistantText?: string;
         reason?: string;
         message?: string;
+        quickAction?: QuickActionCommandResult;
       };
       try {
         msg = JSON.parse(String(event.data));
@@ -686,6 +692,9 @@ export class KitsuLiveVoiceSession {
 
       if (msg.type === 'turn_complete') {
         this.outputStreamCompleted = true;
+        if (msg.quickAction?.handled) {
+          this.callbacks.onQuickAction?.(msg.quickAction);
+        }
         this.callbacks.onTurnCommitted?.({
           conversationId: msg.conversationId || this.conversationId || '',
           userText: msg.userText,
@@ -1227,6 +1236,9 @@ export class KitsuLiveVoiceSession {
             onDone: (payload) => {
               replyText = payload.message.content;
               replyEmotion = payload.emotion;
+              if (payload.quick_action?.handled) {
+                this.callbacks.onQuickAction?.(payload.quick_action);
+              }
               this.callbacks.onOutputTranscript(replyText);
               this.callbacks.onEmotion(replyEmotion);
               this.callbacks.onTurnCommitted?.({

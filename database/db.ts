@@ -29,6 +29,10 @@ import type {
   PcConfirmationState,
   PcControlSettings,
   PcRiskLevel,
+  StickyNoteColor,
+  StickyNoteItem,
+  TaskAiActionStatus,
+  TodoTaskItem,
   TokenUsageSummary,
 } from '../src/types/kitsu.ts';
 
@@ -1835,4 +1839,268 @@ export async function restoreFromExistingBackup(filename: string): Promise<{ saf
     getDb();
     throw err;
   }
+}
+
+interface RawTaskRow {
+  id: string;
+  title: string;
+  note: string;
+  due_at: string | null;
+  done: number;
+  priority: 'normal' | 'high';
+  ai_action_status: TaskAiActionStatus;
+  ai_result: string;
+  executed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapTaskRow(row: RawTaskRow): TodoTaskItem {
+  return {
+    id: row.id,
+    title: row.title,
+    note: row.note || '',
+    due_at: row.due_at ?? null,
+    done: Boolean(row.done),
+    priority: row.priority === 'high' ? 'high' : 'normal',
+    ai_action_status: row.ai_action_status || 'none',
+    ai_result: row.ai_result || null,
+    executed_at: row.executed_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listTasks(): TodoTaskItem[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+       FROM tasks
+       ORDER BY done ASC, CASE WHEN due_at IS NULL THEN 1 ELSE 0 END ASC, due_at ASC, created_at DESC`
+    )
+    .all() as unknown as RawTaskRow[];
+  return rows.map(mapTaskRow);
+}
+
+export function getTaskById(id: string): TodoTaskItem | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+       FROM tasks WHERE id = ?`
+    )
+    .get(id) as unknown as RawTaskRow | undefined;
+  return row ? mapTaskRow(row) : null;
+}
+
+export function createTask(input: {
+  id?: string;
+  title: string;
+  note?: string;
+  due_at?: string | null;
+  priority?: 'normal' | 'high';
+  done?: boolean;
+  ai_action_status?: TaskAiActionStatus;
+  createdAt?: string;
+}): TodoTaskItem {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const id = input.id?.trim() || `task-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
+  const cleanTitle = input.title.trim();
+  const cleanNote = (input.note || '').trim();
+  const cleanDue = input.due_at ? String(input.due_at).trim() : null;
+  const priority = input.priority === 'high' ? 'high' : 'normal';
+  const aiStatus: TaskAiActionStatus =
+    input.ai_action_status ?? (cleanDue && !input.done ? 'scheduled' : 'none');
+
+  db.prepare(
+    `INSERT OR IGNORE INTO tasks (
+      id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?, ?)`
+  ).run(
+    id,
+    cleanTitle,
+    cleanNote,
+    cleanDue,
+    input.done ? 1 : 0,
+    priority,
+    aiStatus,
+    input.createdAt || nowIso,
+    nowIso
+  );
+  return getTaskById(id)!;
+}
+
+export function updateTask(
+  id: string,
+  updates: Partial<{
+    title: string;
+    note: string;
+    due_at: string | null;
+    done: boolean;
+    priority: 'normal' | 'high';
+    ai_action_status: TaskAiActionStatus;
+    ai_result: string | null;
+    executed_at: string | null;
+  }>
+): TodoTaskItem | null {
+  const existing = getTaskById(id);
+  if (!existing) return null;
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+
+  const nextTitle = typeof updates.title === 'string' ? updates.title.trim() || existing.title : existing.title;
+  const nextNote = typeof updates.note === 'string' ? updates.note.trim() : existing.note ?? '';
+  const nextDue =
+    updates.due_at !== undefined ? (updates.due_at ? String(updates.due_at).trim() : null) : existing.due_at ?? null;
+  const nextDone = typeof updates.done === 'boolean' ? updates.done : existing.done;
+  const nextPriority =
+    updates.priority === 'high' || updates.priority === 'normal' ? updates.priority : existing.priority ?? 'normal';
+
+  let nextAiStatus: TaskAiActionStatus = updates.ai_action_status ?? existing.ai_action_status ?? 'none';
+  if (updates.ai_action_status === undefined && updates.due_at !== undefined) {
+    nextAiStatus = nextDue && !nextDone ? 'scheduled' : 'none';
+  }
+  const nextAiResult =
+    updates.ai_result !== undefined ? updates.ai_result ?? '' : existing.ai_result ?? '';
+  const nextExecutedAt =
+    updates.executed_at !== undefined ? updates.executed_at : existing.executed_at ?? null;
+
+  db.prepare(
+    `UPDATE tasks
+     SET title = ?, note = ?, due_at = ?, done = ?, priority = ?, ai_action_status = ?, ai_result = ?, executed_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    nextTitle,
+    nextNote,
+    nextDue,
+    nextDone ? 1 : 0,
+    nextPriority,
+    nextAiStatus,
+    nextAiResult,
+    nextExecutedAt,
+    nowIso,
+    id
+  );
+  return getTaskById(id);
+}
+
+export function deleteTaskDb(id: string): boolean {
+  const db = getDb();
+  const info = db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+  return Number(info.changes) > 0;
+}
+
+export function clearCompletedTasksDb(): number {
+  const db = getDb();
+  const info = db.prepare('DELETE FROM tasks WHERE done = 1').run();
+  return Number(info.changes);
+}
+
+export function listDueScheduledTasks(nowIso = new Date().toISOString()): TodoTaskItem[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+       FROM tasks
+       WHERE done = 0 AND ai_action_status = 'scheduled' AND due_at IS NOT NULL AND due_at <= ?
+       ORDER BY due_at ASC`
+    )
+    .all(nowIso) as unknown as RawTaskRow[];
+  return rows.map(mapTaskRow);
+}
+
+interface RawStickyNoteRow {
+  id: string;
+  content: string;
+  pinned: number;
+  color: StickyNoteColor;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapNoteRow(row: RawStickyNoteRow): StickyNoteItem {
+  return {
+    id: row.id,
+    content: row.content,
+    pinned: Boolean(row.pinned),
+    color: (['blue', 'amber', 'emerald', 'rose'].includes(row.color) ? row.color : 'blue') as StickyNoteColor,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function listStickyNotes(): StickyNoteItem[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id, content, pinned, color, created_at, updated_at
+       FROM sticky_notes
+       ORDER BY pinned DESC, updated_at DESC`
+    )
+    .all() as unknown as RawStickyNoteRow[];
+  return rows.map(mapNoteRow);
+}
+
+export function getStickyNoteById(id: string): StickyNoteItem | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, content, pinned, color, created_at, updated_at FROM sticky_notes WHERE id = ?')
+    .get(id) as unknown as RawStickyNoteRow | undefined;
+  return row ? mapNoteRow(row) : null;
+}
+
+export function createStickyNoteDb(input: {
+  id?: string;
+  content: string;
+  pinned?: boolean;
+  color?: StickyNoteColor;
+  updatedAt?: string;
+}): StickyNoteItem {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const id = input.id?.trim() || `note-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
+  const color: StickyNoteColor = ['blue', 'amber', 'emerald', 'rose'].includes(input.color || '')
+    ? (input.color as StickyNoteColor)
+    : 'blue';
+
+  db.prepare(
+    `INSERT OR IGNORE INTO sticky_notes (id, content, pinned, color, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, input.content.trim(), input.pinned ? 1 : 0, color, nowIso, input.updatedAt || nowIso);
+
+  return getStickyNoteById(id)!;
+}
+
+export function updateStickyNoteDb(
+  id: string,
+  updates: Partial<{ content: string; pinned: boolean; color: StickyNoteColor }>
+): StickyNoteItem | null {
+  const existing = getStickyNoteById(id);
+  if (!existing) return null;
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+
+  const nextContent =
+    typeof updates.content === 'string' && updates.content.trim()
+      ? updates.content.trim()
+      : existing.content;
+  const nextPinned = typeof updates.pinned === 'boolean' ? updates.pinned : existing.pinned;
+  const nextColor =
+    updates.color && ['blue', 'amber', 'emerald', 'rose'].includes(updates.color)
+      ? updates.color
+      : existing.color;
+
+  db.prepare(
+    `UPDATE sticky_notes SET content = ?, pinned = ?, color = ?, updated_at = ? WHERE id = ?`
+  ).run(nextContent, nextPinned ? 1 : 0, nextColor, nowIso, id);
+
+  return getStickyNoteById(id);
+}
+
+export function deleteStickyNoteDb(id: string): boolean {
+  const db = getDb();
+  const info = db.prepare('DELETE FROM sticky_notes WHERE id = ?').run(id);
+  return Number(info.changes) > 0;
 }

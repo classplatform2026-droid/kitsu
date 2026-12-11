@@ -3,6 +3,7 @@ import {
   Brain,
   Check,
   Copy,
+  Monitor,
   Mic,
   MicOff,
   PhoneCall,
@@ -10,10 +11,13 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
   Square,
   Trash2,
   Volume2,
   VolumeX,
+  X,
+  Zap,
 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import { MarkdownMessage } from '../../components/chat/MarkdownMessage';
@@ -25,7 +29,13 @@ import {
 } from '../../services/offline/indexedDbStore';
 import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
 import { useKitsu } from '../../store/KitsuContext';
-import type { ChatMessage, MemoryCategory, MemoryItem } from '../../types/kitsu';
+import type {
+  ChatMessage,
+  MemoryCategory,
+  MemoryItem,
+  PcControlCommandResponse,
+  QuickActionCommandResult,
+} from '../../types/kitsu';
 
 export function ChatPage() {
   const {
@@ -60,6 +70,7 @@ export function ChatPage() {
     isOnline,
     notifyUserInteraction,
     setUserConversationBusy,
+    applyQuickActionCommand,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -77,6 +88,11 @@ export function ChatPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [pcActionsByMsgId, setPcActionsByMsgId] = useState<Record<string, PcControlCommandResponse>>({});
+  const [quickActionsByMsgId, setQuickActionsByMsgId] = useState<
+    Record<string, QuickActionCommandResult>
+  >({});
+  const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
 
   const autoSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
   const autoSpeakRef = useRef(autoSpeak);
@@ -207,6 +223,26 @@ export function ChatPage() {
               void cacheConversationMessages(convId, next);
               return next;
             });
+            if (payload.pc_action) {
+              setPcActionsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.pc_action!,
+              }));
+            }
+            if (payload.quick_action) {
+              applyQuickActionCommand(payload.quick_action);
+              setQuickActionsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.quick_action!,
+              }));
+            }
+            if (payload.quick_action) {
+              applyQuickActionCommand(payload.quick_action);
+              setQuickActionsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.quick_action!,
+              }));
+            }
             setStreamingText('');
             setEmotion(payload.emotion, { durationMs: 6000 });
             if (payload.suggested_memory) {
@@ -347,6 +383,29 @@ export function ChatPage() {
     });
     setSuggestedMemory(null);
     await refreshMemories();
+  };
+
+  const handleConfirmChatPcAction = async (
+    messageId: string,
+    confirmationId: string,
+    approved: boolean
+  ) => {
+    setConfirmingMsgId(messageId);
+    try {
+      const result = await api.confirmPcAction(confirmationId, approved);
+      setPcActionsByMsgId((prev) => ({
+        ...prev,
+        [messageId]: { ...result, requiresConfirmation: false },
+      }));
+      setEmotion(result.emotion || (approved ? 'happy' : 'neutral'), { durationMs: 4000 });
+      if (autoSpeakRef.current && result.bengaliResponse) {
+        void speakMessage(result.bengaliResponse, result.emotion || 'happy');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'PC action confirmation failed.');
+    } finally {
+      setConfirmingMsgId(null);
+    }
   };
 
   const toggleVoiceRecording = () => {
@@ -555,7 +614,100 @@ export function ChatPage() {
                   {isUser ? (
                     <p className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed">{msg.content}</p>
                   ) : (
-                    <MarkdownMessage content={msg.content} />
+                    <>
+                      <MarkdownMessage content={msg.content} />
+                      {(quickActionsByMsgId[msg.id] || msg.intent?.startsWith('quick:')) && (() => {
+                        const qa = quickActionsByMsgId[msg.id];
+                        const kindLabel = (qa?.kind || msg.intent?.replace(/^quick:/, '') || 'quick_action').replace(/_/g, ' ');
+                        return (
+                          <div className="mt-2.5 rounded-lg border border-[#368BFF]/35 bg-[#111318]/90 px-3 py-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-[#E8F0FF] capitalize">
+                                <Zap className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                                <span>Quick Action: {kindLabel}</span>
+                              </span>
+                              <span className="font-medium text-[#42C98A]">Applied</span>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {(pcActionsByMsgId[msg.id] || msg.intent?.startsWith('pc:')) && (() => {
+                        const pcAction = pcActionsByMsgId[msg.id];
+                        const toolLabel =
+                          pcAction?.toolName ||
+                          pcAction?.intent ||
+                          msg.intent?.replace(/^pc:/, '') ||
+                          'PC_ACTION';
+                        const status = pcAction?.status || msg.task_status || 'executed';
+                        const needsConfirm = Boolean(
+                          pcAction?.requiresConfirmation && pcAction?.confirmationId
+                        );
+                        return (
+                          <div className="mt-2.5 rounded-lg border border-[#2C3340] bg-[#111318]/90 px-3 py-2 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 font-medium text-[#E8F0FF]">
+                                {needsConfirm ? (
+                                  <ShieldAlert className="h-3.5 w-3.5 text-[#FBBF24]" />
+                                ) : (
+                                  <Monitor className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                                )}
+                                <span>PC Action: {toolLabel}</span>
+                              </span>
+                              <span
+                                className={`font-medium capitalize ${
+                                  status === 'executed' || status === 'confirmed'
+                                    ? 'text-[#42C98A]'
+                                    : status === 'pending_confirmation'
+                                      ? 'text-[#FBBF24]'
+                                      : 'text-[#F06D78]'
+                                }`}
+                              >
+                                {status.replace('_', ' ')}
+                              </span>
+                            </div>
+                            {pcAction && !needsConfirm && pcAction.bengaliResponse !== msg.content && (
+                              <p className="mt-1 text-[11px] text-[#929DAD]">
+                                {pcAction.bengaliResponse}
+                              </p>
+                            )}
+                            {needsConfirm && pcAction?.confirmationId && (
+                              <div className="mt-2 flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={confirmingMsgId === msg.id}
+                                  onClick={() =>
+                                    void handleConfirmChatPcAction(
+                                      msg.id,
+                                      pcAction.confirmationId!,
+                                      true
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#42C98A] px-2.5 py-1 text-[11px] font-semibold text-[#111318] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Check className="h-3 w-3" />
+                                  <span>Approve & Run</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={confirmingMsgId === msg.id}
+                                  onClick={() =>
+                                    void handleConfirmChatPcAction(
+                                      msg.id,
+                                      pcAction.confirmationId!,
+                                      false
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#F06D78]/50 bg-[#F06D78]/10 px-2.5 py-1 text-[11px] font-medium text-[#F06D78] hover:bg-[#F06D78]/20 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <X className="h-3 w-3" />
+                                  <span>Cancel</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </>
                   )}
 
                   {!isUser && (

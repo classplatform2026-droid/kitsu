@@ -41,6 +41,7 @@ import {
   type PhoneMicStatus,
 } from '../services/voice/phoneMicBridge';
 import { speakText, stopSpeaking } from '../services/voice/voiceEngine';
+import { playTimerAlertChime, unlockTimerAudio } from '../utils/alertSound';
 import type {
   AIProviderConfig,
   AppSettings,
@@ -49,10 +50,17 @@ import type {
   CharacterPreferences,
   ChatsHubTab,
   Conversation,
+  CountdownTimerState,
   KitsuEmotion,
   MemoryItem,
   NavPage,
+  QuickActionCommandResult,
+  QuickActionToolId,
   SettingsHubTab,
+  StickyNoteColor,
+  StickyNoteItem,
+  StopwatchState,
+  TimerPresetMode,
   TodoTaskItem,
   TokenUsageSummary,
   ToolsHubTab,
@@ -145,11 +153,23 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const TASKS_STORAGE_KEY = 'kitsu_today_tasks_v1';
+const NOTES_STORAGE_KEY = 'kitsu_sticky_notes_v1';
+const TIMER_SOUND_STORAGE_KEY = 'kitsu_timer_sound_v1';
 
 const DEFAULT_TODO_TASKS: TodoTaskItem[] = [
   { id: 'task-1', title: 'Check Gemini API key status', done: false, priority: 'high' },
   { id: 'task-2', title: 'Review project memories', done: false, priority: 'normal' },
   { id: 'task-3', title: 'Say hello to Kitsu', done: false, priority: 'normal' },
+];
+
+const DEFAULT_STICKY_NOTES: StickyNoteItem[] = [
+  {
+    id: 'note-welcome',
+    content: 'Keep daily focus goals or quick Banglish snippets right here.',
+    pinned: true,
+    color: 'blue',
+    updatedAt: new Date().toISOString(),
+  },
 ];
 
 export interface RelationshipStats {
@@ -172,10 +192,50 @@ interface KitsuContextValue {
   settingsTab: SettingsHubTab;
   setSettingsTab: (tab: SettingsHubTab) => void;
   tasks: TodoTaskItem[];
-  addTask: (title: string, priority?: 'normal' | 'high') => void;
+  addTask: (
+    title: string,
+    priority?: 'normal' | 'high',
+    options?: { note?: string; due_at?: string | null }
+  ) => void;
+  updateTaskDetails: (
+    id: string,
+    updates: Partial<{
+      title: string;
+      note: string;
+      due_at: string | null;
+      priority: 'normal' | 'high';
+      done: boolean;
+    }>
+  ) => Promise<void>;
   toggleTask: (id: string) => void;
   deleteTask: (id: string) => void;
   clearCompletedTasks: () => void;
+  runTaskWithAi: (id: string) => Promise<TodoTaskItem | null>;
+  runningTaskAiId: string | null;
+  dueTaskAlerts: TodoTaskItem[];
+  dismissDueTaskAlert: (id: string) => void;
+  // Persistent Quick Actions Tools (Timer, Stopwatch, Sticky Notes)
+  activeQuickActionTab: QuickActionToolId;
+  setActiveQuickActionTab: (tab: QuickActionToolId) => void;
+  applyQuickActionCommand: (cmd: QuickActionCommandResult) => void;
+  timerState: CountdownTimerState;
+  selectTimerPreset: (mode: TimerPresetMode, durationSeconds: number, label: string) => void;
+  startTimer: () => void;
+  pauseTimer: () => void;
+  resetTimer: () => void;
+  dismissTimerComplete: () => void;
+  toggleTimerSound: () => void;
+  stopwatchState: StopwatchState;
+  startStopwatch: () => void;
+  pauseStopwatch: () => void;
+  lapStopwatch: () => void;
+  resetStopwatch: () => void;
+  stickyNotes: StickyNoteItem[];
+  addStickyNote: (content: string, color?: StickyNoteColor) => void;
+  updateStickyNote: (id: string, content: string) => void;
+  togglePinStickyNote: (id: string) => void;
+  setStickyNoteColor: (id: string, color: StickyNoteColor) => void;
+  deleteStickyNote: (id: string) => void;
   emotion: KitsuEmotion;
   setEmotion: (emotion: KitsuEmotion, options?: { persistent?: boolean; durationMs?: number }) => void;
   isSpeaking: boolean;
@@ -295,6 +355,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [toolsTab, setToolsTab] = useState<ToolsHubTab>('games');
   const [characterTab, setCharacterTab] = useState<CharacterHubTab>('look');
   const [settingsTab, setSettingsTab] = useState<SettingsHubTab>('general');
+  const [activeQuickActionTab, setActiveQuickActionTab] = useState<QuickActionToolId>('tasks');
+  const [runningTaskAiId, setRunningTaskAiId] = useState<string | null>(null);
+  const [dueTaskAlerts, setDueTaskAlerts] = useState<TodoTaskItem[]>([]);
   const [tasks, setTasks] = useState<TodoTaskItem[]>(() => {
     try {
       const raw = window.localStorage.getItem(TASKS_STORAGE_KEY);
@@ -306,6 +369,43 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       // ignore storage errors
     }
     return DEFAULT_TODO_TASKS;
+  });
+  const [timerState, setTimerState] = useState<CountdownTimerState>(() => {
+    let soundEnabled = true;
+    try {
+      const saved = window.localStorage.getItem(TIMER_SOUND_STORAGE_KEY);
+      if (saved === 'false') soundEnabled = false;
+    } catch {
+      // ignore storage errors
+    }
+    return {
+      mode: 'focus',
+      durationSeconds: 25 * 60,
+      remainingSeconds: 25 * 60,
+      status: 'idle',
+      targetEndMs: null,
+      soundEnabled,
+      completedSessions: 0,
+      label: 'Pomodoro Focus',
+    };
+  });
+  const [stopwatchState, setStopwatchState] = useState<StopwatchState>({
+    status: 'idle',
+    elapsedMs: 0,
+    startedAtMs: null,
+    laps: [],
+  });
+  const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(NOTES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as StickyNoteItem[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_STICKY_NOTES;
   });
   const [emotion, setEmotionState] = useState<KitsuEmotion>('happy');
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -510,7 +610,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
       await syncOfflineQueue();
 
-      const [healthRes, convRes, memRes, provRes, charRes, setRes, usageRes, logRes] =
+      const [healthRes, convRes, memRes, provRes, charRes, setRes, usageRes, logRes, taskRes, noteRes] =
         await Promise.all([
           api.health(),
           api.listConversations(),
@@ -520,6 +620,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           api.getSettings(),
           api.getUsage(),
           api.getLogs(30),
+          api.listTasks().catch(() => null),
+          api.listNotes().catch(() => null),
         ]);
       setDataDir(healthRes.dataDir);
       setConversations(convRes.conversations);
@@ -533,6 +635,65 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       setSettings(setRes.settings);
       setUsage(usageRes.usage);
       setLogs(logRes.logs);
+
+      if (taskRes) {
+        let serverTasks = taskRes.tasks;
+        const migratedTasksFlag = window.localStorage.getItem('kitsu_tasks_migrated_v2');
+        if (serverTasks.length === 0 && migratedTasksFlag !== '1') {
+          window.localStorage.setItem('kitsu_tasks_migrated_v2', '1');
+          const seedRaw = window.localStorage.getItem(TASKS_STORAGE_KEY);
+          const seedList = seedRaw ? (JSON.parse(seedRaw) as TodoTaskItem[]) : DEFAULT_TODO_TASKS;
+          if (Array.isArray(seedList) && seedList.length > 0) {
+            for (const item of seedList.slice(0, 25)) {
+              await api
+                .createTask({
+                  id: item.id,
+                  title: item.title,
+                  note: item.note || '',
+                  due_at: item.due_at ?? null,
+                  priority: item.priority || 'normal',
+                  done: Boolean(item.done),
+                  createdAt: item.createdAt,
+                })
+                .catch(() => {});
+            }
+            const refreshed = await api.listTasks().catch(() => null);
+            if (refreshed) serverTasks = refreshed.tasks;
+          }
+        } else {
+          window.localStorage.setItem('kitsu_tasks_migrated_v2', '1');
+        }
+        setTasks(serverTasks);
+      }
+
+      if (noteRes) {
+        let serverNotes = noteRes.notes;
+        const migratedNotesFlag = window.localStorage.getItem('kitsu_notes_migrated_v2');
+        if (serverNotes.length === 0 && migratedNotesFlag !== '1') {
+          window.localStorage.setItem('kitsu_notes_migrated_v2', '1');
+          const seedRaw = window.localStorage.getItem(NOTES_STORAGE_KEY);
+          const seedList = seedRaw ? (JSON.parse(seedRaw) as StickyNoteItem[]) : DEFAULT_STICKY_NOTES;
+          if (Array.isArray(seedList) && seedList.length > 0) {
+            for (const item of seedList.slice(0, 25)) {
+              await api
+                .createNote({
+                  id: item.id,
+                  content: item.content,
+                  pinned: Boolean(item.pinned),
+                  color: item.color || 'blue',
+                  updatedAt: item.updatedAt,
+                })
+                .catch(() => {});
+            }
+            const refreshed = await api.listNotes().catch(() => null);
+            if (refreshed) serverNotes = refreshed.notes;
+          }
+        } else {
+          window.localStorage.setItem('kitsu_notes_migrated_v2', '1');
+        }
+        setStickyNotes(serverNotes);
+      }
+
       setIsUsingOfflineCache(false);
       const syncedNow = new Date().toISOString();
       setLastOfflineSyncedAt(syncedNow);
@@ -633,29 +794,449 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     }
   }, [tasks]);
 
-  const addTask = useCallback((title: string, priority: 'normal' | 'high' = 'normal') => {
-    const cleaned = title.trim();
-    if (!cleaned) return;
-    const item: TodoTaskItem = {
-      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      title: cleaned,
-      done: false,
-      priority,
-      createdAt: new Date().toISOString(),
-    };
-    setTasks((prev) => [item, ...prev]);
-  }, []);
+  const addTask = useCallback(
+    (
+      title: string,
+      priority: 'normal' | 'high' = 'normal',
+      options?: { note?: string; due_at?: string | null }
+    ) => {
+      const cleaned = title.trim();
+      if (!cleaned) return;
+      const nowIso = new Date().toISOString();
+      const tempId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const cleanDue = options?.due_at ? String(options.due_at).trim() : null;
+      const cleanNote = (options?.note || '').trim();
+      const item: TodoTaskItem = {
+        id: tempId,
+        title: cleaned,
+        note: cleanNote,
+        due_at: cleanDue,
+        done: false,
+        priority,
+        ai_action_status: cleanDue ? 'scheduled' : 'none',
+        ai_result: null,
+        executed_at: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setTasks((prev) => [item, ...prev]);
+
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void api
+          .createTask({
+            id: tempId,
+            title: cleaned,
+            note: cleanNote,
+            due_at: cleanDue,
+            priority,
+            done: false,
+            createdAt: nowIso,
+          })
+          .then((res) => {
+            setTasks((prev) => prev.map((t) => (t.id === tempId ? res.task : t)));
+          })
+          .catch(() => {});
+      }
+    },
+    []
+  );
+
+  const updateTaskDetails = useCallback(
+    async (
+      id: string,
+      updates: Partial<{
+        title: string;
+        note: string;
+        due_at: string | null;
+        priority: 'normal' | 'high';
+        done: boolean;
+      }>
+    ) => {
+      setTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== id) return t;
+          const nextDue = updates.due_at !== undefined ? updates.due_at : t.due_at;
+          const nextDone = updates.done !== undefined ? updates.done : t.done;
+          return {
+            ...t,
+            ...updates,
+            ai_action_status:
+              updates.due_at !== undefined
+                ? nextDue && !nextDone
+                  ? 'scheduled'
+                  : 'none'
+                : t.ai_action_status,
+            updatedAt: new Date().toISOString(),
+          };
+        })
+      );
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        try {
+          const res = await api.updateTask(id, updates);
+          setTasks((prev) => prev.map((t) => (t.id === id ? res.task : t)));
+        } catch {
+          // keep optimistic local state
+        }
+      }
+    },
+    []
+  );
 
   const toggleTask = useCallback((id: string) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+    let targetDone = false;
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        targetDone = !t.done;
+        return { ...t, done: targetDone, updatedAt: new Date().toISOString() };
+      })
+    );
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api
+        .updateTask(id, { done: targetDone })
+        .then((res) => {
+          setTasks((prev) => prev.map((t) => (t.id === id ? res.task : t)));
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const deleteTask = useCallback((id: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== id));
+    setDueTaskAlerts((prev) => prev.filter((t) => t.id !== id));
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api.deleteTask(id).catch(() => {});
+    }
   }, []);
 
   const clearCompletedTasks = useCallback(() => {
     setTasks((prev) => prev.filter((t) => !t.done));
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api.clearCompletedTasks().catch(() => {});
+    }
+  }, []);
+
+  const runTaskWithAi = useCallback(
+    async (id: string): Promise<TodoTaskItem | null> => {
+      setRunningTaskAiId(id);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, ai_action_status: 'running' } : t))
+      );
+      try {
+        const res = await api.executeTaskWithAi(id);
+        setTasks(res.tasks);
+        setEmotion(res.task.ai_action_status === 'failed' ? 'thinking' : 'happy', {
+          durationMs: 4200,
+        });
+        return res.task;
+      } catch {
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === id
+              ? { ...t, ai_action_status: 'failed', ai_result: 'Unable to execute AI task right now.' }
+              : t
+          )
+        );
+        return null;
+      } finally {
+        setRunningTaskAiId(null);
+      }
+    },
+    [setEmotion]
+  );
+
+  const dismissDueTaskAlert = useCallback((id: string) => {
+    setDueTaskAlerts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(stickyNotes));
+    } catch {
+      // ignore storage errors
+    }
+  }, [stickyNotes]);
+
+  const addStickyNote = useCallback((content: string, color: StickyNoteColor = 'blue') => {
+    const cleaned = content.trim();
+    if (!cleaned) return;
+    const nowIso = new Date().toISOString();
+    const tempId = `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nextNote: StickyNoteItem = {
+      id: tempId,
+      content: cleaned,
+      pinned: false,
+      color,
+      updatedAt: nowIso,
+      createdAt: nowIso,
+    };
+    setStickyNotes((prev) => [nextNote, ...prev]);
+
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api
+        .createNote({
+          id: tempId,
+          content: cleaned,
+          pinned: false,
+          color,
+          updatedAt: nowIso,
+        })
+        .then((res) => {
+          setStickyNotes((prev) => prev.map((n) => (n.id === tempId ? res.note : n)));
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const updateStickyNote = useCallback((id: string, content: string) => {
+    const cleaned = content.trim();
+    if (!cleaned) return;
+    setStickyNotes((prev) =>
+      prev.map((note) =>
+        note.id === id ? { ...note, content: cleaned, updatedAt: new Date().toISOString() } : note
+      )
+    );
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api
+        .updateNote(id, { content: cleaned })
+        .then((res) => {
+          setStickyNotes((prev) => prev.map((n) => (n.id === id ? res.note : n)));
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const togglePinStickyNote = useCallback((id: string) => {
+    let nextPinned = false;
+    setStickyNotes((prev) =>
+      prev.map((note) => {
+        if (note.id !== id) return note;
+        nextPinned = !note.pinned;
+        return { ...note, pinned: nextPinned, updatedAt: new Date().toISOString() };
+      })
+    );
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api
+        .updateNote(id, { pinned: nextPinned })
+        .then((res) => {
+          setStickyNotes((prev) => prev.map((n) => (n.id === id ? res.note : n)));
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const setStickyNoteColor = useCallback((id: string, color: StickyNoteColor) => {
+    setStickyNotes((prev) =>
+      prev.map((note) => (note.id === id ? { ...note, color } : note))
+    );
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api
+        .updateNote(id, { color })
+        .then((res) => {
+          setStickyNotes((prev) => prev.map((n) => (n.id === id ? res.note : n)));
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const deleteStickyNote = useCallback((id: string) => {
+    setStickyNotes((prev) => prev.filter((note) => note.id !== id));
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      void api.deleteNote(id).catch(() => {});
+    }
+  }, []);
+
+  const timerSoundEnabledRef = useRef(timerState.soundEnabled);
+  timerSoundEnabledRef.current = timerState.soundEnabled;
+
+  // Countdown Timer & Pomodoro tick loop (timestamp delta so navigation/throttling never drifts)
+  useEffect(() => {
+    if (timerState.status !== 'running' || timerState.targetEndMs === null) return;
+    const targetEndMs = timerState.targetEndMs;
+    let completedHandled = false;
+
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((targetEndMs - Date.now()) / 1000));
+      if (remaining <= 0) {
+        if (completedHandled) return;
+        completedHandled = true;
+        setTimerState((prev) => {
+          if (prev.status !== 'running') return prev;
+          return {
+            ...prev,
+            remainingSeconds: 0,
+            status: 'completed',
+            targetEndMs: null,
+            completedSessions:
+              prev.mode === 'focus' ? prev.completedSessions + 1 : prev.completedSessions,
+          };
+        });
+        if (timerSoundEnabledRef.current) {
+          playTimerAlertChime();
+        }
+        setEmotion('excited', { durationMs: 5200 });
+        return;
+      }
+
+      setTimerState((prev) =>
+        prev.remainingSeconds === remaining ? prev : { ...prev, remainingSeconds: remaining }
+      );
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 250);
+    return () => window.clearInterval(interval);
+  }, [timerState.status, timerState.targetEndMs, setEmotion]);
+
+  const selectTimerPreset = useCallback(
+    (mode: TimerPresetMode, durationSeconds: number, label: string) => {
+      const safeDuration = Math.max(10, Math.min(8 * 3600, Math.round(durationSeconds)));
+      setTimerState((prev) => ({
+        ...prev,
+        mode,
+        durationSeconds: safeDuration,
+        remainingSeconds: safeDuration,
+        status: 'idle',
+        targetEndMs: null,
+        label,
+      }));
+    },
+    []
+  );
+
+  const startTimer = useCallback(() => {
+    unlockTimerAudio();
+    setTimerState((prev) => {
+      const baseSeconds =
+        prev.status === 'completed' || prev.remainingSeconds <= 0
+          ? prev.durationSeconds
+          : prev.remainingSeconds;
+      return {
+        ...prev,
+        remainingSeconds: baseSeconds,
+        status: 'running',
+        targetEndMs: Date.now() + baseSeconds * 1000,
+      };
+    });
+  }, []);
+
+  const pauseTimer = useCallback(() => {
+    setTimerState((prev) => {
+      if (prev.status !== 'running') return prev;
+      const remaining =
+        prev.targetEndMs !== null
+          ? Math.max(0, Math.ceil((prev.targetEndMs - Date.now()) / 1000))
+          : prev.remainingSeconds;
+      return {
+        ...prev,
+        remainingSeconds: remaining,
+        status: 'paused',
+        targetEndMs: null,
+      };
+    });
+  }, []);
+
+  const resetTimer = useCallback(() => {
+    setTimerState((prev) => ({
+      ...prev,
+      remainingSeconds: prev.durationSeconds,
+      status: 'idle',
+      targetEndMs: null,
+    }));
+  }, []);
+
+  const dismissTimerComplete = useCallback(() => {
+    setTimerState((prev) => ({
+      ...prev,
+      remainingSeconds: prev.durationSeconds,
+      status: 'idle',
+      targetEndMs: null,
+    }));
+  }, []);
+
+  const toggleTimerSound = useCallback(() => {
+    setTimerState((prev) => {
+      const nextSound = !prev.soundEnabled;
+      try {
+        window.localStorage.setItem(TIMER_SOUND_STORAGE_KEY, String(nextSound));
+      } catch {
+        // ignore storage errors
+      }
+      return { ...prev, soundEnabled: nextSound };
+    });
+  }, []);
+
+  // Stopwatch high-precision tick loop
+  useEffect(() => {
+    if (stopwatchState.status !== 'running' || stopwatchState.startedAtMs === null) return;
+    const startedAt = stopwatchState.startedAtMs;
+
+    const tick = () => {
+      const nextElapsed = Math.max(0, Date.now() - startedAt);
+      setStopwatchState((prev) =>
+        prev.status === 'running' ? { ...prev, elapsedMs: nextElapsed } : prev
+      );
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 50);
+    return () => window.clearInterval(interval);
+  }, [stopwatchState.status, stopwatchState.startedAtMs]);
+
+  const startStopwatch = useCallback(() => {
+    setStopwatchState((prev) => {
+      if (prev.status === 'running') return prev;
+      return {
+        ...prev,
+        status: 'running',
+        startedAtMs: Date.now() - prev.elapsedMs,
+      };
+    });
+  }, []);
+
+  const pauseStopwatch = useCallback(() => {
+    setStopwatchState((prev) => {
+      if (prev.status !== 'running') return prev;
+      const currentElapsed =
+        prev.startedAtMs !== null ? Math.max(0, Date.now() - prev.startedAtMs) : prev.elapsedMs;
+      return {
+        ...prev,
+        status: 'paused',
+        elapsedMs: currentElapsed,
+        startedAtMs: null,
+      };
+    });
+  }, []);
+
+  const lapStopwatch = useCallback(() => {
+    setStopwatchState((prev) => {
+      if (prev.status === 'idle') return prev;
+      const currentTotal =
+        prev.status === 'running' && prev.startedAtMs !== null
+          ? Math.max(0, Date.now() - prev.startedAtMs)
+          : prev.elapsedMs;
+      const previousTotal = prev.laps.length > 0 ? prev.laps[0].totalMs : 0;
+      const nextLap = {
+        id: `lap-${Date.now()}-${prev.laps.length + 1}`,
+        lapNumber: prev.laps.length + 1,
+        splitMs: Math.max(0, currentTotal - previousTotal),
+        totalMs: currentTotal,
+      };
+      return {
+        ...prev,
+        elapsedMs: currentTotal,
+        laps: [nextLap, ...prev.laps],
+      };
+    });
+  }, []);
+
+  const resetStopwatch = useCallback(() => {
+    setStopwatchState({
+      status: 'idle',
+      elapsedMs: 0,
+      startedAtMs: null,
+      laps: [],
+    });
   }, []);
 
   const openConversationInChat = useCallback((id: string) => {
@@ -727,14 +1308,181 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     setPage('chats');
   }, []);
 
+  const applyQuickActionCommand = useCallback(
+    (cmd: QuickActionCommandResult) => {
+      if (!cmd.handled) return;
+      setActiveQuickActionTab(cmd.toolTab);
+      setEmotion(cmd.emotion || 'happy', { durationMs: 4200 });
+
+      switch (cmd.kind) {
+        case 'timer_start': {
+          unlockTimerAudio();
+          const sec = Math.max(10, Math.min(8 * 3600, Math.round(cmd.payload?.durationSeconds ?? 25 * 60)));
+          const mode = cmd.payload?.timerMode ?? 'custom';
+          const label = cmd.payload?.timerLabel || `${Math.round(sec / 60)}m Timer`;
+          setTimerState((prev) => ({
+            ...prev,
+            mode,
+            durationSeconds: sec,
+            remainingSeconds: sec,
+            status: 'running',
+            targetEndMs: Date.now() + sec * 1000,
+            label,
+          }));
+          break;
+        }
+        case 'timer_pause':
+          pauseTimer();
+          break;
+        case 'timer_resume':
+          startTimer();
+          break;
+        case 'timer_reset':
+          resetTimer();
+          break;
+        case 'timer_sound': {
+          const nextSound = Boolean(cmd.payload?.soundEnabled);
+          setTimerState((prev) => {
+            try {
+              window.localStorage.setItem(TIMER_SOUND_STORAGE_KEY, String(nextSound));
+            } catch {
+              // ignore storage errors
+            }
+            return { ...prev, soundEnabled: nextSound };
+          });
+          break;
+        }
+        case 'stopwatch_start':
+          startStopwatch();
+          break;
+        case 'stopwatch_pause':
+          pauseStopwatch();
+          break;
+        case 'stopwatch_lap':
+          lapStopwatch();
+          break;
+        case 'stopwatch_reset':
+          resetStopwatch();
+          break;
+        case 'task_add':
+        case 'task_toggle':
+        case 'task_delete':
+        case 'task_list':
+        case 'task_run_ai':
+          if (Array.isArray(cmd.payload?.tasks)) {
+            setTasks(cmd.payload.tasks);
+          }
+          if (cmd.kind === 'task_run_ai' && cmd.payload?.task) {
+            const ranTask = cmd.payload.task;
+            setDueTaskAlerts((prev) => [ranTask, ...prev.filter((x) => x.id !== ranTask.id)].slice(0, 5));
+          }
+          break;
+        case 'note_add':
+        case 'note_pin':
+        case 'note_delete':
+        case 'note_list':
+          if (Array.isArray(cmd.payload?.notes)) {
+            setStickyNotes(cmd.payload.notes);
+          }
+          break;
+        case 'floating_toggle': {
+          const desired = cmd.payload?.floatingVisible;
+          if (window.kitsuDesktop?.isElectron) {
+            window.kitsuDesktop.toggleCompanion?.(desired);
+          } else {
+            setFloatingOverlayOpen((prev) => (typeof desired === 'boolean' ? desired : !prev));
+          }
+          break;
+        }
+        case 'pc_tab_open':
+          setToolsTab('pc_control');
+          setPage('tools');
+          break;
+      }
+    },
+    [
+      lapStopwatch,
+      pauseStopwatch,
+      pauseTimer,
+      resetStopwatch,
+      resetTimer,
+      setEmotion,
+      startStopwatch,
+      startTimer,
+    ]
+  );
+
+  // Automatic scheduled due-task executor (runs when scheduled due_at arrives)
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const isSpeakingRef = useRef(isSpeaking);
+  isSpeakingRef.current = isSpeaking;
+
+  const checkDueTasksNow = useCallback(async (forceCheck = false) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (!forceCheck) {
+      const nowMs = Date.now();
+      const hasLocalDue = tasksRef.current.some(
+        (t) =>
+          !t.done &&
+          t.ai_action_status === 'scheduled' &&
+          Boolean(t.due_at) &&
+          new Date(t.due_at!).getTime() <= nowMs
+      );
+      if (!hasLocalDue) return;
+    }
+
+    try {
+      const res = await api.processDueTasks();
+      if (res.executed.length > 0) {
+        setTasks(res.tasks);
+        setDueTaskAlerts((prev) => {
+          const seen = new Set(res.executed.map((e) => e.id));
+          return [...res.executed, ...prev.filter((p) => !seen.has(p.id))].slice(0, 5);
+        });
+        setEmotion('excited', { durationMs: 5500 });
+        if (timerSoundEnabledRef.current) {
+          playTimerAlertChime();
+        }
+        const vs = settingsRef.current.voice;
+        const first = res.executed[0];
+        if (vs.autoSpeakReplies !== false && vs.ttsEnabled && !isSpeakingRef.current && first?.ai_result) {
+          void speakMessage(`Scheduled task update for ${first.title}: ${first.ai_result}`, 'happy');
+        }
+      }
+    } catch {
+      // non-fatal poll failure
+    }
+  }, [setEmotion, speakMessage]);
+
+  useEffect(() => {
+    const bootTimer = window.setTimeout(() => {
+      void checkDueTasksNow(true);
+    }, 3500);
+    const interval = window.setInterval(() => {
+      void checkDueTasksNow(false);
+    }, 15000);
+    const onFocus = () => {
+      void checkDueTasksNow(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearTimeout(bootTimer);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [checkDueTasksNow]);
+
   const setEmotionRef = useRef(setEmotion);
   const refreshConversationsRef = useRef(refreshConversations);
   const refreshUsageRef = useRef(refreshUsage);
   const recordInteractionRef = useRef(recordInteraction);
+  const applyQuickActionCommandRef = useRef(applyQuickActionCommand);
   setEmotionRef.current = setEmotion;
   refreshConversationsRef.current = refreshConversations;
   refreshUsageRef.current = refreshUsage;
   recordInteractionRef.current = recordInteraction;
+  applyQuickActionCommandRef.current = applyQuickActionCommand;
 
   const ensureLiveSession = useCallback(() => {
     if (!liveSessionRef.current) {
@@ -778,6 +1526,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         },
         onNotice: (msg) => setLiveVoiceNotice(msg),
         onError: (err) => setLiveVoiceError(err),
+        onQuickAction: (cmd) => {
+          applyQuickActionCommandRef.current(cmd);
+        },
         interceptTranscript: async (transcript) => {
           // 1. Check active Mini Game handler first (zero LLM calls)
           if (gameVoiceHandlerRef.current) {
@@ -819,6 +1570,35 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
                 replyText: 'আচ্ছা ঠিক আছে, পরে ফ্রি হলে খেলব!',
                 emotion: 'caring',
               };
+            }
+          }
+          // 3. Quick Actions Workbench commands (Timer, Stopwatch, Tasks + Notes + Schedule, Sticky Notes)
+          try {
+            const qaRes = await api.runQuickActionCommand(transcript);
+            if (qaRes && qaRes.handled) {
+              applyQuickActionCommandRef.current(qaRes);
+              return {
+                handled: true,
+                replyText: qaRes.replyText,
+                emotion: qaRes.emotion,
+              };
+            }
+          } catch {
+            // ignore quick action lookup failures
+          }
+          // 4. PC Control voice commands (chatMode=true so normal conversation passes through cleanly)
+          if (settingsRef.current.pc_control?.enabled !== false) {
+            try {
+              const pcRes = await api.tryPcCommand(transcript, 'voice');
+              if (pcRes && pcRes.handled) {
+                return {
+                  handled: true,
+                  replyText: pcRes.bengaliResponse,
+                  emotion: pcRes.emotion,
+                };
+              }
+            } catch {
+              // allow normal conversation when PC bridge unreachable
             }
           }
           return null;
@@ -1244,9 +2024,35 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         setSettingsTab,
         tasks,
         addTask,
+        updateTaskDetails,
         toggleTask,
         deleteTask,
         clearCompletedTasks,
+        runTaskWithAi,
+        runningTaskAiId,
+        dueTaskAlerts,
+        dismissDueTaskAlert,
+        activeQuickActionTab,
+        setActiveQuickActionTab,
+        applyQuickActionCommand,
+        timerState,
+        selectTimerPreset,
+        startTimer,
+        pauseTimer,
+        resetTimer,
+        dismissTimerComplete,
+        toggleTimerSound,
+        stopwatchState,
+        startStopwatch,
+        pauseStopwatch,
+        lapStopwatch,
+        resetStopwatch,
+        stickyNotes,
+        addStickyNote,
+        updateStickyNote,
+        togglePinStickyNote,
+        setStickyNoteColor,
+        deleteStickyNote,
         emotion,
         setEmotion,
         isSpeaking,

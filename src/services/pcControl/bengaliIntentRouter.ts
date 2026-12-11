@@ -17,6 +17,22 @@ function stripWakeWord(raw: string): string {
     .trim();
 }
 
+function normalizeBanglaDigits(raw: string): string {
+  const map: Record<string, string> = {
+    '০': '0',
+    '১': '1',
+    '২': '2',
+    '৩': '3',
+    '৪': '4',
+    '৫': '5',
+    '৬': '6',
+    '৭': '7',
+    '৮': '8',
+    '৯': '9',
+  };
+  return raw.replace(/[০-৯]/g, (d) => map[d] || d);
+}
+
 const APP_KEYWORDS: Array<{ rx: RegExp; app: string }> = [
   { rx: /\b(chrome|google chrome)\b|ক্রোম|গুগল ক্রোম/i, app: 'chrome' },
   { rx: /\b(edge|msedge)\b|এজ/i, app: 'edge' },
@@ -25,25 +41,67 @@ const APP_KEYWORDS: Array<{ rx: RegExp; app: string }> = [
   { rx: /\bnotepad\b|নোটপ্যাড/i, app: 'notepad' },
   { rx: /\b(calculator|calc)\b|ক্যালকুলেটর/i, app: 'calculator' },
   { rx: /\bpaint\b|পেইন্ট/i, app: 'paint' },
-  { rx: /\b(explorer|file explorer)\b|এক্সপ্লোরার/i, app: 'explorer' },
-  { rx: /\bterminal\b|টার্মিনাল/i, app: 'terminal' },
+  { rx: /\b(explorer|file explorer|this pc)\b|এক্সপ্লোরার/i, app: 'explorer' },
+  { rx: /\b(terminal|powershell|cmd)\b|টার্মিনাল/i, app: 'terminal' },
   { rx: /\bvlc\b/i, app: 'vlc' },
   { rx: /\bspotify\b|স্পটিফাই/i, app: 'spotify' },
   { rx: /\bdiscord\b|ডিসকর্ড/i, app: 'discord' },
+  { rx: /\b(word|winword)\b/i, app: 'word' },
+  { rx: /\bexcel\b/i, app: 'excel' },
+  { rx: /\bpowerpoint\b/i, app: 'powerpoint' },
+  { rx: /\btelegram\b|টেলিগ্রাম/i, app: 'telegram' },
+  { rx: /\bwhatsapp\b|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ/i, app: 'whatsapp' },
+  { rx: /\bobs\b/i, app: 'obs' },
 ];
+
+const NON_APP_WORDS = new Set([
+  'source',
+  'ai',
+  'chat',
+  'new',
+  'this',
+  'that',
+  'it',
+  'up',
+  'down',
+  'mind',
+  'question',
+  'ended',
+  'conversation',
+  'app',
+  'apps',
+  'folder',
+  'file',
+  'pc',
+  'computer',
+  'laptop',
+  'screen',
+  'tab',
+  'window',
+  'volume',
+  'volum',
+  'sound',
+  'mic',
+  'voice',
+  'learning',
+  'coding',
+]);
 
 function extractAppName(text: string): string | null {
   for (const item of APP_KEYWORDS) {
     if (item.rx.test(text)) return item.app;
   }
   const m =
-    /(?:open|launch|start|close|minimize|maximize|switch to)\s+([a-zA-Z0-9._-]{2,30})/i.exec(
+    /(?:^|\s)(?:open|launch|start|close|minimize|maximize|switch to)\s+(?:the\s+)?([a-zA-Z0-9._-]{2,30})\b/i.exec(
       text
     ) ||
-    /([a-zA-Z0-9._-]{2,30})\s+(?:চালু|খোলো|খুলো|ওপেন|বন্ধ|ক্লোজ|মিনিমাইজ|ম্যাক্সিমাইজ)/i.exec(
+    /(?:^|\s)([a-zA-Z0-9._-]{2,30})(?:\s+(?:ta|টা|ti|টি|app|অ্যাপ))?\s+(?:চালু(?:\s*করো)?|খোলো|খুলো|ওপেন|বন্ধ(?:\s*করো)?|ক্লোজ|মিনিমাইজ|ম্যাক্সিমাইজ|khulo|kholo|chalu(?:\s*koro)?|open|bondho(?:\s*koro)?|bandho(?:\s*koro)?|close)\b/i.exec(
       text
     );
-  return m ? m[1].trim() : null;
+  if (!m) return null;
+  const candidate = m[1].trim();
+  if (NON_APP_WORDS.has(candidate.toLowerCase())) return null;
+  return candidate;
 }
 
 function extractFolderAlias(text: string): string | null {
@@ -56,12 +114,24 @@ function extractFolderAlias(text: string): string | null {
   return null;
 }
 
+function isEducationalOrCodingQuestion(text: string): boolean {
+  return /\b(?:how\s+to|what\s+is|explain|example|tutorial|complexity|algorithm|write\s+(?:a|an|me)?\s*(?:code|script|function)|javascript|typescript|python|react|css|html|sql)\b|কীভাবে|কিভাবে|কাকে\s*বলে|উদাহরণ|কোড\s*লিখে/i.test(
+    text
+  );
+}
+
 /**
  * Tier 1: Deterministic local Bangladeshi Bengali / Banglish / English command parser (0 AI tokens).
+ * When `chatMode: true`, guards against casual chat / programming false positives while supporting natural Banglish.
  */
-export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision | null {
-  const cleaned = stripWakeWord(rawInput);
+export function parseLocalBengaliIntent(
+  rawInput: string,
+  options?: { chatMode?: boolean }
+): ParsedIntentDecision | null {
+  const chatMode = Boolean(options?.chatMode);
+  const cleaned = normalizeBanglaDigits(stripWakeWord(rawInput));
   if (!cleaned) {
+    if (chatMode) return null;
     return {
       kind: 'clarification',
       intent: 'CLARIFY',
@@ -74,9 +144,13 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
     };
   }
 
+  if (chatMode && (cleaned.length > 220 || isEducationalOrCodingQuestion(cleaned))) {
+    return null;
+  }
+
   // 1. Emergency stop
   if (
-    /emergency\s*stop|জরুরি\s*(?:স্টপ|বন্ধ)|সব\s*(?:অটোমেশন|কাজ)\s*(?:থামাও|বন্ধ\s*করো)|^থামো!?$/i.test(
+    /emergency\s*stop|জরুরি\s*(?:স্টপ|বন্ধ)|সব\s*(?:অটোমেশন|কাজ)\s*(?:থামাও|বন্ধ\s*করো)|sob\s*(?:automation|kaj)\s*(?:bondho|thamao)|^থামো!?$/i.test(
       cleaned
     )
   ) {
@@ -92,9 +166,13 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
     };
   }
 
-  // 2. Volume / Audio control
-  if (/ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|\bvolume\b|\bsound\b|\bmute\b|\bunmute\b/i.test(cleaned)) {
-    if (/\bunmute\b|আনমিউট|সাউন্ড\s*অন/i.test(cleaned)) {
+  // 2. Volume / Audio control (Bangla, Banglish, English + common typos like "volum")
+  if (
+    /ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|\bvolum(?:e)?\b|\bsound\b|\baudio\b|\bawaj\b|\baowaj\b|\bspeaker\b|\bmute\b|\bunmute\b/i.test(
+      cleaned
+    )
+  ) {
+    if (/\bunmute\b|আনমিউট|সাউন্ড\s*অন|sound\s*on|awaj\s*(?:on|chalu)|volum(?:e)?\s*(?:on|chalu)/i.test(cleaned)) {
       return {
         kind: 'tool',
         toolName: 'VOLUME_CONTROL',
@@ -106,7 +184,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
         emotion: 'happy',
       };
     }
-    if (/\bmute\b|মিউট|চুপ/i.test(cleaned)) {
+    if (/\bmute\b|মিউট|চুপ|sound\s*off|awaj\s*bondho|volum(?:e)?\s*bondho/i.test(cleaned)) {
       return {
         kind: 'tool',
         toolName: 'VOLUME_CONTROL',
@@ -118,7 +196,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
         emotion: 'happy',
       };
     }
-    if (/কমা|কমিয়ে|কমিয়ে|নিচে|\bdown\b|\blower\b|\bdecrease\b/i.test(cleaned)) {
+    if (/কমা|কমিয়ে|কমিয়ে|নিচে|\bdown\b|\blower\b|\bdecrease\b|\breduce\b|\bkoma(?:o|w|i|n)?\b|\bkomiy?e\b/i.test(cleaned)) {
       return {
         kind: 'tool',
         toolName: 'VOLUME_CONTROL',
@@ -130,7 +208,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
         emotion: 'happy',
       };
     }
-    if (/বাড়া|বাড়া|বাড়িয়ে|বাড়িয়ে|উপরে|\bup\b|\braise\b|\bincrease\b/i.test(cleaned)) {
+    if (/বাড়া|বাড়া|বাড়িয়ে|বাড়িয়ে|উপরে|\bup\b|\braise\b|\bincrease\b|\bboost\b|\bbara(?:o|w|i|n)?\b|\bbariy?e\b|\bbeshi\b/i.test(cleaned)) {
       return {
         kind: 'tool',
         toolName: 'VOLUME_CONTROL',
@@ -148,9 +226,21 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
         kind: 'tool',
         toolName: 'VOLUME_CONTROL',
         intent: 'VOLUME_CONTROL',
-        parameters: { action: 'set', amount: Number(numMatch[1]) },
+        parameters: { action: 'set', amount: Math.min(100, Math.max(0, Number(numMatch[1]))) },
         riskLevel: 'low',
-        confidence: 0.92,
+        confidence: 0.93,
+        usedAiRouter: false,
+        emotion: 'happy',
+      };
+    }
+    if (/কত|\bkoto\b|\bstatus\b|\bcheck\b/i.test(cleaned)) {
+      return {
+        kind: 'tool',
+        toolName: 'VOLUME_CONTROL',
+        intent: 'VOLUME_CONTROL',
+        parameters: { action: 'status' },
+        riskLevel: 'low',
+        confidence: 0.9,
         usedAiRouter: false,
         emotion: 'happy',
       };
@@ -158,7 +248,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
   }
 
   // 3. Screenshot & Screen awareness
-  if (/স্ক্রিনশট|\bscreenshot\b|স্ক্রিন\s*(?:ছবি|ক্যাপচার)/i.test(cleaned)) {
+  if (/স্ক্রিনশট|স্ক্রিন\s*শট|\bscreen\s*shot\b|স্ক্রিন\s*(?:ছবি|ক্যাপচার)|screen\s*er\s*chobi/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'TAKE_SCREENSHOT',
@@ -170,7 +260,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/কোন\s*উইন্ডো|অ্যাক্টিভ\s*উইন্ডো|\bactive\s*window\b/i.test(cleaned)) {
+  if (/কোন\s*উইন্ডো|অ্যাক্টিভ\s*উইন্ডো|\bactive\s*window\b|\bkon\s*window\b/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_ACTIVE_WINDOW',
@@ -184,7 +274,10 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
   }
 
   // 4. System monitoring (RAM, CPU, Disk, Battery, Network, Time, Processes)
-  if (/\bram\b|র‍্যাম|র্যাম|মেমোরি\s*(?:কত|ব্যবহার|স্ট্যাটাস)/i.test(cleaned)) {
+  const ramPattern = chatMode
+    ? /র‍্যাম|র্যাম|\bram\s*(?:usage|status|check|koto|কত|দেখাও|dekhao)\b|(?:check|show)\s+ram\b/i
+    : /\bram\b|র‍্যাম|র্যাম|মেমোরি\s*(?:কত|ব্যবহার|স্ট্যাটাস)/i;
+  if (ramPattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_RAM_USAGE',
@@ -196,7 +289,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/\bcpu\b|প্রসেসর|সিপিইউ/i.test(cleaned)) {
+
+  const cpuPattern = chatMode
+    ? /প্রসেসর|সিপিইউ|\bcpu\s*(?:usage|status|check|koto|কত|দেখাও|dekhao)\b|(?:check|show)\s+cpu\b/i
+    : /\bcpu\b|প্রসেসর|সিপিইউ/i;
+  if (cpuPattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_CPU_USAGE',
@@ -208,7 +305,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/\bdisk\b|\bstorage\b|ডিস্ক|স্টোরেজ|জায়গা\s*খালি/i.test(cleaned)) {
+
+  const diskPattern = chatMode
+    ? /ডিস্ক|স্টোরেজ|জায়গা\s*খালি|\b(?:disk|storage)\s*(?:usage|space|free|status|check|koto|কত|দেখাও|dekhao)\b/i
+    : /\bdisk\b|\bstorage\b|ডিস্ক|স্টোরেজ|জায়গা\s*খালি/i;
+  if (diskPattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_DISK_USAGE',
@@ -220,7 +321,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/\bbattery\b|ব্যাটারি|চার্জ\s*কত/i.test(cleaned)) {
+
+  const batteryPattern = chatMode
+    ? /ব্যাটারি|চার্জ\s*কত|\bbattery\s*(?:status|percent|percentage|check|koto|কত|দেখাও|dekhao)\b|\bcharge\s*koto\b/i
+    : /\bbattery\b|ব্যাটারি|চার্জ\s*কত/i;
+  if (batteryPattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_BATTERY_STATUS',
@@ -232,7 +337,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/\bnetwork\b|\binternet\b|\bwifi\b|ইন্টারনেট|নেটওয়ার্ক|নেটওয়ার্ক|ওয়াইফাই/i.test(cleaned)) {
+
+  const networkPattern = chatMode
+    ? /ওয়াইফাই|ওয়াইফাই|\b(?:wifi|network|internet)\s*(?:status|check|ache|koto)\b|\bnet\s*(?:ache|check)\b/i
+    : /\bnetwork\b|\binternet\b|\bwifi\b|ইন্টারনেট|নেটওয়ার্ক|নেটওয়ার্ক|ওয়াইফাই/i;
+  if (networkPattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_NETWORK_STATUS',
@@ -244,7 +353,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/কয়টা\s*বাজে|কয়টা\s*বাজে|সময়\s*কত|সময়\s*কত|\btime\b|তারিখ/i.test(cleaned)) {
+
+  const timePattern = chatMode
+    ? /কয়টা\s*বাজে|কয়টা\s*বাজে|সময়\s*কত|সময়\s*কত|\bkoy?ta\s*baje\b|\b(?:somoy|shomoy)\s*koto\b|\b(?:what\s+time\s+is\s+it|current\s+time)\b/i
+    : /কয়টা\s*বাজে|কয়টা\s*বাজে|সময়\s*কত|সময়\s*কত|\bkoy?ta\s*baje\b|\btime\b|তারিখ/i;
+  if (timePattern.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'GET_SYSTEM_TIME',
@@ -256,7 +369,12 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/কী\s*কী\s*অ্যাপ\s*চলছে|কোন\s*অ্যাপ\s*চলছে|রানিং\s*অ্যাপ|\brunning\s*apps\b/i.test(cleaned)) {
+
+  if (
+    /কী\s*কী\s*অ্যাপ\s*চলছে|কোন\s*অ্যাপ\s*চলছে|রানিং\s*অ্যাপ|\brunning\s*apps\b|\b(?:ki\s+ki|kon)\s*apps?\s*cholche\b/i.test(
+      cleaned
+    )
+  ) {
     return {
       kind: 'tool',
       toolName: 'LIST_RUNNING_APPS',
@@ -268,7 +386,8 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/\bprocess(?:es)?\b|প্রসেস/i.test(cleaned)) {
+
+  if (chatMode ? /প্রসেস|\b(?:running|top|list)\s+process(?:es)?\b/i.test(cleaned) : /\bprocess(?:es)?\b|প্রসেস/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'LIST_PROCESSES',
@@ -280,7 +399,12 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (/সিস্টেম\s*(?:স্ট্যাটাস|অবস্থা)|\bsystem\s*(?:status|info|overview)\b/i.test(cleaned)) {
+
+  if (
+    /সিস্টেম\s*(?:স্ট্যাটাস|অবস্থা)|কম্পিউটারের\s*অবস্থা|\b(?:system|pc|computer)\s*(?:status|info|overview|er\s*obostha)\b/i.test(
+      cleaned
+    )
+  ) {
     return {
       kind: 'tool',
       toolName: 'GET_SYSTEM_OVERVIEW',
@@ -294,7 +418,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
   }
 
   // 5. System Power (HIGH risk -> confirmation required)
-  if (/শাটডাউন|কম্পিউটার\s*বন্ধ|\bshut\s*down\b/i.test(cleaned)) {
+  if (
+    /শাটডাউন|কম্পিউটার\s*বন্ধ|\bshut\s*down\b|\b(?:pc|computer|laptop)\s*(?:shutdown|shut\s*down|bondho(?:\s*koro)?)\b/i.test(
+      cleaned
+    )
+  ) {
     return {
       kind: 'tool',
       toolName: 'SYSTEM_POWER',
@@ -306,7 +434,12 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'surprised',
     };
   }
-  if (/রিস্টার্ট|\brestart\b|\breboot\b/i.test(cleaned)) {
+  if (
+    /রিস্টার্ট|\breboot\b|\brestart\s*(?:pc|computer|laptop)?\b|\b(?:pc|computer|laptop)\s*restart\b/i.test(
+      cleaned
+    ) &&
+    (!chatMode || /pc|computer|laptop|windows|রিস্টার্ট|reboot/i.test(cleaned))
+  ) {
     return {
       kind: 'tool',
       toolName: 'SYSTEM_POWER',
@@ -318,7 +451,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'surprised',
     };
   }
-  if (/\bsleep\b|স্লিপ\s*মোড/i.test(cleaned)) {
+  if (/\bsleep\s*(?:mode|pc|computer|laptop)\b|\b(?:pc|computer|laptop)\s*sleep\b|স্লিপ\s*মোড/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'SYSTEM_POWER',
@@ -330,7 +463,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'sleepy',
     };
   }
-  if (/স্ক্রিন\s*লক|\block\s*(?:pc|screen|computer)\b/i.test(cleaned)) {
+  if (/স্ক্রিন\s*লক|\block\s*(?:pc|screen|computer|windows)\b|\b(?:pc|screen|computer)\s*lock\b/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'SYSTEM_POWER',
@@ -344,7 +477,10 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
   }
 
   // 6. Keyboard shortcuts
-  if (/কপি\s*করো|\bcopy\b/i.test(cleaned) && !/ফাইল|file/i.test(cleaned)) {
+  if (
+    (chatMode ? /কপি\s*করো|\bcopy\s*koro\b/i : /কপি\s*করো|\bcopy(?:\s*koro)?\b/i).test(cleaned) &&
+    !/ফাইল|file|code/i.test(cleaned)
+  ) {
     return {
       kind: 'tool',
       toolName: 'KEYBOARD_ACTION',
@@ -356,7 +492,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'thinking',
     };
   }
-  if (/পেস্ট\s*করো|\bpaste\b/i.test(cleaned)) {
+  if ((chatMode ? /পেস্ট\s*করো|\bpaste\s*koro\b/i : /পেস্ট\s*করো|\bpaste(?:\s*koro)?\b/i).test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'KEYBOARD_ACTION',
@@ -381,9 +517,9 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
     };
   }
 
-  // 7. Folder open / organize / search
+  // 7. Folder open / organize / create / search
   const folder = extractFolderAlias(cleaned);
-  if (folder && /গুছিয়ে|সাজাও|অর্গানাইজ|\borganize\b/i.test(cleaned)) {
+  if (folder && /গুছিয়ে|সাজাও|অর্গানাইজ|gujhiye|guchiye|sajao|shajao|\borganize\b/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'ORGANIZE_FOLDER',
@@ -395,7 +531,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'thinking',
     };
   }
-  if (/ফোল্ডার|\bfolder\b/i.test(cleaned) && /খোলো|খুলো|ওপেন|\bopen\b|দেখাও/i.test(cleaned)) {
+  if (/ফোল্ডার|\bfolder\b/i.test(cleaned) && /খোলো|খুলো|ওপেন|দেখাও|\bkhulo\b|\bkholo\b|\bopen\b|\bdekhao\b/i.test(cleaned)) {
     if (!folder) {
       return {
         kind: 'clarification',
@@ -419,7 +555,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       emotion: 'happy',
     };
   }
-  if (folder && /খোলো|খুলো|ওপেন|\bopen\b/i.test(cleaned)) {
+  if (folder && /খোলো|খুলো|ওপেন|দেখাও|\bkhulo\b|\bkholo\b|\bopen\b|\bdekhao\b/i.test(cleaned)) {
     return {
       kind: 'tool',
       toolName: 'OPEN_FOLDER',
@@ -432,11 +568,34 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
     };
   }
 
+  const createFolderMatch =
+    /(?:create|make)\s+(?:a\s+)?(?:new\s+)?folder\s+(?:named\s+|called\s+)?["']?([a-zA-Z0-9._ -]{1,40})["']?/i.exec(
+      cleaned
+    ) ||
+    /["']?([a-zA-Z0-9._ -]{1,40})["']?\s+(?:name|নামে)\s+(?:ekta\s+)?folder\s+(?:banao|banaw|create|তৈরি|বানাও)/i.exec(
+      cleaned
+    );
+  if (createFolderMatch) {
+    const newFolderName = createFolderMatch[1].trim();
+    if (newFolderName) {
+      return {
+        kind: 'tool',
+        toolName: 'CREATE_FOLDER',
+        intent: 'CREATE_FOLDER',
+        parameters: { folderName: newFolderName, parentFolder: folder || 'Documents' },
+        riskLevel: 'low',
+        confidence: 0.92,
+        usedAiRouter: false,
+        emotion: 'happy',
+      };
+    }
+  }
+
   // 8. File search by query/extension
-  if (/ফাইল\s*(?:খোঁজো|খুজো|সার্চ)|\bsearch\s*files?\b|\bfind\s*files?\b/i.test(cleaned)) {
+  if (/ফাইল\s*(?:খোঁজো|খুজো|সার্চ)|\bsearch\s*files?\b|\bfind\s*files?\b|\bfile\s*khojo\b/i.test(cleaned)) {
     const extMatch = /\.([a-z0-9]{2,6})\b/i.exec(cleaned);
     const stripped = cleaned
-      .replace(/ফাইল\s*(?:খোঁজো|খুজো|সার্চ)|\bsearch\s*files?\b|\bfind\s*files?\b/gi, '')
+      .replace(/ফাইল\s*(?:খোঁজো|খুজো|সার্চ)|\bsearch\s*files?\b|\bfind\s*files?\b|\bfile\s*khojo\b/gi, '')
       .trim();
     return {
       kind: 'tool',
@@ -487,7 +646,7 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
   }
 
   // 10. Application Open / Close
-  if (/বন্ধ\s*করো|ক্লোজ|\bclose\b/i.test(cleaned)) {
+  if (/বন্ধ\s*করো|ক্লোজ|\bbondho(?:\s*koro)?\b|\bbandho(?:\s*koro)?\b|\bclose\b/i.test(cleaned)) {
     const app = extractAppName(cleaned);
     if (app) {
       return {
@@ -502,7 +661,11 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
       };
     }
   }
-  if (/চালু\s*করো|খোলো|খুলো|ওপেন|\bopen\b|\blaunch\b|\bstart\b/i.test(cleaned)) {
+  if (
+    /চালু\s*করো|খোলো|খুলো|ওপেন|\bchalu(?:\s*koro)?\b|\bkhulo\b|\bkholo\b|\bopen\b|\blaunch\b|\bstart\b/i.test(
+      cleaned
+    )
+  ) {
     const app = extractAppName(cleaned);
     if (app) {
       return {
@@ -516,16 +679,18 @@ export function parseLocalBengaliIntent(rawInput: string): ParsedIntentDecision 
         emotion: 'happy',
       };
     }
-    return {
-      kind: 'clarification',
-      intent: 'OPEN_APPLICATION',
-      parameters: {},
-      riskLevel: 'low',
-      confidence: 0.85,
-      usedAiRouter: false,
-      clarificationBangla: 'তুমি কোন অ্যাপ বা ফাইলটা খুলতে চাচ্ছো? নামটা একটু বলো।',
-      emotion: 'thinking',
-    };
+    if (!chatMode) {
+      return {
+        kind: 'clarification',
+        intent: 'OPEN_APPLICATION',
+        parameters: {},
+        riskLevel: 'low',
+        confidence: 0.85,
+        usedAiRouter: false,
+        clarificationBangla: 'তুমি কোন অ্যাপ বা ফাইলটা খুলতে চাচ্ছো? নামটা একটু বলো।',
+        emotion: 'thinking',
+      };
+    }
   }
 
   return null;
@@ -567,7 +732,7 @@ Approved tools:
 ${compactTools}
 
 ${memory.contextText ? `Relevant memory:\n${memory.contextText}\n` : ''}
-User Bangladeshi Bengali command: "${commandText}"
+User Bangladeshi Bengali / Banglish / English command: "${commandText}"
 
 Return ONLY valid JSON:
 {"intent":"TOOL_NAME_OR_CLARIFY_OR_UNSUPPORTED","parameters":{},"risk_level":"low|medium|high","clarification_bangla":null}`;
@@ -639,6 +804,79 @@ Return ONLY valid JSON:
   };
 }
 
+function shouldTryChatPcFallback(rawText: string): boolean {
+  const cleaned = stripWakeWord(rawText);
+  if (!cleaned || cleaned.length > 150 || isEducationalOrCodingQuestion(cleaned)) {
+    return false;
+  }
+  const hasPcCue =
+    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি/i.test(
+      cleaned
+    );
+  const hasActionVerb =
+    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজাও/i.test(
+      cleaned
+    );
+  return hasPcCue && hasActionVerb;
+}
+
+/**
+ * Executes a PC control command detected inside a regular Chat message,
+ * returning null when the message is ordinary conversation so normal AI chat runs untouched.
+ */
+export async function tryProcessChatPcCommand(
+  text: string
+): Promise<PcControlCommandResponse | null> {
+  const localDecision = parseLocalBengaliIntent(text, { chatMode: true });
+  let decision: ParsedIntentDecision | null = localDecision;
+
+  if (!decision && shouldTryChatPcFallback(text)) {
+    const aiDecision = await routeViaCompactAi(text);
+    if (aiDecision.kind === 'tool') {
+      decision = aiDecision;
+    }
+  }
+
+  if (!decision || decision.kind === 'unsupported') {
+    return null;
+  }
+
+  if (decision.kind === 'tool' && decision.toolName === 'EMERGENCY_STOP') {
+    const res = triggerEmergencyStop();
+    return {
+      ok: true,
+      status: 'aborted',
+      toolName: 'EMERGENCY_STOP',
+      intent: 'EMERGENCY_STOP',
+      riskLevel: 'high',
+      emotion: 'caring',
+      bengaliResponse: 'জরুরি স্টপ চালু করেছি! সব অটোমেশন সাথে সাথে বন্ধ করা হয়েছে।',
+      data: res,
+    };
+  }
+
+  if (decision.kind === 'clarification' || !decision.toolName) {
+    return {
+      ok: true,
+      status: 'clarification',
+      intent: decision.intent,
+      riskLevel: 'low',
+      emotion: decision.emotion,
+      needsClarification: true,
+      usedAiRouter: decision.usedAiRouter,
+      bengaliResponse:
+        decision.clarificationBangla || 'তুমি কী করতে চাচ্ছো আরেকটু পরিষ্কার করে বলবে কি?',
+    };
+  }
+
+  return runPcToolWithSecurity({
+    toolName: decision.toolName,
+    rawParams: decision.parameters,
+    source: 'chat',
+    usedAiRouter: decision.usedAiRouter,
+  });
+}
+
 /**
  * Full 10-step Bangladeshi Bengali PC Command Processing Pipeline:
  * Text -> Local NLU (0 tokens) -> Optional Compact AI Intent Router -> Allowlist Validation ->
@@ -649,7 +887,7 @@ export async function processBanglaPcCommand(params: {
   source?: 'voice' | 'chat' | 'ui';
 }): Promise<PcControlCommandResponse> {
   const source = params.source || 'voice';
-  const localDecision = parseLocalBengaliIntent(params.text);
+  const localDecision = parseLocalBengaliIntent(params.text, { chatMode: false });
   const decision = localDecision ?? (await routeViaCompactAi(params.text));
 
   if (decision.kind === 'tool' && decision.toolName === 'EMERGENCY_STOP') {

@@ -14,6 +14,8 @@ import type { KitsuEmotion, KitsuVoicePersona } from '../../types/kitsu.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { scheduleConversationConsolidation } from '../memory/memoryConsolidator.ts';
 import { runLocalMemoryPipeline } from '../memory/memoryPipeline.ts';
+import { tryProcessChatPcCommand } from '../pcControl/bengaliIntentRouter.ts';
+import { tryProcessQuickActionCommand } from '../quickActions/quickActionCommandRouter.ts';
 import { getPersonaProfile } from './voicePersonas.ts';
 
 const LIVE_MODEL = 'gemini-4-live';
@@ -417,14 +419,25 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                   const finalAssistant = assistantTranscriptBuffer.trim();
                   const emotion = finalAssistant ? inferEmotionFromText(finalAssistant) : 'happy';
                   persistTurnIfAny();
-                  sendJson({
-                    type: 'turn_complete',
-                    userText: finalUser,
-                    assistantText: finalAssistant,
-                    emotion,
-                    conversationId: activeConversationId,
-                  });
-                  sendJson({ type: 'state', state: 'listening' });
+                  const notifyTurnComplete = async () => {
+                    let quickAction: Awaited<ReturnType<typeof tryProcessQuickActionCommand>> = null;
+                    if (finalUser) {
+                      quickAction = await tryProcessQuickActionCommand(finalUser).catch(() => null);
+                      if (!quickAction && settings.pc_control?.enabled !== false) {
+                        await tryProcessChatPcCommand(finalUser).catch(() => null);
+                      }
+                    }
+                    sendJson({
+                      type: 'turn_complete',
+                      userText: finalUser,
+                      assistantText: finalAssistant,
+                      emotion,
+                      conversationId: activeConversationId,
+                      quickAction: quickAction || undefined,
+                    });
+                    sendJson({ type: 'state', state: 'listening' });
+                  };
+                  void notifyTurnComplete();
                 }
               },
               onerror: (errEvent) => {

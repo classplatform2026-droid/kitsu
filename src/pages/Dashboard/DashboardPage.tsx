@@ -46,20 +46,19 @@ export function DashboardPage() {
     characterPrefs,
     conversations,
     memories,
-    activeProvider,
     settings,
     relationship,
     recordInteraction,
     launchChatWithPrompt,
     speakMessage,
     setPage,
-    setChatsTab,
     setToolsTab,
-    setCharacterTab,
     tasks,
     addTask,
     toggleTask,
     deleteTask,
+    clearCompletedTasks,
+    applyQuickActionCommand,
     floatingOverlayOpen,
     setFloatingOverlayOpen,
     liveVoiceState,
@@ -72,16 +71,12 @@ export function DashboardPage() {
     endLiveConversation,
     toggleLiveMute,
     autonomousState,
-    autonomousEnabled,
-    setAutonomousEnabled,
     notifyUserInteraction,
     setUserConversationBusy,
-    gameMemory,
     gameReaction,
     pendingGameInvite,
     acceptGameInvite,
     rejectGameInvite,
-    openMiniGame,
   } = useKitsu();
 
   const [systemInfo, setSystemInfo] = useState<{
@@ -94,7 +89,6 @@ export function DashboardPage() {
   } | null>(null);
 
   const [manualSpeechText, setManualSpeechText] = useState<string | null>(null);
-  const [manualActivityText, setManualActivityText] = useState<string | null>(null);
   const [reactionIndex, setReactionIndex] = useState(0);
   const manualOverrideTimerRef = useRef<number | null>(null);
 
@@ -114,15 +108,13 @@ export function DashboardPage() {
     };
   }, [setUserConversationBusy]);
 
-  const setTemporaryManualReaction = (line: string, activity: string, ms = 5500) => {
+  const setTemporaryManualReaction = (line: string, ms = 5500) => {
     if (manualOverrideTimerRef.current) {
       window.clearTimeout(manualOverrideTimerRef.current);
     }
     setManualSpeechText(line);
-    setManualActivityText(activity);
     manualOverrideTimerRef.current = window.setTimeout(() => {
       setManualSpeechText(null);
-      setManualActivityText(null);
     }, ms);
   };
 
@@ -133,19 +125,75 @@ export function DashboardPage() {
     const next = INTERACT_REACTIONS[reactionIndex % INTERACT_REACTIONS.length];
     setReactionIndex((i) => i + 1);
     setEmotion(next.emotion, { durationMs: 3600 });
-    setTemporaryManualReaction(next.line, next.activity, 5500);
+    setTemporaryManualReaction(next.line, 5500);
     recordInteraction();
   };
 
-  const handleAddTask = (title: string) => {
+  const handleAddTask = (
+    title: string,
+    priority: 'normal' | 'high' = 'normal',
+    options?: { note?: string; due_at?: string | null }
+  ) => {
     notifyUserInteraction();
-    addTask(title);
-    setTemporaryManualReaction(
-      `Got it! I added "${title}" to Today's Tasks.`,
-      'Updated your task list',
-      4500
-    );
+    addTask(title, priority, options);
+    const dueMsg = options?.due_at
+      ? ` (scheduled for ${new Date(options.due_at).toLocaleString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        })})`
+      : '';
+    setTemporaryManualReaction(`Got it! I added "${title}"${dueMsg}.`, 4500);
     setEmotion('happy', { durationMs: 2800 });
+  };
+
+  const handleDashboardMessage = async (promptText: string) => {
+    const cleaned = promptText.trim();
+    if (!cleaned) return;
+    notifyUserInteraction();
+    recordInteraction();
+
+    const shouldSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
+    if (shouldSpeak) {
+      unlockAudioContext();
+    }
+
+    // Check Quick Actions Workbench voice/text commands right on Dashboard
+    if (!cleaned.includes('Attached file (')) {
+      try {
+        const qa = await api.runQuickActionCommand(cleaned);
+        if (qa && qa.handled) {
+          applyQuickActionCommand(qa);
+          setTemporaryManualReaction(qa.replyText, 5500);
+          setEmotion(qa.emotion || 'happy', { durationMs: 4200 });
+          if (shouldSpeak && qa.replyText) {
+            void speakMessage(qa.replyText, qa.emotion || 'happy');
+          }
+          return;
+        }
+      } catch {
+        // fall through to PC check or chat
+      }
+
+      if (settings.pc_control?.enabled !== false) {
+        try {
+          const pc = await api.tryPcCommand(cleaned, 'chat');
+          if (pc && pc.handled && !pc.requiresConfirmation) {
+            setTemporaryManualReaction(pc.bengaliResponse, 5500);
+            setEmotion(pc.emotion || 'happy', { durationMs: 4200 });
+            if (shouldSpeak && pc.bengaliResponse) {
+              void speakMessage(pc.bengaliResponse, pc.emotion || 'happy');
+            }
+            return;
+          }
+        } catch {
+          // fall through to chat
+        }
+      }
+    }
+
+    launchChatWithPrompt(cleaned);
   };
 
   const handleToggleFloating = () => {
@@ -154,17 +202,6 @@ export function DashboardPage() {
     } else {
       setFloatingOverlayOpen(!floatingOverlayOpen);
     }
-  };
-
-  const handleSearchFiles = async (query: string) => {
-    notifyUserInteraction();
-    setTemporaryManualReaction(
-      `Searching your approved folders for "${query}"...`,
-      `Searching files for "${query}"`,
-      4500
-    );
-    const res = await api.searchApprovedFiles(query);
-    return res.results;
   };
 
   const isAutonomousStageActive =
@@ -176,12 +213,6 @@ export function DashboardPage() {
 
   const stageEmotion = isAutonomousStageActive ? autonomousState.emotion : emotion;
   const stageActivity = isAutonomousStageActive ? autonomousState.activity : 'idle';
-
-  const liveActivity = isSpeaking
-    ? 'Speaking aloud'
-    : isLiveVoiceActive
-      ? 'Live voice conversation'
-      : manualActivityText || autonomousState.label;
 
   const idleSpeechText =
     manualSpeechText ||
@@ -206,15 +237,15 @@ export function DashboardPage() {
   const handleSpeakBubble = () => {
     notifyUserInteraction();
     unlockAudioContext();
-    setTemporaryManualReaction(stageSpeechText, 'Speaking with you', 6000);
+    setTemporaryManualReaction(stageSpeechText, 6000);
     void speakMessage(stageSpeechText, stageEmotion);
   };
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-5">
+    <div className="mx-auto flex max-w-6xl flex-col gap-2.5">
       {/* Center Kitsu Stage + Right Info Column */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-7 xl:col-span-8 flex flex-col">
+      <div className="grid grid-cols-1 gap-2.5 min-[960px]:grid-cols-12 items-stretch">
+        <div className="min-[960px]:col-span-7 xl:col-span-8 flex flex-col">
           <KitsuStageCard
             emotion={stageEmotion}
             preferences={characterPrefs}
@@ -250,27 +281,13 @@ export function DashboardPage() {
           />
         </div>
 
-        <div className="lg:col-span-5 xl:col-span-4">
+        <div className="min-[960px]:col-span-5 xl:col-span-4">
           <RightInfoPanel
-            emotion={stageEmotion}
-            isSpeaking={isSpeaking}
-            activityText={liveActivity}
-            activeProvider={activeProvider}
             tasks={tasks}
             onToggleTask={toggleTask}
             onAddTask={handleAddTask}
             onDeleteTask={deleteTask}
-            onQuickChat={() => {
-              setChatsTab('chat');
-              setPage('chats');
-            }}
-            onQuickVoice={() => {
-              setCharacterTab('voice');
-              setPage('character');
-            }}
-            onQuickPlay={triggerPlayReaction}
-            onOpenGames={() => openMiniGame()}
-            gameScore={gameMemory.totalScore}
+            onClearCompletedTasks={clearCompletedTasks}
             onOpenPcControl={() => {
               setToolsTab('pc_control');
               setPage('tools');
@@ -278,22 +295,18 @@ export function DashboardPage() {
             onToggleFloating={handleToggleFloating}
             floatingOverlayOpen={floatingOverlayOpen}
             systemInfo={systemInfo}
-            approvedFoldersCount={settings.approved_folders.length}
-            onSearchFiles={handleSearchFiles}
-            autonomousEnabled={autonomousEnabled}
-            onToggleAutonomous={setAutonomousEnabled}
+            conversationsCount={conversations.length}
+            memoriesCount={memories.length}
+            enabledMemoriesCount={enabledMemoriesCount}
+            relationship={relationship}
           />
         </div>
       </div>
 
-      {/* Bottom Compact Statistics + Chat Input */}
+      {/* Bottom Chat Input */}
       <DashboardBottomBar
-        conversationsCount={conversations.length}
-        memoriesCount={memories.length}
-        enabledMemoriesCount={enabledMemoriesCount}
-        relationship={relationship}
         recognitionLang={settings.voice.recognitionLang || 'bn-BD'}
-        onSendMessage={launchChatWithPrompt}
+        onSendMessage={(msg) => void handleDashboardMessage(msg)}
         onUserInteraction={notifyUserInteraction}
         onRecordingChange={setUserConversationBusy}
       />

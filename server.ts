@@ -10,15 +10,20 @@ import {
   addLog,
   addMessage,
   clearAllMemories,
+  clearCompletedTasksDb,
   clearConversationMessages,
   closeDb,
   createBackup,
   createConversation,
   createMemory,
+  createStickyNoteDb,
+  createTask,
   deleteConversation,
   deleteLastAssistantMessage,
   deleteMemory,
   deleteProvider,
+  deleteStickyNoteDb,
+  deleteTaskDb,
   exportAllMemoryData,
   getActiveProviderRaw,
   getCharacterPreferences,
@@ -42,6 +47,8 @@ import {
   listMessages,
   listPcActions,
   listProviders,
+  listStickyNotes,
+  listTasks,
   recordMemoryAudit,
   recordTokenUsage,
   renameConversation,
@@ -56,6 +63,8 @@ import {
   updateMemoryPermission,
   updateProviderHealth,
   updateSettings,
+  updateStickyNoteDb,
+  updateTask,
   upsertProvider,
 } from './database/db.ts';
 import {
@@ -77,7 +86,10 @@ import {
   pcBridgeMiddleware,
   updateBridgeConfig,
 } from './src/services/pcControl/bridgeAuth.ts';
-import { processBanglaPcCommand } from './src/services/pcControl/bengaliIntentRouter.ts';
+import {
+  processBanglaPcCommand,
+  tryProcessChatPcCommand,
+} from './src/services/pcControl/bengaliIntentRouter.ts';
 import { resolveSafeScreenshotPath } from './src/services/pcControl/screenController.ts';
 import {
   resetEmergencyStop,
@@ -109,6 +121,11 @@ import {
   attachPhoneMicWebSocket,
   registerPhoneMicRoutes,
 } from './src/services/voice/phoneMicServer.ts';
+import { tryProcessQuickActionCommand } from './src/services/quickActions/quickActionCommandRouter.ts';
+import {
+  executeTaskWithKitsuAI,
+  processDueScheduledTasks,
+} from './src/services/tasks/taskScheduler.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -225,10 +242,7 @@ export async function startServer(options?: {
 
     const settings = getSettings();
     const failoverChain = getOrderedFailoverChain(settings.auto_failover);
-    if (failoverChain.length === 0) {
-      res.status(400).json({ error: 'No active AI provider configured.' });
-      return;
-    }
+    const pcEnabled = settings.pc_control?.enabled !== false;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -281,6 +295,79 @@ export async function startServer(options?: {
           renameConversation(conversationId, effectiveUserMessage.slice(0, 48));
         }
         sendEvent('user_message', { message: savedUser });
+      }
+
+      const quickActionResult = await tryProcessQuickActionCommand(effectiveUserMessage);
+      if (quickActionResult) {
+        sendEvent('emotion', { emotion: quickActionResult.emotion });
+        sendEvent('delta', { text: quickActionResult.replyText });
+
+        const savedAssistant = addMessage({
+          conversationId,
+          role: 'assistant',
+          content: quickActionResult.replyText,
+          emotion: quickActionResult.emotion,
+          intent: `quick:${quickActionResult.kind}`,
+          taskStatus: 'completed',
+          model: 'kitsu-quick-actions',
+        });
+
+        sendEvent('done', {
+          message: savedAssistant,
+          emotion: quickActionResult.emotion,
+          intent: `quick:${quickActionResult.kind}`,
+          task_status: 'completed',
+          suggested_memory: null,
+          provider_name: 'Kitsu Quick Actions',
+          failover_used: false,
+          quick_action: quickActionResult,
+        });
+        res.end();
+        return;
+      }
+
+      if (pcEnabled) {
+        const pcResult = await tryProcessChatPcCommand(effectiveUserMessage);
+        if (pcResult) {
+          let replyText = pcResult.bengaliResponse;
+          const filename =
+            pcResult.data && typeof pcResult.data.filename === 'string' ? pcResult.data.filename : '';
+          if (pcResult.ok && pcResult.toolName === 'TAKE_SCREENSHOT' && filename) {
+            replyText = `${pcResult.bengaliResponse} (${filename})`;
+          }
+
+          sendEvent('emotion', { emotion: pcResult.emotion });
+          sendEvent('delta', { text: replyText });
+
+          const savedAssistant = addMessage({
+            conversationId,
+            role: 'assistant',
+            content: replyText,
+            emotion: pcResult.emotion,
+            intent: `pc:${pcResult.intent}`,
+            taskStatus: pcResult.status,
+            model: 'kitsu-pc-control',
+          });
+
+          sendEvent('done', {
+            message: savedAssistant,
+            emotion: pcResult.emotion,
+            intent: `pc:${pcResult.intent}`,
+            task_status: pcResult.status,
+            suggested_memory: null,
+            provider_name: 'Kitsu PC Control',
+            failover_used: false,
+            pc_action: pcResult,
+          });
+          res.end();
+          return;
+        }
+      }
+
+      if (failoverChain.length === 0) {
+        sendEvent('error', { error: 'No active AI provider configured.' });
+        res.end();
+        return;
       }
 
       const allHistory = listMessages(conversationId);
@@ -790,6 +877,133 @@ export async function startServer(options?: {
     res.json({ logs: getLogs(Number.isFinite(limit) ? limit : 50) });
   });
 
+  // Quick Actions: Tasks, Scheduled AI Tasks, Sticky Notes & Voice/Chat Router
+  app.get('/api/tasks', (_req, res) => {
+    res.json({ tasks: listTasks() });
+  });
+
+  app.post('/api/tasks', (req, res) => {
+    const { id, title, note, due_at, priority, done, ai_action_status, createdAt } = req.body || {};
+    if (typeof title !== 'string' || !title.trim()) {
+      res.status(400).json({ error: 'Task title is required.' });
+      return;
+    }
+    const validAiStatuses = ['none', 'scheduled', 'running', 'completed', 'failed'] as const;
+    const aiActionStatus =
+      typeof ai_action_status === 'string' &&
+      (validAiStatuses as readonly string[]).includes(ai_action_status)
+        ? (ai_action_status as (typeof validAiStatuses)[number])
+        : undefined;
+    const task = createTask({
+      id: typeof id === 'string' ? id : undefined,
+      title,
+      note: typeof note === 'string' ? note : '',
+      due_at: typeof due_at === 'string' ? due_at : null,
+      priority: priority === 'high' ? 'high' : 'normal',
+      done: Boolean(done),
+      ai_action_status: aiActionStatus,
+      createdAt: typeof createdAt === 'string' ? createdAt : undefined,
+    });
+    res.status(201).json({ task });
+  });
+
+  app.post('/api/tasks/clear-completed', (_req, res) => {
+    const deletedCount = clearCompletedTasksDb();
+    res.json({ ok: true, deletedCount, tasks: listTasks() });
+  });
+
+  app.post('/api/tasks/process-due', async (_req, res) => {
+    try {
+      const executed = await processDueScheduledTasks();
+      res.json({ executed, tasks: listTasks() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process due tasks.' });
+    }
+  });
+
+  app.patch('/api/tasks/:id', (req, res) => {
+    const updated = updateTask(req.params.id, req.body || {});
+    if (!updated) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ task: updated });
+  });
+
+  app.delete('/api/tasks/:id', (req, res) => {
+    const ok = deleteTaskDb(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Task not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/tasks/:id/execute', async (req, res) => {
+    try {
+      const task = await executeTaskWithKitsuAI(req.params.id);
+      if (!task) {
+        res.status(404).json({ error: 'Task not found.' });
+        return;
+      }
+      res.json({ task, tasks: listTasks() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to execute task with AI.' });
+    }
+  });
+
+  app.get('/api/notes', (_req, res) => {
+    res.json({ notes: listStickyNotes() });
+  });
+
+  app.post('/api/notes', (req, res) => {
+    const { id, content, pinned, color, updatedAt } = req.body || {};
+    if (typeof content !== 'string' || !content.trim()) {
+      res.status(400).json({ error: 'Note content is required.' });
+      return;
+    }
+    const note = createStickyNoteDb({
+      id: typeof id === 'string' ? id : undefined,
+      content,
+      pinned: Boolean(pinned),
+      color,
+      updatedAt: typeof updatedAt === 'string' ? updatedAt : undefined,
+    });
+    res.status(201).json({ note });
+  });
+
+  app.patch('/api/notes/:id', (req, res) => {
+    const updated = updateStickyNoteDb(req.params.id, req.body || {});
+    if (!updated) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    res.json({ note: updated });
+  });
+
+  app.delete('/api/notes/:id', (req, res) => {
+    const ok = deleteStickyNoteDb(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/quick-actions/command', async (req, res) => {
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!text) {
+        res.json({ handled: false });
+        return;
+      }
+      const result = await tryProcessQuickActionCommand(text);
+      res.json(result ?? { handled: false });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Quick action failed.' });
+    }
+  });
+
   // Custom Unlimited Voice Engine Status & Warmup
   app.get('/api/voice/status', (_req, res) => {
     res.json(getCustomVoiceEngineStatus());
@@ -1010,6 +1224,15 @@ export async function startServer(options?: {
       const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
       if (!text || text.length > 800) {
         res.status(400).json({ error: 'Command text (1-800 chars) is required.' });
+        return;
+      }
+      if (req.body?.chatMode) {
+        const matched = await tryProcessChatPcCommand(text);
+        if (!matched) {
+          res.json({ handled: false });
+          return;
+        }
+        res.json({ handled: true, ...matched });
         return;
       }
       const source =

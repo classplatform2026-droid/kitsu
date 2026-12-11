@@ -23,12 +23,103 @@ export type ToolsHubTab = 'games' | 'pc_control' | 'todo';
 export type CharacterHubTab = 'look' | 'voice';
 export type SettingsHubTab = 'general' | 'api';
 
+export type TaskAiActionStatus = 'none' | 'scheduled' | 'running' | 'completed' | 'failed';
+
 export interface TodoTaskItem {
   id: string;
   title: string;
+  note?: string;
+  due_at?: string | null;
   done: boolean;
   priority?: 'normal' | 'high';
+  ai_action_status?: TaskAiActionStatus;
+  ai_result?: string | null;
+  executed_at?: string | null;
   createdAt?: string;
+  updatedAt?: string;
+}
+
+export type QuickActionToolId = 'tasks' | 'timer' | 'stopwatch' | 'notes' | 'pc';
+
+export type TimerPresetMode = 'focus' | 'break' | 'short' | 'custom';
+
+export type TimerStatus = 'idle' | 'running' | 'paused' | 'completed';
+
+export interface CountdownTimerState {
+  mode: TimerPresetMode;
+  durationSeconds: number;
+  remainingSeconds: number;
+  status: TimerStatus;
+  targetEndMs: number | null;
+  soundEnabled: boolean;
+  completedSessions: number;
+  label: string;
+}
+
+export interface StopwatchLap {
+  id: string;
+  lapNumber: number;
+  splitMs: number;
+  totalMs: number;
+}
+
+export interface StopwatchState {
+  status: 'idle' | 'running' | 'paused';
+  elapsedMs: number;
+  startedAtMs: number | null;
+  laps: StopwatchLap[];
+}
+
+export type StickyNoteColor = 'blue' | 'amber' | 'emerald' | 'rose';
+
+export interface StickyNoteItem {
+  id: string;
+  content: string;
+  pinned: boolean;
+  color: StickyNoteColor;
+  updatedAt: string;
+  createdAt?: string;
+}
+
+export type QuickActionCommandKind =
+  | 'timer_start'
+  | 'timer_pause'
+  | 'timer_resume'
+  | 'timer_reset'
+  | 'timer_sound'
+  | 'stopwatch_start'
+  | 'stopwatch_pause'
+  | 'stopwatch_lap'
+  | 'stopwatch_reset'
+  | 'task_add'
+  | 'task_toggle'
+  | 'task_delete'
+  | 'task_list'
+  | 'task_run_ai'
+  | 'note_add'
+  | 'note_pin'
+  | 'note_delete'
+  | 'note_list'
+  | 'floating_toggle'
+  | 'pc_tab_open';
+
+export interface QuickActionCommandResult {
+  handled: boolean;
+  kind: QuickActionCommandKind;
+  toolTab: QuickActionToolId;
+  replyText: string;
+  emotion: KitsuEmotion;
+  payload?: {
+    durationSeconds?: number;
+    timerMode?: TimerPresetMode;
+    timerLabel?: string;
+    soundEnabled?: boolean;
+    floatingVisible?: boolean;
+    task?: TodoTaskItem;
+    tasks?: TodoTaskItem[];
+    note?: StickyNoteItem;
+    notes?: StickyNoteItem[];
+  };
 }
 
 export type MemoryCategory =

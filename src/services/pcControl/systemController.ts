@@ -299,7 +299,7 @@ public class KitsuAudio {
     enumerator.GetDefaultAudioEndpoint(0, 1, out dev);
     Guid iid = typeof(IAudioEndpointVolume).GUID;
     object o;
-    dev.Activate(ref iid, 1, IntPtr.Zero, out o);
+    dev.Activate(ref iid, 23, IntPtr.Zero, out o);
     return (IAudioEndpointVolume)o;
   }
   public static int GetPercent() {
@@ -344,7 +344,7 @@ export async function controlSystemVolume(params: {
       } else {
         cmd = `${WIN_AUDIO_CSHARP}\n$v = [KitsuAudio]::GetPercent(); $m = [KitsuAudio]::GetMute(); @{volume=$v;muted=$m} | ConvertTo-Json -Compress`;
       }
-      const { stdout } = await runFixedPowerShell(cmd);
+      const { stdout } = await runFixedPowerShell(cmd, 15000);
       const parsed = JSON.parse(stdout) as { volume: number; muted: boolean };
       return { ok: true, volumePct: parsed.volume, muted: parsed.muted };
     } catch (err) {

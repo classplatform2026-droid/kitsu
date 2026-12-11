@@ -24,7 +24,7 @@ function MainShell() {
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         <TopBar onOpenMobileNav={() => setMobileNavOpen(true)} />
         <OfflineBanner />
-        <main className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-4 md:p-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 sm:p-3 md:p-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center text-sm text-[#8F9BAD]">
               Loading Kitsu workspace...

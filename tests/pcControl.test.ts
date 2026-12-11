@@ -15,7 +15,11 @@ import {
   pruneOldPcActions,
   recordPcAction,
 } from '../database/db.ts';
-import { parseLocalBengaliIntent, processBanglaPcCommand } from '../src/services/pcControl/bengaliIntentRouter.ts';
+import {
+  parseLocalBengaliIntent,
+  processBanglaPcCommand,
+  tryProcessChatPcCommand,
+} from '../src/services/pcControl/bengaliIntentRouter.ts';
 import {
   copyOrMoveSafeFile,
   createSafeFolder,
@@ -83,6 +87,36 @@ describe('Kitsu Windows PC Control System', () => {
     assert.equal(shutdown?.toolName, 'SYSTEM_POWER');
     assert.equal(shutdown?.riskLevel, 'high');
     assert.equal(shutdown?.parameters.action, 'shutdown');
+  });
+
+  it('detects Banglish chat PC commands cleanly without hijacking regular chat', async () => {
+    const volUp = parseLocalBengaliIntent('volum barao', { chatMode: true });
+    assert.equal(volUp?.kind, 'tool');
+    assert.equal(volUp?.toolName, 'VOLUME_CONTROL');
+    assert.equal(volUp?.parameters.action, 'up');
+
+    const chromeOpen = parseLocalBengaliIntent('chrome khulo', { chatMode: true });
+    assert.equal(chromeOpen?.toolName, 'OPEN_APPLICATION');
+    assert.equal(chromeOpen?.parameters.application, 'chrome');
+
+    const ramBanglish = parseLocalBengaliIntent('ram koto', { chatMode: true });
+    assert.equal(ramBanglish?.toolName, 'GET_RAM_USAGE');
+
+    const dlOpen = parseLocalBengaliIntent('downloads folder khulo', { chatMode: true });
+    assert.equal(dlOpen?.toolName, 'OPEN_FOLDER');
+    assert.equal(dlOpen?.parameters.folder, 'Downloads');
+
+    // Casual chat / coding questions must NOT trigger PC control
+    assert.equal(parseLocalBengaliIntent('oi', { chatMode: true }), null);
+    assert.equal(parseLocalBengaliIntent('what time complexity is this?', { chatMode: true }), null);
+    assert.equal(parseLocalBengaliIntent('copy this react code', { chatMode: true }), null);
+    assert.equal(parseLocalBengaliIntent('how to take screenshot in js', { chatMode: true }), null);
+    assert.equal(await tryProcessChatPcCommand('open source license ki?'), null);
+
+    // Executing safe RAM check via chat command helper works immediately
+    const chatRamResult = await tryProcessChatPcCommand('ram koto');
+    assert.equal(chatRamResult?.ok, true);
+    assert.equal(chatRamResult?.toolName, 'GET_RAM_USAGE');
   });
 
   it('asks for clarification when folder command is ambiguous', () => {

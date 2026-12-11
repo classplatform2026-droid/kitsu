@@ -550,4 +550,37 @@ export const migrations: Migration[] = [
       );
     },
   },
+  {
+    version: 8,
+    name: 'quick_actions_tasks_and_notes',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          due_at TEXT,
+          done INTEGER NOT NULL DEFAULT 0,
+          priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal', 'high')),
+          ai_action_status TEXT NOT NULL DEFAULT 'none' CHECK(ai_action_status IN ('none', 'scheduled', 'running', 'completed', 'failed')),
+          ai_result TEXT NOT NULL DEFAULT '',
+          executed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(done, ai_action_status, due_at);
+        CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS sticky_notes (
+          id TEXT PRIMARY KEY,
+          content TEXT NOT NULL,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          color TEXT NOT NULL DEFAULT 'blue',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sticky_notes_pinned ON sticky_notes(pinned DESC, updated_at DESC);
+      `);
+    },
+  },
 ];
