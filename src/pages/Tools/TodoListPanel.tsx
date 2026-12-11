@@ -154,10 +154,47 @@ export function TodoListPanel() {
               className="w-full resize-none rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
             />
             <div className="flex flex-col justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
-              <label className="text-[11px] font-medium text-[#929DAD] flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-[#5BA2FF]" />
-                <span>Schedule Time &amp; Date (optional)</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-[#929DAD] flex items-center gap-1.5">
+                  <CalendarClock className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>Schedule Time &amp; Date (AI auto-runs)</span>
+                </label>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDueInput(
+                        toLocalDateTimeInput(new Date(Date.now() + 10 * 60 * 1000).toISOString())
+                      )
+                    }
+                    className="rounded border border-[#2C3340] bg-[#1D222B] px-1.5 py-0.5 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                  >
+                    +10m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDueInput(
+                        toLocalDateTimeInput(new Date(Date.now() + 60 * 60 * 1000).toISOString())
+                      )
+                    }
+                    className="rounded border border-[#2C3340] bg-[#1D222B] px-1.5 py-0.5 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                  >
+                    +1h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
+                      setDueInput(toLocalDateTimeInput(d.toISOString()));
+                    }}
+                    className="rounded border border-[#2C3340] bg-[#1D222B] px-1.5 py-0.5 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                  >
+                    Tom 9a
+                  </button>
+                </div>
+              </div>
               <input
                 type="datetime-local"
                 value={dueInput}

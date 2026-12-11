@@ -82,26 +82,109 @@ export interface StickyNoteItem {
 }
 
 export type QuickActionCommandKind =
+  | 'tab_switch'
   | 'timer_start'
   | 'timer_pause'
   | 'timer_resume'
   | 'timer_reset'
   | 'timer_sound'
+  | 'timer_test_sound'
+  | 'timer_status'
   | 'stopwatch_start'
   | 'stopwatch_pause'
   | 'stopwatch_lap'
   | 'stopwatch_reset'
+  | 'stopwatch_status'
   | 'task_add'
+  | 'task_update'
   | 'task_toggle'
   | 'task_delete'
+  | 'task_clear_done'
   | 'task_list'
   | 'task_run_ai'
   | 'note_add'
+  | 'note_edit'
+  | 'note_color'
   | 'note_pin'
   | 'note_delete'
+  | 'note_clear'
   | 'note_list'
   | 'floating_toggle'
   | 'pc_tab_open';
+
+export interface ClientWorkbenchSnapshot {
+  timer?: {
+    status: TimerStatus;
+    remainingSeconds: number;
+    durationSeconds: number;
+    targetEndMs: number | null;
+    label: string;
+  };
+  stopwatch?: {
+    status: 'idle' | 'running' | 'paused';
+    elapsedMs: number;
+    startedAtMs: number | null;
+    lapCount: number;
+  };
+}
+
+export interface ClientTimeContext {
+  iso: string;
+  localDateTime: string;
+  timeZone: string;
+  utcOffsetMinutes: number;
+  workbench?: ClientWorkbenchSnapshot;
+}
+
+export interface AiQuickActionPayload {
+  type:
+    | 'task_add'
+    | 'task_update'
+    | 'task_toggle'
+    | 'task_delete'
+    | 'task_clear_done'
+    | 'task_list'
+    | 'task_run_ai'
+    | 'note_add'
+    | 'note_edit'
+    | 'note_color'
+    | 'note_pin'
+    | 'note_delete'
+    | 'note_clear'
+    | 'note_list'
+    | 'timer_start'
+    | 'timer_pause'
+    | 'timer_resume'
+    | 'timer_reset'
+    | 'timer_sound'
+    | 'timer_status'
+    | 'stopwatch_start'
+    | 'stopwatch_pause'
+    | 'stopwatch_lap'
+    | 'stopwatch_reset'
+    | 'stopwatch_status'
+    | 'floating_toggle'
+    | 'tab_switch'
+    | 'pc_tab_open';
+  title?: string;
+  note?: string;
+  due_at?: string | null;
+  priority?: 'normal' | 'high';
+  taskId?: string;
+  matchTitle?: string;
+  done?: boolean;
+  noteId?: string;
+  matchContent?: string;
+  content?: string;
+  color?: StickyNoteColor | string;
+  pinned?: boolean;
+  durationSeconds?: number;
+  timerMode?: TimerPresetMode;
+  timerLabel?: string;
+  soundEnabled?: boolean;
+  floatingVisible?: boolean;
+  toolTab?: QuickActionToolId;
+}
 
 export interface QuickActionCommandResult {
   handled: boolean;
@@ -419,6 +502,7 @@ export interface StructuredAIResponse {
     category: MemoryCategory;
     content: string;
   } | null;
+  suggested_actions?: AiQuickActionPayload[];
 }
 
 export type PcRiskLevel = 'low' | 'medium' | 'high';

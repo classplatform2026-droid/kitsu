@@ -121,7 +121,14 @@ import {
   attachPhoneMicWebSocket,
   registerPhoneMicRoutes,
 } from './src/services/voice/phoneMicServer.ts';
-import { tryProcessQuickActionCommand } from './src/services/quickActions/quickActionCommandRouter.ts';
+import {
+  buildCurrentDateTimeContext,
+  buildQuickActionsPromptInstructions,
+  buildQuickActionsStateContext,
+  executeAiQuickActionsBatch,
+  runAiGuidedQuickAction,
+} from './src/services/quickActions/aiQuickActionBridge.ts';
+import type { ClientTimeContext } from './src/types/kitsu.ts';
 import {
   executeTaskWithKitsuAI,
   processDueScheduledTasks,
@@ -297,35 +304,6 @@ export async function startServer(options?: {
         sendEvent('user_message', { message: savedUser });
       }
 
-      const quickActionResult = await tryProcessQuickActionCommand(effectiveUserMessage);
-      if (quickActionResult) {
-        sendEvent('emotion', { emotion: quickActionResult.emotion });
-        sendEvent('delta', { text: quickActionResult.replyText });
-
-        const savedAssistant = addMessage({
-          conversationId,
-          role: 'assistant',
-          content: quickActionResult.replyText,
-          emotion: quickActionResult.emotion,
-          intent: `quick:${quickActionResult.kind}`,
-          taskStatus: 'completed',
-          model: 'kitsu-quick-actions',
-        });
-
-        sendEvent('done', {
-          message: savedAssistant,
-          emotion: quickActionResult.emotion,
-          intent: `quick:${quickActionResult.kind}`,
-          task_status: 'completed',
-          suggested_memory: null,
-          provider_name: 'Kitsu Quick Actions',
-          failover_used: false,
-          quick_action: quickActionResult,
-        });
-        res.end();
-        return;
-      }
-
       if (pcEnabled) {
         const pcResult = await tryProcessChatPcCommand(effectiveUserMessage);
         if (pcResult) {
@@ -387,9 +365,25 @@ export async function startServer(options?: {
       sendEvent('emotion', { emotion: 'thinking' });
 
       const voiceMode = Boolean(req.body?.voiceMode);
-      const baseSystemPrompt = voiceMode
-        ? `${settings.system_prompt}\n\nLIVE VOICE REPLY MODE: Answer conversationally in warm, natural Bangladeshi Bengali (or English if the user spoke English) in 1-3 concise spoken sentences without Markdown formatting, code blocks, or bullet symbols.`
-        : settings.system_prompt;
+      const clientTime =
+        req.body?.clientTime && typeof req.body.clientTime === 'object'
+          ? (req.body.clientTime as Partial<ClientTimeContext>)
+          : null;
+      const dateTimeContext = buildCurrentDateTimeContext(clientTime);
+      const quickActionsState = buildQuickActionsStateContext(clientTime);
+      const quickActionsGuide = buildQuickActionsPromptInstructions();
+
+      const baseSystemPrompt = [
+        settings.system_prompt,
+        dateTimeContext,
+        quickActionsState,
+        quickActionsGuide,
+        voiceMode
+          ? 'LIVE VOICE REPLY MODE: Answer conversationally in warm, natural Bangladeshi Bengali (or English if the user spoke English) in 1-3 concise spoken sentences without Markdown formatting, code blocks, or bullet symbols.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       const systemPrompt = buildFastStreamSystemPrompt(
         baseSystemPrompt,
@@ -483,13 +477,23 @@ export async function startServer(options?: {
         throw new Error(combined);
       }
 
+      const executedQuickActions = await executeAiQuickActionsBatch(
+        result.structured.suggested_actions,
+        result.structured.reply,
+        result.structured.emotion
+      );
+      const primaryQuickAction = executedQuickActions[0] ?? undefined;
+      const finalIntent = primaryQuickAction
+        ? `quick:${primaryQuickAction.kind}`
+        : result.structured.intent;
+
       const usedModel = result.model || winningProvider.config.model;
       const savedAssistant = addMessage({
         conversationId,
         role: 'assistant',
         content: result.structured.reply,
         emotion: result.structured.emotion,
-        intent: result.structured.intent,
+        intent: finalIntent,
         taskStatus: result.structured.task_status,
         providerId: winningProvider.config.id,
         model: usedModel,
@@ -500,11 +504,13 @@ export async function startServer(options?: {
       sendEvent('done', {
         message: savedAssistant,
         emotion: result.structured.emotion,
-        intent: result.structured.intent,
+        intent: finalIntent,
         task_status: result.structured.task_status,
         suggested_memory: result.structured.suggested_memory ?? null,
         provider_name: winningProvider.config.name,
         failover_used: failoverUsed,
+        quick_action: primaryQuickAction,
+        quick_actions: executedQuickActions.length > 0 ? executedQuickActions : undefined,
       });
       res.end();
 
@@ -997,8 +1003,34 @@ export async function startServer(options?: {
         res.json({ handled: false });
         return;
       }
-      const result = await tryProcessQuickActionCommand(text);
-      res.json(result ?? { handled: false });
+      const history = Array.isArray(req.body?.history)
+        ? (req.body.history as Array<{ role: 'user' | 'assistant'; content: string }>).filter(
+            (h) => (h?.role === 'user' || h?.role === 'assistant') && typeof h?.content === 'string'
+          )
+        : [];
+      const clientTime =
+        req.body?.clientTime && typeof req.body.clientTime === 'object'
+          ? (req.body.clientTime as Partial<ClientTimeContext>)
+          : null;
+
+      const aiRes = await runAiGuidedQuickAction({ text, history, clientTime });
+      if (aiRes.quickAction) {
+        res.json({
+          ...aiRes.quickAction,
+          replyText: aiRes.replyText,
+          emotion: aiRes.emotion,
+          aiAnswered: true,
+          quickActions: aiRes.quickActions,
+        });
+        return;
+      }
+
+      res.json({
+        handled: false,
+        aiAnswered: aiRes.aiAnswered,
+        replyText: aiRes.replyText,
+        emotion: aiRes.emotion,
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Quick action failed.' });
     }

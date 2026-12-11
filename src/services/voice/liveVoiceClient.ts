@@ -8,8 +8,10 @@ import {
   stopSpeaking,
   unlockAudioContext,
 } from './voiceEngine';
+import { getClientTimeContext } from '../../utils/clientTime';
 import type {
   KitsuEmotion,
+  PcControlCommandResponse,
   QuickActionCommandResult,
   VoiceSettingsState,
 } from '../../types/kitsu';
@@ -46,6 +48,7 @@ export interface LiveVoiceCallbacks {
   onNotice?: (message: string | null) => void;
   onError: (message: string | null) => void;
   onQuickAction?: (cmd: QuickActionCommandResult) => void;
+  onPcAction?: (pc: PcControlCommandResponse) => void;
   interceptTranscript?: (transcript: string) => Promise<{
     handled: boolean;
     replyText?: string;
@@ -598,6 +601,7 @@ export class KitsuLiveVoiceSession {
           conversationId: this.conversationId || undefined,
           persona: vs?.kitsuPersona || 'kitsune_sweet',
           language: vs?.recognitionLang || 'bn-BD',
+          clientTime: getClientTimeContext(),
         })
       );
     };
@@ -617,6 +621,7 @@ export class KitsuLiveVoiceSession {
         reason?: string;
         message?: string;
         quickAction?: QuickActionCommandResult;
+        pcAction?: PcControlCommandResponse;
       };
       try {
         msg = JSON.parse(String(event.data));
@@ -685,6 +690,11 @@ export class KitsuLiveVoiceSession {
         return;
       }
 
+      if (msg.type === 'quick_action' && msg.quickAction?.handled) {
+        this.callbacks.onQuickAction?.(msg.quickAction);
+        return;
+      }
+
       if (msg.type === 'interrupted') {
         this.handleBargeInStop(false);
         return;
@@ -694,6 +704,9 @@ export class KitsuLiveVoiceSession {
         this.outputStreamCompleted = true;
         if (msg.quickAction?.handled) {
           this.callbacks.onQuickAction?.(msg.quickAction);
+        }
+        if (msg.pcAction) {
+          this.callbacks.onPcAction?.(msg.pcAction);
         }
         this.callbacks.onTurnCommitted?.({
           conversationId: msg.conversationId || this.conversationId || '',
@@ -1222,6 +1235,7 @@ export class KitsuLiveVoiceSession {
             conversationId: this.conversationId,
             message: transcript,
             voiceMode: true,
+            clientTime: getClientTimeContext(),
           },
           controller.signal,
           {
@@ -1236,8 +1250,19 @@ export class KitsuLiveVoiceSession {
             onDone: (payload) => {
               replyText = payload.message.content;
               replyEmotion = payload.emotion;
-              if (payload.quick_action?.handled) {
-                this.callbacks.onQuickAction?.(payload.quick_action);
+              const actionsToApply =
+                Array.isArray(payload.quick_actions) && payload.quick_actions.length > 0
+                  ? payload.quick_actions
+                  : payload.quick_action
+                    ? [payload.quick_action]
+                    : [];
+              for (const qa of actionsToApply) {
+                if (qa?.handled) {
+                  this.callbacks.onQuickAction?.(qa);
+                }
+              }
+              if (payload.pc_action) {
+                this.callbacks.onPcAction?.(payload.pc_action);
               }
               this.callbacks.onOutputTranscript(replyText);
               this.callbacks.onEmotion(replyEmotion);

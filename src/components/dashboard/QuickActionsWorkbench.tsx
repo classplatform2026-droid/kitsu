@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -8,7 +8,11 @@ import {
   CheckSquare,
   FileText,
   Flag,
+  Hourglass,
+  Loader2,
   Lock,
+  Mic,
+  MicOff,
   Monitor,
   Pause,
   Pencil,
@@ -25,10 +29,11 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  Watch,
   X,
 } from 'lucide-react';
 import { api } from '../../services/apiClient';
+import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
+import { getClientTimeContext } from '../../utils/clientTime';
 import { useKitsu } from '../../store/KitsuContext';
 import type {
   PcSystemSnapshot,
@@ -127,6 +132,10 @@ export function QuickActionsWorkbench({
   const {
     activeQuickActionTab: activeTool,
     setActiveQuickActionTab: setActiveTool,
+    applyQuickActionCommand,
+    lastPcAction,
+    lastPcActionAt,
+    notifyPcAction,
     updateTaskDetails,
     runTaskWithAi,
     runningTaskAiId,
@@ -150,7 +159,11 @@ export function QuickActionsWorkbench({
     togglePinStickyNote,
     setStickyNoteColor,
     deleteStickyNote,
+    settings,
+    setEmotion,
+    speakMessage,
     notifyUserInteraction,
+    setUserConversationBusy,
   } = useKitsu();
 
   // Tasks pane state
@@ -180,6 +193,16 @@ export function QuickActionsWorkbench({
   const [pcBusyAction, setPcBusyAction] = useState<string | null>(null);
   const [pcFeedback, setPcFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [pendingLockConfirmId, setPendingLockConfirmId] = useState<string | null>(null);
+
+  // Direct minimal voice command state
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceProcessing, setVoiceProcessing] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const stopVoiceRef = useRef<(() => void) | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
+  const quickVoiceHistoryRef = useRef<Array<{ role: 'user' | 'assistant'; content: string }>>([]);
+  const voiceListeningRef = useRef(false);
+  voiceListeningRef.current = voiceListening;
 
   const pendingTasksCount = tasks.filter((t) => !t.done).length;
   const doneTasksCount = tasks.filter((t) => t.done).length;
@@ -222,6 +245,306 @@ export function QuickActionsWorkbench({
     }
   }, [activeTool]);
 
+  // Sync PC Quick Controls state when commands are triggered via voice or chat
+  useEffect(() => {
+    if (!lastPcActionAt || !lastPcAction) return;
+    const data = lastPcAction.data as { volumePct?: number; muted?: boolean } | undefined;
+    if (data && (typeof data.volumePct === 'number' || typeof data.muted === 'boolean')) {
+      setPcVolume((prev) => ({
+        volumePct: typeof data.volumePct === 'number' ? data.volumePct : prev?.volumePct,
+        muted: typeof data.muted === 'boolean' ? data.muted : prev?.muted,
+      }));
+    }
+    if (lastPcAction.requiresConfirmation && lastPcAction.confirmationId) {
+      setPendingLockConfirmId(lastPcAction.confirmationId);
+      setActiveTool('pc');
+    } else if (lastPcAction.ok && activeTool === 'pc') {
+      void refreshPcStatus();
+    }
+    setPcFeedback({
+      ok: lastPcAction.ok,
+      text: lastPcAction.bengaliResponse || lastPcAction.error || 'PC action processed.',
+    });
+  }, [lastPcActionAt, lastPcAction, activeTool, setActiveTool]);
+
+  useEffect(() => {
+    return () => {
+      stopVoiceRef.current?.();
+      if (voiceTimerRef.current) {
+        window.clearTimeout(voiceTimerRef.current);
+      }
+      setUserConversationBusy(false);
+    };
+  }, [setUserConversationBusy]);
+
+  const showTransientVoiceFeedback = (ok: boolean, text: string) => {
+    if (voiceTimerRef.current) {
+      window.clearTimeout(voiceTimerRef.current);
+    }
+    setVoiceFeedback({ ok, text });
+    voiceTimerRef.current = window.setTimeout(() => {
+      setVoiceFeedback(null);
+    }, 5200);
+  };
+
+  const executeSpokenQuickCommand = async (rawTranscript: string) => {
+    const cleaned = rawTranscript.trim();
+    if (!cleaned) return;
+    setVoiceProcessing(true);
+    notifyUserInteraction();
+    const shouldSpeak = settings.voice.ttsEnabled && settings.voice.autoSpeakReplies !== false;
+    try {
+      // 1. Check explicit PC Quick Controls first if direct (Sync/Refresh/Status)
+      if (settings.pc_control?.enabled !== false) {
+        if (
+          /(?:\b(?:pc\s*(?:sync|refresh|status)|sync\s*pc)\b|পিসি\s*(?:সিঙ্ক|রিফ্রেশ|স্ট্যাটাস))/i.test(
+            cleaned
+          )
+        ) {
+          setActiveTool('pc');
+          await refreshPcStatus();
+          const msg = 'PC status refreshed.';
+          showTransientVoiceFeedback(true, msg);
+          if (shouldSpeak) void speakMessage(msg, 'happy');
+          return;
+        }
+      }
+
+      // 2. Ask AI FIRST (with current local time/date + recent voice context).
+      // AI will reply naturally and ONLY emit Quick Action commands when details are clear.
+      const qa = await api.runQuickActionCommand(cleaned, {
+        history: quickVoiceHistoryRef.current.slice(-6),
+        clientTime: getClientTimeContext(),
+      });
+
+      if (qa && qa.handled) {
+        const actionsToApply =
+          'quickActions' in qa && Array.isArray(qa.quickActions) && qa.quickActions.length > 0
+            ? qa.quickActions
+            : [qa];
+        let resolvedReply = qa.replyText || '';
+        for (const act of actionsToApply) {
+          const appliedReply = applyQuickActionCommand(act);
+          if (
+            appliedReply &&
+            (!resolvedReply || act.kind === 'stopwatch_status' || act.kind === 'timer_status')
+          ) {
+            resolvedReply = appliedReply;
+          }
+        }
+        quickVoiceHistoryRef.current = [
+          ...quickVoiceHistoryRef.current.slice(-4),
+          { role: 'user', content: cleaned },
+          { role: 'assistant', content: resolvedReply },
+        ];
+        showTransientVoiceFeedback(true, resolvedReply);
+        setEmotion(qa.emotion || 'happy', { durationMs: 4200 });
+        if (shouldSpeak && resolvedReply) {
+          void speakMessage(resolvedReply, qa.emotion || 'happy');
+        }
+        return;
+      }
+
+      if (qa && 'aiAnswered' in qa && qa.aiAnswered && qa.replyText) {
+        quickVoiceHistoryRef.current = [
+          ...quickVoiceHistoryRef.current.slice(-4),
+          { role: 'user', content: cleaned },
+          { role: 'assistant', content: qa.replyText },
+        ];
+        showTransientVoiceFeedback(true, qa.replyText);
+        setEmotion(qa.emotion || 'happy', { durationMs: 4200 });
+        if (shouldSpeak) {
+          void speakMessage(qa.replyText, qa.emotion || 'happy');
+        }
+        return;
+      }
+
+      // 3. PC Quick Controls voice commands (when not handled conversationally)
+      if (settings.pc_control?.enabled !== false) {
+        const pc = await api.tryPcCommand(cleaned, 'voice');
+        if (pc && pc.handled) {
+          notifyPcAction(pc);
+          setActiveTool('pc');
+          showTransientVoiceFeedback(pc.ok, pc.bengaliResponse || pc.error || 'PC action ready.');
+          setEmotion(pc.emotion || 'happy', { durationMs: 4200 });
+          if (shouldSpeak && pc.bengaliResponse) {
+            void speakMessage(pc.bengaliResponse, pc.emotion || 'happy');
+          }
+          return;
+        }
+      }
+
+      const fallbackReply =
+        (qa && 'replyText' in qa && qa.replyText) ||
+        `Heard "${cleaned}" — try task, timer, watch, note, or PC.`;
+      showTransientVoiceFeedback(false, fallbackReply);
+    } catch (err) {
+      showTransientVoiceFeedback(
+        false,
+        err instanceof Error ? err.message : 'Unable to run voice command.'
+      );
+    } finally {
+      setVoiceProcessing(false);
+    }
+  };
+
+  const startFallbackAudioCapture = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      showTransientVoiceFeedback(false, 'Microphone is unavailable in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      let stopped = false;
+
+      const finishCapture = () => {
+        if (stopped) return;
+        stopped = true;
+        setVoiceListening(false);
+        setUserConversationBusy(false);
+        stopVoiceRef.current = null;
+        if (recorder.state !== 'inactive') {
+          try {
+            recorder.stop();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      const maxTimer = window.setTimeout(finishCapture, 6500);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        window.clearTimeout(maxTimer);
+        stream.getTracks().forEach((t) => t.stop());
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        setVoiceProcessing(true);
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const res = typeof reader.result === 'string' ? reader.result : '';
+              const comma = res.indexOf(',');
+              resolve(comma >= 0 ? res.slice(comma + 1) : res);
+            };
+            reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
+            reader.readAsDataURL(blob);
+          });
+          const res = await api.transcribeAudio({
+            audioBase64: base64,
+            mimeType: blob.type || 'audio/webm',
+            language: settings.voice.recognitionLang || 'bn-BD',
+          });
+          if (res.transcript?.trim()) {
+            await executeSpokenQuickCommand(res.transcript.trim());
+          } else {
+            showTransientVoiceFeedback(false, 'No speech detected. Try again.');
+          }
+        } catch (err) {
+          showTransientVoiceFeedback(
+            false,
+            err instanceof Error ? err.message : 'Voice transcription unavailable.'
+          );
+        } finally {
+          setVoiceProcessing(false);
+        }
+      };
+
+      stopVoiceRef.current = finishCapture;
+      recorder.start();
+      setVoiceListening(true);
+      setUserConversationBusy(true);
+    } catch {
+      setVoiceListening(false);
+      setUserConversationBusy(false);
+      showTransientVoiceFeedback(false, 'Microphone permission denied.');
+    }
+  };
+
+  const toggleQuickVoiceMic = () => {
+    notifyUserInteraction();
+    if (voiceListeningRef.current) {
+      stopVoiceRef.current?.();
+      stopVoiceRef.current = null;
+      setVoiceListening(false);
+      setUserConversationBusy(false);
+      return;
+    }
+
+    unlockAudioContext();
+    setVoiceFeedback(null);
+
+    const win =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            SpeechRecognition?: unknown;
+            webkitSpeechRecognition?: unknown;
+          })
+        : {};
+    const hasSpeechRec = Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+
+    if (!hasSpeechRec) {
+      void startFallbackAudioCapture();
+      return;
+    }
+
+    let latestTranscript = '';
+    let dispatched = false;
+    setVoiceListening(true);
+    setUserConversationBusy(true);
+
+    const stop = startSpeechRecognition({
+      lang: settings.voice.recognitionLang || 'bn-BD',
+      onInterimOrFinal: (text, isFinal) => {
+        latestTranscript = text;
+        if (isFinal && !dispatched && text.trim()) {
+          dispatched = true;
+          stopVoiceRef.current?.();
+          stopVoiceRef.current = null;
+          setVoiceListening(false);
+          setUserConversationBusy(false);
+          void executeSpokenQuickCommand(text.trim());
+        }
+      },
+      onError: (err) => {
+        stopVoiceRef.current = null;
+        setVoiceListening(false);
+        setUserConversationBusy(false);
+        showTransientVoiceFeedback(false, err);
+      },
+      onEnd: () => {
+        stopVoiceRef.current = null;
+        setVoiceListening(false);
+        setUserConversationBusy(false);
+        if (!dispatched && latestTranscript.trim()) {
+          dispatched = true;
+          void executeSpokenQuickCommand(latestTranscript.trim());
+        }
+      },
+    });
+
+    if (!stop) {
+      setVoiceListening(false);
+      setUserConversationBusy(false);
+      void startFallbackAudioCapture();
+    } else {
+      stopVoiceRef.current = stop;
+    }
+  };
+
   const handleTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = taskInput.trim();
@@ -240,6 +563,13 @@ export function QuickActionsWorkbench({
 
   const applyQuickScheduleOffset = (minutesFromNow: number) => {
     const d = new Date(Date.now() + minutesFromNow * 60 * 1000);
+    setTaskDueInput(toLocalDateTimeInput(d.toISOString()));
+    setShowTaskScheduleFields(true);
+  };
+
+  const applyTomorrowMorningSchedule = () => {
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0, 0);
     setTaskDueInput(toLocalDateTimeInput(d.toISOString()));
     setShowTaskScheduleFields(true);
   };
@@ -414,29 +744,80 @@ export function QuickActionsWorkbench({
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Quick Actions</h3>
-        {timerState.status === 'running' && activeTool !== 'timer' && (
+        <div className="flex items-center gap-1.5">
+          {timerState.status === 'running' && activeTool !== 'timer' && (
+            <button
+              type="button"
+              onClick={() => setActiveTool('timer')}
+              className="inline-flex items-center gap-1 text-[11px] font-mono text-[#5BA2FF] hover:text-[#E8F0FF] cursor-pointer tabular-nums"
+              title="Jump to active timer"
+            >
+              <Hourglass className="h-3.5 w-3.5" />
+              <span>{formatCountdownClock(timerState.remainingSeconds)}</span>
+            </button>
+          )}
+          {stopwatchState.status === 'running' && activeTool !== 'stopwatch' && (
+            <button
+              type="button"
+              onClick={() => setActiveTool('stopwatch')}
+              className="inline-flex items-center gap-1 text-[11px] font-mono text-[#42C98A] hover:text-[#E8F0FF] cursor-pointer tabular-nums"
+              title="Jump to running stopwatch"
+            >
+              <Timer className="h-3.5 w-3.5" />
+              <span>{formatStopwatchClock(stopwatchState.elapsedMs)}</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setActiveTool('timer')}
-            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#5BA2FF] hover:text-[#E8F0FF] cursor-pointer tabular-nums"
-            title="Jump to active timer"
+            onClick={toggleQuickVoiceMic}
+            disabled={voiceProcessing}
+            title={
+              voiceListening
+                ? 'Listening for Quick Action command (click to stop)'
+                : 'Speak any Quick Action (Tasks, Timer, Watch, Notes, PC)'
+            }
+            aria-label={voiceListening ? 'Stop voice command' : 'Speak Quick Action command'}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+              voiceListening
+                ? 'border-[#F06D78] bg-[#F06D78]/15 text-[#F06D78]'
+                : voiceProcessing
+                  ? 'border-[#368BFF]/60 bg-[#223552] text-[#5BA2FF]'
+                  : 'border-[#343B48] bg-[#161A22] text-[#929DAD] hover:border-[#368BFF]/60 hover:text-[#E8F0FF]'
+            }`}
           >
-            <Timer className="h-3.5 w-3.5" />
-            <span>{formatCountdownClock(timerState.remainingSeconds)}</span>
+            {voiceProcessing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : voiceListening ? (
+              <MicOff className="h-3.5 w-3.5 animate-pulse" />
+            ) : (
+              <Mic className="h-3.5 w-3.5" />
+            )}
+            <span>{voiceListening ? 'Listening' : voiceProcessing ? 'Working' : 'Speak'}</span>
           </button>
-        )}
-        {stopwatchState.status === 'running' && activeTool !== 'stopwatch' && (
-          <button
-            type="button"
-            onClick={() => setActiveTool('stopwatch')}
-            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-[#42C98A] hover:text-[#E8F0FF] cursor-pointer tabular-nums"
-            title="Jump to running stopwatch"
-          >
-            <Watch className="h-3.5 w-3.5" />
-            <span>{formatStopwatchClock(stopwatchState.elapsedMs)}</span>
-          </button>
-        )}
+        </div>
       </div>
+
+      {/* Transient Single-Line Voice Feedback */}
+      {voiceFeedback && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+            voiceFeedback.ok
+              ? 'border-[#368BFF]/40 bg-[#161A22] text-[#E8F0FF]'
+              : 'border-[#F5B74F]/40 bg-[#161A22] text-[#F5B74F]'
+          }`}
+        >
+          <span className="truncate">{voiceFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setVoiceFeedback(null)}
+            className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
+            aria-label="Dismiss voice status"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* Scheduled Task AI Result Banners */}
       {dueTaskAlerts.map((alertTask) => (
@@ -509,7 +890,7 @@ export function QuickActionsWorkbench({
             {
               id: 'timer',
               label: 'Timer',
-              icon: Timer,
+              icon: Hourglass,
               sub:
                 timerState.status === 'running'
                   ? formatCountdownClock(timerState.remainingSeconds)
@@ -520,7 +901,7 @@ export function QuickActionsWorkbench({
             {
               id: 'stopwatch',
               label: 'Watch',
-              icon: Watch,
+              icon: Timer,
               sub: stopwatchState.status === 'running' ? 'Live' : undefined,
             },
             {
@@ -650,6 +1031,13 @@ export function QuickActionsWorkbench({
                       className="rounded border border-[#343B48] bg-[#222630] px-1.5 py-1 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
                     >
                       +1h
+                    </button>
+                    <button
+                      type="button"
+                      onClick={applyTomorrowMorningSchedule}
+                      className="rounded border border-[#343B48] bg-[#222630] px-1.5 py-1 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                    >
+                      Tom 9a
                     </button>
                     {taskDueInput && (
                       <button
@@ -797,7 +1185,12 @@ export function QuickActionsWorkbench({
                                     {dueBadge && (
                                       <span className="inline-flex items-center gap-1 text-[#5BA2FF] tabular-nums">
                                         <CalendarClock className="h-2.5 w-2.5 shrink-0" />
-                                        <span>{dueBadge}</span>
+                                        <span>
+                                          {dueBadge}
+                                          {!task.done && task.ai_action_status === 'scheduled'
+                                            ? ' · AI'
+                                            : ''}
+                                        </span>
                                       </span>
                                     )}
                                     {task.note && (

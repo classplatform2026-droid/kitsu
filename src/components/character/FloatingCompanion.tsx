@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { KitsuCharacter } from './KitsuCharacter';
 import { useKitsu } from '../../store/KitsuContext';
 import type { KitsuEmotion } from '../../types/kitsu';
@@ -6,6 +6,10 @@ import type { KitsuEmotion } from '../../types/kitsu';
 interface FloatingCompanionProps {
   mode: 'overlay' | 'electron-window';
 }
+
+const MIN_FLOATING_SIZE = 80;
+const MAX_FLOATING_SIZE = 340;
+const VIEWPORT_PADDING = 12;
 
 const QUICK_REACTION_EMOTIONS: KitsuEmotion[] = ['happy', 'excited', 'caring', 'shy', 'surprised'];
 const REACTION_LINES: Record<KitsuEmotion, string> = {
@@ -20,6 +24,20 @@ const REACTION_LINES: Record<KitsuEmotion, string> = {
   sad: 'Aww, need a hug?',
   angry: 'Hey! Too many pokes!',
 };
+
+function clampSize(val: number): number {
+  return Math.max(MIN_FLOATING_SIZE, Math.min(MAX_FLOATING_SIZE, Math.round(val)));
+}
+
+function clampPosToViewport(x: number, y: number, size: number): { x: number; y: number } {
+  if (typeof window === 'undefined') return { x, y };
+  const maxX = Math.max(VIEWPORT_PADDING, window.innerWidth - size - VIEWPORT_PADDING);
+  const maxY = Math.max(VIEWPORT_PADDING, window.innerHeight - size - VIEWPORT_PADDING);
+  return {
+    x: Math.max(VIEWPORT_PADDING, Math.min(maxX, x)),
+    y: Math.max(VIEWPORT_PADDING, Math.min(maxY, y)),
+  };
+}
 
 export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const {
@@ -36,10 +54,11 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     notifyUserInteraction,
   } = useKitsu();
 
-  const [pos, setPos] = useState({
-    x: characterPrefs.floating_x || 40,
-    y: characterPrefs.floating_y || 40,
-  });
+  const initialSize = clampSize(characterPrefs.floating_size || 180);
+  const [liveSize, setLiveSize] = useState<number>(initialSize);
+  const [pos, setPos] = useState<{ x: number; y: number }>(() =>
+    clampPosToViewport(characterPrefs.floating_x ?? 40, characterPrefs.floating_y ?? 40, initialSize)
+  );
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [reactionIndex, setReactionIndex] = useState(0);
   const [gazeOffset, setGazeOffset] = useState({ x: 0, y: 0 });
@@ -48,8 +67,11 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const [bubbleText, setBubbleText] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const posRef = useRef(pos);
+  const liveSizeRef = useRef(liveSize);
   const bubbleTimerRef = useRef<number | null>(null);
   const wheelSaveTimerRef = useRef<number | null>(null);
+  const suppressClickUntilRef = useRef(0);
   const clickTimestampsRef = useRef<number[]>([]);
   const petTrackerRef = useRef<{ lastX: number; reversals: number; lastDir: number; lastPetAt: number }>({
     lastX: 0,
@@ -60,21 +82,34 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
   const draggingRef = useRef<{
     active: boolean;
+    pointerId: number | null;
     startX: number;
     startY: number;
     lastX: number;
     originX: number;
     originY: number;
     moved: boolean;
-  }>({ active: false, startX: 0, startY: 0, lastX: 0, originX: 0, originY: 0, moved: false });
+  }>({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    originX: 0,
+    originY: 0,
+    moved: false,
+  });
 
-  const showBubble = (text: string, ms = 2200) => {
+  posRef.current = pos;
+  liveSizeRef.current = liveSize;
+
+  const showBubble = useCallback((text: string, ms = 2200) => {
     if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     setBubbleText(text);
     bubbleTimerRef.current = window.setTimeout(() => {
       setBubbleText(null);
     }, ms);
-  };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -83,22 +118,41 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     };
   }, []);
 
+  // Sync liveSize from persisted prefs only when not actively wheel-resizing
+  useEffect(() => {
+    if (wheelSaveTimerRef.current !== null) return;
+    const syncedSize = clampSize(characterPrefs.floating_size || 180);
+    liveSizeRef.current = syncedSize;
+    setLiveSize(syncedSize);
+  }, [characterPrefs.floating_size]);
+
+  // Sync position from persisted prefs when floating_x / floating_y change externally (never mid-drag)
+  useEffect(() => {
+    if (mode !== 'overlay' || draggingRef.current.active) return;
+    const clamped = clampPosToViewport(
+      characterPrefs.floating_x ?? 40,
+      characterPrefs.floating_y ?? 40,
+      liveSizeRef.current
+    );
+    posRef.current = clamped;
+    setPos(clamped);
+  }, [characterPrefs.floating_x, characterPrefs.floating_y, mode]);
+
+  // Keep companion inside viewport when size changes or window resizes (without resetting position)
   useEffect(() => {
     if (mode !== 'overlay') return;
-    const clampToViewport = () => {
-      const sz = characterPrefs.floating_size || 180;
-      setPos((prev) => ({
-        x: Math.max(16, Math.min(window.innerWidth - sz - 16, prev.x)),
-        y: Math.max(16, Math.min(window.innerHeight - sz - 16, prev.y)),
-      }));
+    const clampCurrentPosition = () => {
+      if (draggingRef.current.active) return;
+      const clamped = clampPosToViewport(posRef.current.x, posRef.current.y, liveSizeRef.current);
+      if (clamped.x !== posRef.current.x || clamped.y !== posRef.current.y) {
+        posRef.current = clamped;
+        setPos(clamped);
+      }
     };
-    setPos({
-      x: Math.max(16, Math.min(window.innerWidth - 220, characterPrefs.floating_x || 40)),
-      y: Math.max(16, Math.min(window.innerHeight - 240, characterPrefs.floating_y || 40)),
-    });
-    window.addEventListener('resize', clampToViewport);
-    return () => window.removeEventListener('resize', clampToViewport);
-  }, [characterPrefs.floating_x, characterPrefs.floating_y, characterPrefs.floating_size, mode]);
+    clampCurrentPosition();
+    window.addEventListener('resize', clampCurrentPosition);
+    return () => window.removeEventListener('resize', clampCurrentPosition);
+  }, [liveSize, mode]);
 
   useEffect(() => {
     if (mode !== 'electron-window') return;
@@ -135,82 +189,180 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     return () => window.removeEventListener('pointermove', onGlobalPointerMove);
   }, []);
 
+  // Window-level drag tracking so fast movement, SVG children, or iframes never drop drag state
+  useEffect(() => {
+    if (mode !== 'overlay') return;
+
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const drag = draggingRef.current;
+      if (!drag.active) return;
+      if (drag.pointerId !== null && e.pointerId !== drag.pointerId) return;
+
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      const vx = e.clientX - drag.lastX;
+      drag.lastX = e.clientX;
+
+      if (!drag.moved && Math.hypot(dx, dy) > 4) {
+        drag.moved = true;
+        setContextMenu(null);
+        setIsDragging(true);
+        setEmotion('surprised', { persistent: true });
+        showBubble('Wheee~!', 1400);
+      }
+
+      if (!drag.moved) return;
+
+      setDragTilt(Math.max(-16, Math.min(16, vx * 1.15)));
+      const next = clampPosToViewport(
+        drag.originX + dx,
+        drag.originY + dy,
+        liveSizeRef.current
+      );
+      posRef.current = next;
+      setPos(next);
+    };
+
+    const finishDrag = (e: PointerEvent) => {
+      const drag = draggingRef.current;
+      if (!drag.active) return;
+      if (drag.pointerId !== null && e.pointerId !== drag.pointerId) return;
+
+      const wasMoved = drag.moved;
+      const pid = drag.pointerId;
+      drag.active = false;
+      drag.pointerId = null;
+
+      if (pid !== null) {
+        try {
+          if (containerRef.current?.hasPointerCapture?.(pid)) {
+            containerRef.current.releasePointerCapture(pid);
+          }
+        } catch {
+          // ignore pointer capture release failure
+        }
+      }
+
+      setIsDragging(false);
+      setDragTilt(0);
+
+      if (wasMoved) {
+        suppressClickUntilRef.current = Date.now() + 260;
+        setEmotion('happy', { durationMs: 2400 });
+        const finalPos = posRef.current;
+        void updateCharacterPrefs({
+          floating_x: Math.round(finalPos.x),
+          floating_y: Math.round(finalPos.y),
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+    };
+  }, [mode, setEmotion, showBubble, updateCharacterPrefs]);
+
+  // Non-passive wheel listener so scrolling on Kitsu smoothly resizes without scrolling the page behind it
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-kitsu-context-menu]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (rawDelta === 0) return;
+
+      const magnitude = Math.max(6, Math.min(18, Math.round(Math.abs(rawDelta) * 0.14) || 10));
+      const delta = rawDelta < 0 ? magnitude : -magnitude;
+      const nextSize = clampSize(liveSizeRef.current + delta);
+
+      if (nextSize === liveSizeRef.current) {
+        showBubble(
+          `Size: ${nextSize}px (${nextSize <= MIN_FLOATING_SIZE ? 'min' : 'max'})`,
+          900
+        );
+        return;
+      }
+
+      liveSizeRef.current = nextSize;
+      setLiveSize(nextSize);
+
+      if (mode === 'overlay') {
+        const clamped = clampPosToViewport(posRef.current.x, posRef.current.y, nextSize);
+        posRef.current = clamped;
+        setPos(clamped);
+      }
+
+      showBubble(`Size: ${nextSize}px`, 1100);
+
+      if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
+      wheelSaveTimerRef.current = window.setTimeout(() => {
+        wheelSaveTimerRef.current = null;
+        void updateCharacterPrefs({ floating_size: liveSizeRef.current });
+      }, 180);
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [mode, showBubble, updateCharacterPrefs]);
+
   const handlePointerDown = (e: React.PointerEvent) => {
     notifyUserInteraction();
-    if (e.button !== 0 || mode !== 'overlay') return;
+    if (mode !== 'overlay') return;
+    if ((e.target as HTMLElement | null)?.closest('[data-kitsu-context-menu]')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    e.preventDefault();
     draggingRef.current = {
       active: true,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
-      originX: pos.x,
-      originY: pos.y,
+      originX: posRef.current.x,
+      originY: posRef.current.y,
       moved: false,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // Window-level listeners still handle dragging cleanly if capture is unavailable
+    }
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
+  const handlePointerMoveHover = (e: React.PointerEvent) => {
     // Detect gentle head petting while hovering over upper half of Kitsu
-    if (!draggingRef.current.active && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
-      if (relY > 0.1 && relY < 0.55) {
-        const diff = e.clientX - petTrackerRef.current.lastX;
-        if (Math.abs(diff) > 5) {
-          const dir = diff > 0 ? 1 : -1;
-          if (petTrackerRef.current.lastDir !== 0 && dir !== petTrackerRef.current.lastDir) {
-            petTrackerRef.current.reversals += 1;
-          }
-          petTrackerRef.current.lastDir = dir;
-          petTrackerRef.current.lastX = e.clientX;
-          const now = Date.now();
-          if (petTrackerRef.current.reversals >= 3 && now - petTrackerRef.current.lastPetAt > 2500) {
-            petTrackerRef.current.reversals = 0;
-            petTrackerRef.current.lastPetAt = now;
-            setEmotion('caring', { durationMs: 3600 });
-            showBubble('Purr~ that feels cozy!');
-          }
+    if (draggingRef.current.active || !containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+    if (relY > 0.1 && relY < 0.55) {
+      const diff = e.clientX - petTrackerRef.current.lastX;
+      if (Math.abs(diff) > 5) {
+        const dir = diff > 0 ? 1 : -1;
+        if (petTrackerRef.current.lastDir !== 0 && dir !== petTrackerRef.current.lastDir) {
+          petTrackerRef.current.reversals += 1;
+        }
+        petTrackerRef.current.lastDir = dir;
+        petTrackerRef.current.lastX = e.clientX;
+        const now = Date.now();
+        if (petTrackerRef.current.reversals >= 3 && now - petTrackerRef.current.lastPetAt > 2500) {
+          petTrackerRef.current.reversals = 0;
+          petTrackerRef.current.lastPetAt = now;
+          setEmotion('caring', { durationMs: 3600 });
+          showBubble('Purr~ that feels cozy!');
         }
       }
-      return;
-    }
-
-    if (!draggingRef.current.active || mode !== 'overlay') return;
-    const dx = e.clientX - draggingRef.current.startX;
-    const dy = e.clientY - draggingRef.current.startY;
-    const vx = e.clientX - draggingRef.current.lastX;
-    draggingRef.current.lastX = e.clientX;
-
-    if (!draggingRef.current.moved && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
-      draggingRef.current.moved = true;
-      setIsDragging(true);
-      setEmotion('surprised', { persistent: true });
-      showBubble('Wheee~!', 1400);
-    }
-
-    if (draggingRef.current.moved) {
-      setDragTilt(Math.max(-16, Math.min(16, vx * 1.15)));
-    }
-
-    const sz = characterPrefs.floating_size || 180;
-    const maxX = Math.max(16, window.innerWidth - sz - 16);
-    const maxY = Math.max(16, window.innerHeight - sz - 16);
-    setPos({
-      x: Math.max(16, Math.min(maxX, draggingRef.current.originX + dx)),
-      y: Math.max(16, Math.min(maxY, draggingRef.current.originY + dy)),
-    });
-  };
-
-  const handlePointerUp = () => {
-    if (!draggingRef.current.active || mode !== 'overlay') return;
-    const wasMoved = draggingRef.current.moved;
-    draggingRef.current.active = false;
-    setIsDragging(false);
-    setDragTilt(0);
-    if (wasMoved) {
-      setEmotion('happy', { durationMs: 2400 });
-      void updateCharacterPrefs({ floating_x: Math.round(pos.x), floating_y: Math.round(pos.y) });
     }
   };
 
@@ -224,7 +376,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
   const handleClick = () => {
     notifyUserInteraction();
-    if (draggingRef.current.moved) return;
+    if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
 
     const now = Date.now();
     clickTimestampsRef.current = clickTimestampsRef.current.filter((t) => now - t < 1300);
@@ -244,6 +396,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   };
 
   const handleDoubleClick = () => {
+    if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
     if (mode === 'electron-window' && window.kitsuDesktop?.openMainWindow) {
       window.kitsuDesktop.openMainWindow();
     } else {
@@ -252,34 +405,39 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }
   };
 
-  const handleWheelResize = (e: React.WheelEvent) => {
-    if (mode !== 'overlay') return;
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 12 : -12;
-    const nextSize = Math.max(110, Math.min(280, (characterPrefs.floating_size || 180) + delta));
-    if (nextSize === characterPrefs.floating_size) return;
-    if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
-    wheelSaveTimerRef.current = window.setTimeout(() => {
-      void updateCharacterPrefs({ floating_size: nextSize });
-    }, 140);
-    showBubble(`Size: ${nextSize}px`, 1100);
-  };
-
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     setContextMenu({ x: e.clientX, y: e.clientY });
   };
 
-  const size = characterPrefs.floating_size || 180;
+  const applyPresetSize = (nextVal: number) => {
+    const safe = clampSize(nextVal);
+    if (wheelSaveTimerRef.current) {
+      window.clearTimeout(wheelSaveTimerRef.current);
+      wheelSaveTimerRef.current = null;
+    }
+    liveSizeRef.current = safe;
+    setLiveSize(safe);
+    if (mode === 'overlay') {
+      const clamped = clampPosToViewport(posRef.current.x, posRef.current.y, safe);
+      posRef.current = clamped;
+      setPos(clamped);
+    }
+    void updateCharacterPrefs({ floating_size: safe });
+    showBubble(`Size: ${safe}px`, 1100);
+    setContextMenu(null);
+  };
 
   return (
     <div
       ref={containerRef}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
       className={
         mode === 'electron-window'
           ? 'flex h-screen w-screen items-center justify-center bg-transparent select-none'
-          : 'fixed z-50 select-none'
+          : `fixed z-50 select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`
       }
       style={
         mode === 'overlay'
@@ -291,13 +449,12 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           : {
               // @ts-expect-error Electron CSS drag region
               WebkitAppRegion: 'drag',
+              touchAction: 'none',
             }
       }
       onMouseEnter={handleHoverWake}
       onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onWheel={handleWheelResize}
+      onPointerMove={handlePointerMoveHover}
       onContextMenu={handleContextMenu}
     >
       <div
@@ -335,7 +492,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           isSpeaking={isSpeaking}
           isListening={isLiveVoiceActive}
           mouthLevel={mouthLevel}
-          sizePx={size}
+          sizePx={liveSize}
           gazeOffset={gazeOffset}
           externalTilt={dragTilt}
           autonomousActivity={
@@ -347,6 +504,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           isDragging={isDragging}
           onInteractClick={handleClick}
           onInteractDoubleClick={handleDoubleClick}
+          className={mode === 'overlay' ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : ''}
         />
 
         {mode === 'overlay' && !isDragging && (
@@ -361,11 +519,13 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       {/* Right-Click Context Menu */}
       {contextMenu && (
         <div
+          data-kitsu-context-menu="true"
           className="fixed z-50 w-48 rounded-lg border border-[#2C3340] bg-[#161A22] py-1.5 shadow-xl text-xs text-[#E8F0FF]"
           style={{
             left: Math.max(12, Math.min(contextMenu.x, window.innerWidth - 204)),
             top: Math.max(12, Math.min(contextMenu.y, window.innerHeight - 230)),
           }}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -403,12 +563,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
               <button
                 key={s.label}
                 type="button"
-                onClick={() => {
-                  void updateCharacterPrefs({ floating_size: s.val });
-                  setContextMenu(null);
-                }}
+                onClick={() => applyPresetSize(s.val)}
                 className={`flex-1 rounded py-1 text-center border cursor-pointer ${
-                  size === s.val
+                  liveSize === s.val
                     ? 'border-[#368BFF] bg-[#263C5B] text-[#E8F0FF]'
                     : 'border-[#343B48] bg-[#222630] text-[#929DAD]'
                 }`}

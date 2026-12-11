@@ -28,6 +28,7 @@ import {
   getCachedConversationMessages,
 } from '../../services/offline/indexedDbStore';
 import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
+import { getClientTimeContext } from '../../utils/clientTime';
 import { useKitsu } from '../../store/KitsuContext';
 import type {
   ChatMessage,
@@ -71,6 +72,7 @@ export function ChatPage() {
     notifyUserInteraction,
     setUserConversationBusy,
     applyQuickActionCommand,
+    notifyPcAction,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -199,7 +201,7 @@ export function ChatPage() {
     try {
       await streamChatEndpoint(
         '/api/chat/stream',
-        { conversationId: convId, message: text },
+        { conversationId: convId, message: text, clientTime: getClientTimeContext() },
         controller.signal,
         {
           onUserMessage: (msg) => {
@@ -224,23 +226,25 @@ export function ChatPage() {
               return next;
             });
             if (payload.pc_action) {
+              notifyPcAction(payload.pc_action);
               setPcActionsByMsgId((prev) => ({
                 ...prev,
                 [payload.message.id]: payload.pc_action!,
               }));
             }
-            if (payload.quick_action) {
-              applyQuickActionCommand(payload.quick_action);
+            const actionsToApply =
+              Array.isArray(payload.quick_actions) && payload.quick_actions.length > 0
+                ? payload.quick_actions
+                : payload.quick_action
+                  ? [payload.quick_action]
+                  : [];
+            if (actionsToApply.length > 0) {
+              for (const qa of actionsToApply) {
+                applyQuickActionCommand(qa);
+              }
               setQuickActionsByMsgId((prev) => ({
                 ...prev,
-                [payload.message.id]: payload.quick_action!,
-              }));
-            }
-            if (payload.quick_action) {
-              applyQuickActionCommand(payload.quick_action);
-              setQuickActionsByMsgId((prev) => ({
-                ...prev,
-                [payload.message.id]: payload.quick_action!,
+                [payload.message.id]: actionsToApply[0],
               }));
             }
             setStreamingText('');
@@ -307,7 +311,7 @@ export function ChatPage() {
     try {
       await streamChatEndpoint(
         '/api/chat/regenerate',
-        { conversationId: activeConversationId },
+        { conversationId: activeConversationId, clientTime: getClientTimeContext() },
         controller.signal,
         {
           onMemoriesUsed: (mems) => setMemoriesUsed(mems),
@@ -322,6 +326,21 @@ export function ChatPage() {
               void cacheConversationMessages(activeConversationId, next);
               return next;
             });
+            const actionsToApply =
+              Array.isArray(payload.quick_actions) && payload.quick_actions.length > 0
+                ? payload.quick_actions
+                : payload.quick_action
+                  ? [payload.quick_action]
+                  : [];
+            if (actionsToApply.length > 0) {
+              for (const qa of actionsToApply) {
+                applyQuickActionCommand(qa);
+              }
+              setQuickActionsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: actionsToApply[0],
+              }));
+            }
             setStreamingText('');
             setEmotion(payload.emotion, { durationMs: 6000 });
             if (autoSpeakRef.current) {

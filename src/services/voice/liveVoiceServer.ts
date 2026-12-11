@@ -1,4 +1,11 @@
-import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  Type,
+  type FunctionDeclaration,
+  type LiveServerMessage,
+  type Session,
+} from '@google/genai';
 import type http from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -10,16 +17,63 @@ import {
   getSettings,
   listMessages,
 } from '../../../database/db.ts';
-import type { KitsuEmotion, KitsuVoicePersona } from '../../types/kitsu.ts';
+import type {
+  AiQuickActionPayload,
+  ClientTimeContext,
+  KitsuEmotion,
+  KitsuVoicePersona,
+} from '../../types/kitsu.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { scheduleConversationConsolidation } from '../memory/memoryConsolidator.ts';
 import { runLocalMemoryPipeline } from '../memory/memoryPipeline.ts';
 import { tryProcessChatPcCommand } from '../pcControl/bengaliIntentRouter.ts';
-import { tryProcessQuickActionCommand } from '../quickActions/quickActionCommandRouter.ts';
+import {
+  buildCurrentDateTimeContext,
+  buildQuickActionsStateContext,
+  executeAiQuickAction,
+} from '../quickActions/aiQuickActionBridge.ts';
 import { getPersonaProfile } from './voicePersonas.ts';
 
 const LIVE_MODEL = 'gemini-4-live';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+
+const KITSU_LIVE_QUICK_ACTION_TOOL: FunctionDeclaration = {
+  name: 'kitsuQuickAction',
+  description:
+    'Execute a Quick Actions Workbench action ONLY after the user gives concrete details for tasks/notes (never call for vague statements like "task add korte hobe" without a real task title; ask first). For stopwatch controls (start/pause/lap/reset/status), timer controls, or clear note actions, call immediately. Supports tasks with notes & ISO due_at dates, sticky notes, timers, stopwatch, floating companion, or tab switching.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      type: {
+        type: Type.STRING,
+        description:
+          'One of: task_add, task_update, task_toggle, task_delete, task_clear_done, task_list, task_run_ai, note_add, note_edit, note_color, note_pin, note_delete, note_clear, note_list, timer_start, timer_pause, timer_resume, timer_reset, timer_sound, timer_status, stopwatch_start, stopwatch_pause, stopwatch_lap, stopwatch_reset, stopwatch_status, floating_toggle, tab_switch, pc_tab_open',
+      },
+      title: { type: Type.STRING, description: 'Clean task title (for task_add / task_update)' },
+      note: { type: Type.STRING, description: 'Optional task note or AI instruction' },
+      due_at: {
+        type: Type.STRING,
+        description: 'Optional ISO-8601 timestamp with timezone offset computed from CURRENT TIME & DATE CONTEXT',
+      },
+      priority: { type: Type.STRING, description: 'normal or high' },
+      taskId: { type: Type.STRING, description: 'Optional exact task ID' },
+      matchTitle: { type: Type.STRING, description: 'Keyword or ordinal ("first"/"last") to match an existing task' },
+      done: { type: Type.BOOLEAN, description: 'Completion state for task_toggle/task_update' },
+      noteId: { type: Type.STRING, description: 'Optional exact note ID' },
+      content: { type: Type.STRING, description: 'Sticky note content for note_add/note_edit' },
+      matchContent: { type: Type.STRING, description: 'Keyword or ordinal ("first"/"last") to match an existing sticky note' },
+      color: { type: Type.STRING, description: 'blue, amber, emerald, or rose (aliases like green/red/yellow accepted)' },
+      pinned: { type: Type.BOOLEAN, description: 'Pin state for note_pin/note_add' },
+      durationSeconds: { type: Type.NUMBER, description: 'Timer duration in seconds for timer_start' },
+      timerMode: { type: Type.STRING, description: 'focus, break, short, or custom' },
+      timerLabel: { type: Type.STRING, description: 'Display label for timer_start' },
+      soundEnabled: { type: Type.BOOLEAN, description: 'Timer alert sound enabled flag' },
+      floatingVisible: { type: Type.BOOLEAN, description: 'Floating companion visibility' },
+      toolTab: { type: Type.STRING, description: 'tasks, timer, stopwatch, notes, or pc' },
+    },
+    required: ['type'],
+  },
+};
 
 // Module-scope client caches (never instantiated per audio packet)
 const liveAiClients = new Map<string, GoogleGenAI>();
@@ -91,6 +145,7 @@ function buildLiveVoiceSystemInstruction(params: {
   conversationId: string;
   persona?: KitsuVoicePersona;
   language?: string;
+  clientTime?: Partial<ClientTimeContext> | null;
 }): string {
   const settings = getSettings();
   const profile = getPersonaProfile(params.persona || settings.voice.kitsuPersona);
@@ -104,6 +159,9 @@ function buildLiveVoiceSystemInstruction(params: {
     defaultBudgetTokens: Math.min(180, settings.memory_context_budget || 180),
     skipAudit: true,
   });
+
+  const dateTimeContext = buildCurrentDateTimeContext(params.clientTime);
+  const quickActionsState = buildQuickActionsStateContext(params.clientTime);
 
   const historySnippet =
     recentMsgs.length > 0
@@ -119,10 +177,16 @@ function buildLiveVoiceSystemInstruction(params: {
 
   return `${settings.system_prompt}
 
+${dateTimeContext}
+
+${quickActionsState}
+
 LIVE VOICE CONVERSATION RULES:
 - ${languageRule}
 - Voice personality: ${profile.stylePrompt}
 - Speak as if chatting live face-to-face: keep responses concise, warm, natural, and easy to listen to (usually 1-3 short conversational sentences unless the user asks for detailed explanation).
+- Quick Actions (AI Tool Calling): You have the kitsuQuickAction tool for Tasks (with optional note & scheduled ISO due_at), Sticky Notes (note_add, note_edit, note_color, note_pin, note_delete, note_clear, note_list), Timer (timer_start, timer_pause, timer_resume, timer_reset, timer_status), Stopwatch (stopwatch_start, stopwatch_pause, stopwatch_lap, stopwatch_reset, stopwatch_status), Floating Companion, and Tool Tabs.
+- IMPORTANT: Respond naturally FIRST. NEVER call kitsuQuickAction when the user only says something vague like "task add korte hobe" or "note add korbo" without concrete details! Ask warmly first. However, ALWAYS call kitsuQuickAction immediately for stopwatch controls (start/pause/lap/reset/status), timer controls, or clear note commands. Always resolve relative times ("কাল সকাল ১০টায়", "in 10 minutes") using the CURRENT TIME & DATE CONTEXT above.
 - NEVER read out Markdown symbols, asterisks, brackets, JSON, or emotion tags aloud.
 - Handle natural conversational pauses patiently and welcome follow-up questions naturally.${
     memoryBlock.contextText ? `\n\n${memoryBlock.contextText}` : ''
@@ -193,6 +257,7 @@ interface ClientControlMessage {
   language?: string;
   data?: string;
   text?: string;
+  clientTime?: ClientTimeContext;
 }
 
 export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
@@ -329,6 +394,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
         conversationId: activeConversationId,
         persona: profile.id,
         language: startMsg.language || settings.voice.recognitionLang || 'bn-BD',
+        clientTime: startMsg.clientTime,
       });
 
       let lastErr: unknown = null;
@@ -349,6 +415,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                   },
                 },
               },
+              tools: [{ functionDeclarations: [KITSU_LIVE_QUICK_ACTION_TOOL] }],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               systemInstruction,
@@ -359,6 +426,68 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
               },
               onmessage: (message: LiveServerMessage) => {
                 if (closed) return;
+
+                if (message.toolCall?.functionCalls && message.toolCall.functionCalls.length > 0) {
+                  const calls = message.toolCall.functionCalls;
+                  void (async () => {
+                    const functionResponses = [];
+                    for (const call of calls) {
+                      if (call.name === 'kitsuQuickAction' && call.args && typeof call.args === 'object') {
+                        const actionRes = await executeAiQuickAction(
+                          call.args as unknown as AiQuickActionPayload
+                        ).catch(() => null);
+                        if (actionRes?.handled) {
+                          sendJson({ type: 'quick_action', quickAction: actionRes });
+                        }
+                        functionResponses.push({
+                          id: call.id,
+                          name: call.name,
+                          response: actionRes?.handled
+                            ? {
+                                ok: true,
+                                kind: actionRes.kind,
+                                summary: actionRes.replyText,
+                                task: actionRes.payload?.task
+                                  ? {
+                                      id: actionRes.payload.task.id,
+                                      title: actionRes.payload.task.title,
+                                      note: actionRes.payload.task.note,
+                                      due_at: actionRes.payload.task.due_at,
+                                      done: actionRes.payload.task.done,
+                                    }
+                                  : undefined,
+                                notes: actionRes.payload?.notes
+                                  ? actionRes.payload.notes.slice(0, 8).map((n) => ({
+                                      id: n.id,
+                                      content: n.content,
+                                      color: n.color,
+                                      pinned: n.pinned,
+                                    }))
+                                  : undefined,
+                              }
+                            : {
+                                ok: false,
+                                error: 'Missing required details. Ask the user for the exact title or details first.',
+                              },
+                        });
+                      } else {
+                        functionResponses.push({
+                          id: call.id,
+                          name: call.name,
+                          response: { ok: false, error: 'Unsupported tool call.' },
+                        });
+                      }
+                    }
+                    if (!closed && session === connectedSession && functionResponses.length > 0) {
+                      try {
+                        connectedSession.sendToolResponse({ functionResponses });
+                      } catch {
+                        // ignore send response after close
+                      }
+                    }
+                  })();
+                }
+
                 const sc = message.serverContent;
                 if (!sc) return;
 
@@ -420,12 +549,9 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                   const emotion = finalAssistant ? inferEmotionFromText(finalAssistant) : 'happy';
                   persistTurnIfAny();
                   const notifyTurnComplete = async () => {
-                    let quickAction: Awaited<ReturnType<typeof tryProcessQuickActionCommand>> = null;
-                    if (finalUser) {
-                      quickAction = await tryProcessQuickActionCommand(finalUser).catch(() => null);
-                      if (!quickAction && settings.pc_control?.enabled !== false) {
-                        await tryProcessChatPcCommand(finalUser).catch(() => null);
-                      }
+                    let pcAction: Awaited<ReturnType<typeof tryProcessChatPcCommand>> = null;
+                    if (finalUser && settings.pc_control?.enabled !== false) {
+                      pcAction = await tryProcessChatPcCommand(finalUser).catch(() => null);
                     }
                     sendJson({
                       type: 'turn_complete',
@@ -433,7 +559,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                       assistantText: finalAssistant,
                       emotion,
                       conversationId: activeConversationId,
-                      quickAction: quickAction || undefined,
+                      pcAction: pcAction || undefined,
                     });
                     sendJson({ type: 'state', state: 'listening' });
                   };

@@ -4,12 +4,15 @@ import {
   getSettings,
   getTaskById,
   listDueScheduledTasks,
+  listStickyNotes,
+  listTasks,
   updateTask,
 } from '../../../database/db.ts';
 import type { TodoTaskItem } from '../../types/kitsu.ts';
 import { runAIChatStream } from '../ai/providerAdapter.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { tryProcessChatPcCommand } from '../pcControl/bengaliIntentRouter.ts';
+import { buildCurrentDateTimeContext } from '../quickActions/aiQuickActionBridge.ts';
 
 function formatDueText(dueIso?: string | null): string {
   if (!dueIso) return '';
@@ -64,11 +67,26 @@ export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskIt
         skipAudit: true,
       });
 
+      const openTasksSnippet = listTasks()
+        .filter((t) => !t.done && t.id !== task.id)
+        .slice(0, 5)
+        .map((t) => `- ${t.title}${t.note ? ` (${t.note.slice(0, 60)})` : ''}`)
+        .join('\n');
+
+      const notesSnippet = listStickyNotes()
+        .slice(0, 4)
+        .map((n) => `- ${n.content.slice(0, 80)}`)
+        .join('\n');
+
+      const dateTimeContext = buildCurrentDateTimeContext();
+
       const prompt = [
         `A scheduled task has triggered for the user right now.`,
         `Task Title: ${task.title}`,
         task.note ? `Task Note / Instruction for Kitsu: ${task.note}` : '',
         task.due_at ? `Scheduled Time: ${formatDueText(task.due_at)}` : '',
+        openTasksSnippet ? `Other Open Tasks:\n${openTasksSnippet}` : '',
+        notesSnippet ? `Saved Sticky Notes:\n${notesSnippet}` : '',
         `Carry out the note/instruction helpfully in 2-4 concise sentences in the user's language (English, Bangla, or Banglish matching the task). Be practical and actionable.`,
       ]
         .filter(Boolean)
@@ -77,7 +95,13 @@ export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskIt
       const aiResult = await runAIChatStream({
         provider: candidate.config,
         apiKey: candidate.decryptedApiKey,
-        systemPrompt: `${settings.system_prompt}\n${builtMem.contextText ? `\nRelevant user context:\n${builtMem.contextText}` : ''}`,
+        systemPrompt: [
+          settings.system_prompt,
+          dateTimeContext,
+          builtMem.contextText ? `Relevant user context:\n${builtMem.contextText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         history: [],
         userMessage: prompt,
         allowModelFallback: true,

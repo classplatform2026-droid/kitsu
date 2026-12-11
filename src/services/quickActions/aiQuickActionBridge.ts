@@ -1,0 +1,852 @@
+import {
+  clearCompletedTasksDb,
+  createStickyNoteDb,
+  createTask,
+  deleteStickyNoteDb,
+  deleteTaskDb,
+  getOrderedFailoverChain,
+  getSettings,
+  listStickyNotes,
+  listTasks,
+  updateStickyNoteDb,
+  updateTask,
+} from '../../../database/db.ts';
+import type {
+  AiQuickActionPayload,
+  ChatMessage,
+  ClientTimeContext,
+  KitsuEmotion,
+  QuickActionCommandResult,
+  QuickActionToolId,
+  StickyNoteColor,
+  TimerPresetMode,
+} from '../../types/kitsu.ts';
+import { runAIChatStream } from '../ai/providerAdapter.ts';
+import { executeTaskWithKitsuAI } from '../tasks/taskScheduler.ts';
+
+const VALID_TIMER_MODES = new Set<TimerPresetMode>(['focus', 'break', 'short', 'custom']);
+const VALID_TOOL_TABS = new Set<QuickActionToolId>(['tasks', 'timer', 'stopwatch', 'notes', 'pc']);
+
+const FILLER_ONLY_TITLE_RX =
+  /^(?:(?:a|an|the|my|new|ekta|akta|kisu|kichu|one|task|to-?do|reminder|note)\s*)*(?:korte\s*hobe|kora\s*lagbe|korbo|hobe|lagbe|chai|dorkar|korbe|koro|dao|de|debo|dibo|add\s*koro|add\s*korte\s*hobe|create|করতে\s*হবে|করা\s*লাগবে|করব|করবো|হবে|লাগবে|চাই|দরকার|করো|দাও)+[.!?\s]*$/i;
+
+function isFillerOnlyText(text: string): boolean {
+  const cleaned = text.trim();
+  if (!cleaned) return true;
+  return FILLER_ONLY_TITLE_RX.test(cleaned);
+}
+
+export function normalizeNoteColor(rawColor?: string | null): StickyNoteColor | null {
+  if (!rawColor || typeof rawColor !== 'string') return null;
+  const c = rawColor.trim().toLowerCase();
+  if (!c) return null;
+  if (c === 'blue' || c === 'sky' || c === 'cyan' || c === 'নীল' || c === 'nil') return 'blue';
+  if (
+    c === 'amber' ||
+    c === 'yellow' ||
+    c === 'orange' ||
+    c === 'gold' ||
+    c === 'হলুদ' ||
+    c === 'কমলা' ||
+    c === 'holud'
+  ) {
+    return 'amber';
+  }
+  if (
+    c === 'emerald' ||
+    c === 'green' ||
+    c === 'mint' ||
+    c === 'teal' ||
+    c === 'সবুজ' ||
+    c === 'sobuj'
+  ) {
+    return 'emerald';
+  }
+  if (
+    c === 'rose' ||
+    c === 'red' ||
+    c === 'pink' ||
+    c === 'coral' ||
+    c === 'লাল' ||
+    c === 'গোলাপি' ||
+    c === 'lal'
+  ) {
+    return 'rose';
+  }
+  return null;
+}
+
+function formatOffsetLabel(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+}
+
+function formatClockSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatStopwatchMs(totalMs: number): string {
+  const safe = Math.max(0, Math.floor(totalMs));
+  const mins = Math.floor(safe / 60000);
+  const secs = Math.floor((safe % 60000) / 1000);
+  const centis = Math.floor((safe % 1000) / 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
+}
+
+export function normalizeDueIso(rawDue?: string | null): string | null {
+  if (!rawDue || typeof rawDue !== 'string') return null;
+  const trimmed = rawDue.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+export function buildCurrentDateTimeContext(clientTime?: Partial<ClientTimeContext> | null): string {
+  const now = new Date();
+  let timeZone = 'UTC';
+
+  if (clientTime?.timeZone && typeof clientTime.timeZone === 'string') {
+    try {
+      Intl.DateTimeFormat('en-US', { timeZone: clientTime.timeZone }).format(now);
+      timeZone = clientTime.timeZone;
+    } catch {
+      timeZone = 'UTC';
+    }
+  } else {
+    try {
+      timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      timeZone = 'UTC';
+    }
+  }
+
+  let formattedLocal = '';
+  let isoDateLocal = '';
+  let time24Local = '';
+  try {
+    formattedLocal = new Intl.DateTimeFormat('en-US', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+      timeZone,
+    }).format(now);
+
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone,
+    }).formatToParts(now);
+    const getPart = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+    isoDateLocal = `${getPart('year')}-${getPart('month')}-${getPart('day')}`;
+    const hourVal = getPart('hour') === '24' ? '00' : getPart('hour');
+    time24Local = `${hourVal}:${getPart('minute')}:${getPart('second')}`;
+  } catch {
+    formattedLocal = clientTime?.localDateTime || now.toISOString();
+    isoDateLocal = now.toISOString().slice(0, 10);
+    time24Local = now.toISOString().slice(11, 19);
+  }
+
+  const utcOffsetMinutes =
+    typeof clientTime?.utcOffsetMinutes === 'number' && Number.isFinite(clientTime.utcOffsetMinutes)
+      ? clientTime.utcOffsetMinutes
+      : -now.getTimezoneOffset();
+  const offsetStr = formatOffsetLabel(utcOffsetMinutes);
+  const localIsoWithOffset = `${isoDateLocal}T${time24Local}${offsetStr}`;
+
+  return [
+    'CURRENT TIME & DATE CONTEXT (ALWAYS REFERENCE FOR EVERY RESPONSE AND SCHEDULE):',
+    `- Local Date & Time: ${formattedLocal}`,
+    `- Local ISO Timestamp: ${localIsoWithOffset}`,
+    `- Time Zone: ${timeZone} (UTC${offsetStr})`,
+    `- UTC Timestamp: ${now.toISOString()}`,
+  ].join('\n');
+}
+
+export function buildQuickActionsStateContext(clientTime?: Partial<ClientTimeContext> | null): string {
+  const tasks = listTasks();
+  const notes = listStickyNotes();
+  const openTasks = tasks.filter((t) => !t.done).slice(0, 12);
+  const doneCount = tasks.filter((t) => t.done).length;
+  const topNotes = notes.slice(0, 10);
+
+  const taskLines =
+    openTasks.length > 0
+      ? openTasks
+          .map((t, i) => {
+            const parts = [`${i + 1}. [id:${t.id}] "${t.title}"`];
+            if (t.priority === 'high') parts.push('[high]');
+            if (t.due_at) parts.push(`due:${t.due_at}`);
+            if (t.note) parts.push(`note:"${t.note.slice(0, 70)}"`);
+            return parts.join(' ');
+          })
+          .join('\n')
+      : '(none)';
+
+  const noteLines =
+    topNotes.length > 0
+      ? topNotes
+          .map(
+            (n, i) =>
+              `${i + 1}. [id:${n.id},${n.color}${n.pinned ? ',pinned' : ''}] "${n.content.slice(0, 100)}"`
+          )
+          .join('\n')
+      : '(none)';
+
+  const wb = clientTime?.workbench;
+  const timerLine = wb?.timer
+    ? `Timer: ${wb.timer.status} (${wb.timer.label}, remaining ${formatClockSeconds(wb.timer.remainingSeconds)})`
+    : 'Timer: idle';
+  const stopwatchLine = wb?.stopwatch
+    ? `Stopwatch: ${wb.stopwatch.status} (elapsed ${formatStopwatchMs(wb.stopwatch.elapsedMs)}, laps: ${wb.stopwatch.lapCount})`
+    : 'Stopwatch: idle';
+
+  return [
+    `QUICK ACTIONS WORKBENCH STATE (Open Tasks: ${openTasks.length}, Completed: ${doneCount}, Sticky Notes: ${notes.length}):`,
+    `${timerLine} | ${stopwatchLine}`,
+    `Open Tasks:\n${taskLines}`,
+    `Sticky Notes:\n${noteLines}`,
+  ].join('\n');
+}
+
+export function buildQuickActionsPromptInstructions(): string {
+  return `QUICK ACTIONS & SCHEDULING COMMANDS (AI-FIRST WORKFLOW):
+- You control the user's Quick Actions Workbench: Tasks (with optional note & scheduled due_at ISO date/time), Sticky Notes, Pomodoro/Countdown Timer, Stopwatch, Floating Companion, and Tool Tabs.
+- IMPORTANT: Respond naturally as Kitsu FIRST. NEVER create a task or note unless the user clearly states concrete details (such as an actual task title or note text).
+- If the user only mentions intent without details (for example: "task add korte hobe", "amar ekta task add kora lagbe", "I need to add a task", "note add korbo"), DO NOT emit any [[action:...]] tag yet! Instead, reply warmly asking what task title or note text they want to save.
+- For clear control commands like Stopwatch ("stopwatch start/chalao/pause/thamao/resume/lap nao/reset/koto holo"), Timer ("5 min timer start/pause/reset"), or Note actions with a clear target/content ("note add/likho ...", "prothom note delete/pin/color green koro", "amar note gulo dekhao"), emit the [[action:...]] tag right away!
+- Append one or more action tags at the very end of your reply on a new line using this exact syntax:
+  [[action:{"type":"...","...":"..."}]]
+- Supported action JSON schemas:
+  1) Tasks:
+     - {"type":"task_add","title":"Clean task title","note":"Optional note or AI instruction","due_at":"YYYY-MM-DDTHH:mm:ss+HH:MM or null","priority":"normal|high"}
+       (Convert relative dates/times using CURRENT TIME & DATE CONTEXT above. Never put helper words like "korte hobe", "add koro", "task" inside "title".)
+     - {"type":"task_update","matchTitle":"existing title keyword","title":"optional new title","note":"optional new note","due_at":"optional ISO","priority":"normal|high"}
+     - {"type":"task_toggle","matchTitle":"keyword","done":true}
+     - {"type":"task_delete","matchTitle":"keyword"}
+     - {"type":"task_clear_done"}
+     - {"type":"task_run_ai","matchTitle":"keyword"}
+  2) Sticky Notes (matchContent can be a keyword, "first", "last", or leave empty for top note; use noteId if known):
+     - {"type":"note_add","content":"Note text","color":"blue|amber|emerald|rose"}
+     - {"type":"note_edit","noteId":"optional id","matchContent":"keyword or first/last","content":"New note text"}
+     - {"type":"note_pin","noteId":"optional id","matchContent":"keyword or first/last","pinned":true}
+     - {"type":"note_color","noteId":"optional id","matchContent":"keyword or first/last","color":"blue|amber|emerald|rose"}
+     - {"type":"note_delete","noteId":"optional id","matchContent":"keyword or first/last"}
+     - {"type":"note_clear"}
+     - {"type":"note_list"}
+  3) Timer:
+     - {"type":"timer_start","durationSeconds":600,"timerMode":"focus|break|short|custom","timerLabel":"10 Min Timer"}
+     - {"type":"timer_pause"} / {"type":"timer_resume"} / {"type":"timer_reset"} / {"type":"timer_status"} / {"type":"timer_sound","soundEnabled":true}
+  4) Stopwatch:
+     - {"type":"stopwatch_start"} (starts or resumes stopwatch)
+     - {"type":"stopwatch_pause"} (pauses/stops stopwatch)
+     - {"type":"stopwatch_lap"} (records a lap split)
+     - {"type":"stopwatch_reset"} (resets stopwatch & laps to 00:00.00)
+     - {"type":"stopwatch_status"} (shows/checks current stopwatch elapsed time & laps)
+  5) Floating Kitsu / Tabs:
+     - {"type":"floating_toggle","floatingVisible":true}
+     - {"type":"tab_switch","toolTab":"tasks|timer|stopwatch|notes|pc"}
+     - {"type":"pc_tab_open"}
+- Keep action tags hidden at the very end; never explain or mention [[action:...]] syntax in your visible reply.`;
+}
+
+function tokenizeWords(input: string): string[] {
+  return input
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+}
+
+function findMatchingTask(matchTitle?: string, taskId?: string) {
+  const tasks = listTasks();
+  if (tasks.length === 0) return undefined;
+  if (taskId) {
+    const byId = tasks.find((t) => t.id === taskId);
+    if (byId) return byId;
+  }
+  const q = (matchTitle || '').trim().toLowerCase();
+  if (q) {
+    const idxMatch = /^#?(\d+)$/.exec(q);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]) - 1;
+      if (idx >= 0 && idx < tasks.length) return tasks[idx];
+    }
+    if (/^(?:first|top|latest|newest|prothom|প্রথম|1st)$/.test(q)) {
+      return tasks.find((t) => !t.done) || tasks[0];
+    }
+    if (/^(?:last|oldest|shesh|শেষ)$/.test(q)) {
+      return tasks[tasks.length - 1];
+    }
+    if (/^(?:task|this\s*task|amar\s*task|my\s*task|টাস্ক)$/.test(q)) {
+      return tasks.find((t) => !t.done) || tasks[0];
+    }
+
+    const exactSub =
+      tasks.find((t) => !t.done && t.title.toLowerCase().includes(q)) ||
+      tasks.find((t) => t.title.toLowerCase().includes(q));
+    if (exactSub) return exactSub;
+
+    const qWords = tokenizeWords(q);
+    if (qWords.length > 0) {
+      let bestScore = 0;
+      let bestTask: (typeof tasks)[number] | undefined;
+      for (const t of tasks) {
+        const titleLower = t.title.toLowerCase();
+        let score = 0;
+        for (const w of qWords) {
+          if (titleLower.includes(w)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestTask = t;
+        }
+      }
+      if (bestTask && bestScore > 0) return bestTask;
+    }
+
+    if (tasks.length === 1) return tasks[0];
+    return undefined;
+  }
+  return tasks.find((t) => !t.done) || tasks[0];
+}
+
+function findMatchingNote(matchContent?: string, noteId?: string) {
+  const notes = listStickyNotes();
+  if (notes.length === 0) return undefined;
+  if (noteId) {
+    const byId = notes.find((n) => n.id === noteId);
+    if (byId) return byId;
+  }
+  const q = (matchContent || '').trim().toLowerCase();
+  if (q) {
+    const idxMatch = /^#?(\d+)$/.exec(q);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]) - 1;
+      if (idx >= 0 && idx < notes.length) return notes[idx];
+    }
+    if (/^(?:first|top|latest|newest|prothom|প্রথম|1st|latest\s*note|first\s*note)$/.test(q)) {
+      return notes[0];
+    }
+    if (/^(?:last|oldest|shesh|শেষ|last\s*note)$/.test(q)) {
+      return notes[notes.length - 1];
+    }
+    if (/^(?:note|this\s*note|amar\s*note|my\s*note|sticky\s*note|নোট|এই\s*নোট)$/.test(q)) {
+      return notes[0];
+    }
+
+    const exactSub = notes.find((n) => n.content.toLowerCase().includes(q));
+    if (exactSub) return exactSub;
+
+    const qWords = tokenizeWords(q);
+    if (qWords.length > 0) {
+      let bestScore = 0;
+      let bestNote: (typeof notes)[number] | undefined;
+      for (const n of notes) {
+        const contentLower = n.content.toLowerCase();
+        let score = 0;
+        for (const w of qWords) {
+          if (contentLower.includes(w)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestNote = n;
+        }
+      }
+      if (bestNote && bestScore > 0) return bestNote;
+    }
+
+    if (notes.length === 1) return notes[0];
+    return undefined;
+  }
+  return notes[0];
+}
+
+export async function executeAiQuickAction(
+  action: AiQuickActionPayload,
+  defaultReplyText = '',
+  emotion: KitsuEmotion = 'happy'
+): Promise<QuickActionCommandResult | null> {
+  if (!action || typeof action.type !== 'string') return null;
+
+  switch (action.type) {
+    case 'task_add': {
+      const rawTitle = typeof action.title === 'string' ? action.title.trim() : '';
+      const rawNote = typeof action.note === 'string' ? action.note.trim() : '';
+      if (!rawTitle || isFillerOnlyText(rawTitle)) {
+        return null;
+      }
+      const dueIso = normalizeDueIso(action.due_at);
+      const created = createTask({
+        title: rawTitle.slice(0, 220),
+        note: rawNote.slice(0, 1000),
+        due_at: dueIso,
+        priority: action.priority === 'high' ? 'high' : 'normal',
+        ai_action_status: dueIso ? 'scheduled' : 'none',
+      });
+      return {
+        handled: true,
+        kind: 'task_add',
+        toolTab: 'tasks',
+        replyText:
+          defaultReplyText ||
+          `টাস্ক যোগ করেছি: "${created.title}"${created.note ? ` · নোট: ${created.note}` : ''}`,
+        emotion,
+        payload: { task: created, tasks: listTasks() },
+      };
+    }
+
+    case 'task_update': {
+      const target = findMatchingTask(action.matchTitle, action.taskId);
+      if (!target) return null;
+      const patch: Parameters<typeof updateTask>[1] = {};
+      if (typeof action.title === 'string' && action.title.trim() && !isFillerOnlyText(action.title)) {
+        patch.title = action.title.trim().slice(0, 220);
+      }
+      if (typeof action.note === 'string') {
+        patch.note = action.note.trim().slice(0, 1000);
+      }
+      if (action.due_at !== undefined) {
+        const dueIso = action.due_at === null ? null : normalizeDueIso(action.due_at);
+        patch.due_at = dueIso;
+        patch.ai_action_status = dueIso && !target.done ? 'scheduled' : 'none';
+      }
+      if (action.priority === 'high' || action.priority === 'normal') {
+        patch.priority = action.priority;
+      }
+      if (typeof action.done === 'boolean') {
+        patch.done = action.done;
+      }
+      if (Object.keys(patch).length === 0) return null;
+      const updated = updateTask(target.id, patch);
+      return {
+        handled: true,
+        kind: 'task_update',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || `"${target.title}" টাস্কটি আপডেট করেছি।`,
+        emotion,
+        payload: { task: updated ?? target, tasks: listTasks() },
+      };
+    }
+
+    case 'task_toggle': {
+      const target = findMatchingTask(action.matchTitle, action.taskId);
+      if (!target) return null;
+      const nextDone = typeof action.done === 'boolean' ? action.done : !target.done;
+      const updated = updateTask(target.id, { done: nextDone });
+      return {
+        handled: true,
+        kind: 'task_toggle',
+        toolTab: 'tasks',
+        replyText:
+          defaultReplyText ||
+          (nextDone ? `"${target.title}" টাস্কটি সম্পন্ন করেছি।` : `"${target.title}" টাস্কটি আবার ওপেন করেছি।`),
+        emotion: nextDone ? 'excited' : emotion,
+        payload: { task: updated ?? target, tasks: listTasks() },
+      };
+    }
+
+    case 'task_delete': {
+      const target = findMatchingTask(action.matchTitle, action.taskId);
+      if (!target) return null;
+      deleteTaskDb(target.id);
+      return {
+        handled: true,
+        kind: 'task_delete',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || `"${target.title}" টাস্কটি মুছে দিয়েছি।`,
+        emotion,
+        payload: { task: target, tasks: listTasks() },
+      };
+    }
+
+    case 'task_clear_done': {
+      const deletedCount = clearCompletedTasksDb();
+      return {
+        handled: true,
+        kind: 'task_clear_done',
+        toolTab: 'tasks',
+        replyText:
+          defaultReplyText ||
+          (deletedCount > 0 ? `শেষ হওয়া ${deletedCount}টি টাস্ক ক্লিয়ার করেছি।` : 'কোনো সম্পন্ন টাস্ক নেই।'),
+        emotion,
+        payload: { tasks: listTasks() },
+      };
+    }
+
+    case 'task_list': {
+      return {
+        handled: true,
+        kind: 'task_list',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || 'টাস্ক লিস্ট দেখানো হলো।',
+        emotion,
+        payload: { tasks: listTasks() },
+      };
+    }
+
+    case 'task_run_ai': {
+      const target = findMatchingTask(action.matchTitle, action.taskId);
+      if (!target) return null;
+      const ran = await executeTaskWithKitsuAI(target.id);
+      return {
+        handled: true,
+        kind: 'task_run_ai',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || ran?.ai_result || `"${target.title}" টাস্কটি সম্পন্ন করেছি।`,
+        emotion,
+        payload: { task: ran ?? target, tasks: listTasks() },
+      };
+    }
+
+    case 'note_add': {
+      const content = typeof action.content === 'string' ? action.content.trim() : '';
+      if (!content || isFillerOnlyText(content)) return null;
+      const color = normalizeNoteColor(action.color) ?? 'blue';
+      const note = createStickyNoteDb({
+        content: content.slice(0, 1000),
+        color,
+        pinned: Boolean(action.pinned),
+      });
+      return {
+        handled: true,
+        kind: 'note_add',
+        toolTab: 'notes',
+        replyText: defaultReplyText || `Sticky Note সেভ করেছি: "${note.content}"`,
+        emotion,
+        payload: { note, notes: listStickyNotes() },
+      };
+    }
+
+    case 'note_edit': {
+      const target = findMatchingNote(action.matchContent, action.noteId);
+      const nextContent = typeof action.content === 'string' ? action.content.trim() : '';
+      if (!target || !nextContent || isFillerOnlyText(nextContent)) return null;
+      const nextColor = normalizeNoteColor(action.color);
+      const updated = updateStickyNoteDb(target.id, {
+        content: nextContent.slice(0, 1000),
+        ...(nextColor ? { color: nextColor } : {}),
+      });
+      return {
+        handled: true,
+        kind: 'note_edit',
+        toolTab: 'notes',
+        replyText: defaultReplyText || `নোট আপডেট করেছি: "${nextContent.slice(0, 60)}"`,
+        emotion,
+        payload: { note: updated ?? target, notes: listStickyNotes() },
+      };
+    }
+
+    case 'note_pin': {
+      const target = findMatchingNote(action.matchContent, action.noteId);
+      if (!target) return null;
+      const pinned = typeof action.pinned === 'boolean' ? action.pinned : !target.pinned;
+      const updated = updateStickyNoteDb(target.id, { pinned });
+      return {
+        handled: true,
+        kind: 'note_pin',
+        toolTab: 'notes',
+        replyText: defaultReplyText || (pinned ? 'নোটটি পিন করেছি।' : 'নোটটি আনপিন করেছি।'),
+        emotion,
+        payload: { note: updated ?? target, notes: listStickyNotes() },
+      };
+    }
+
+    case 'note_color': {
+      const target = findMatchingNote(action.matchContent, action.noteId);
+      const normalizedColor = normalizeNoteColor(action.color);
+      if (!target || !normalizedColor) return null;
+      const updated = updateStickyNoteDb(target.id, { color: normalizedColor });
+      return {
+        handled: true,
+        kind: 'note_color',
+        toolTab: 'notes',
+        replyText: defaultReplyText || `নোটের কালার ${normalizedColor} করেছি।`,
+        emotion,
+        payload: { note: updated ?? target, notes: listStickyNotes() },
+      };
+    }
+
+    case 'note_delete': {
+      const target = findMatchingNote(action.matchContent, action.noteId);
+      if (!target) return null;
+      deleteStickyNoteDb(target.id);
+      return {
+        handled: true,
+        kind: 'note_delete',
+        toolTab: 'notes',
+        replyText: defaultReplyText || 'নোটটি মুছে দিয়েছি।',
+        emotion,
+        payload: { note: target, notes: listStickyNotes() },
+      };
+    }
+
+    case 'note_clear': {
+      const existing = listStickyNotes();
+      for (const n of existing) {
+        deleteStickyNoteDb(n.id);
+      }
+      return {
+        handled: true,
+        kind: 'note_clear',
+        toolTab: 'notes',
+        replyText: defaultReplyText || 'সব Sticky Notes মুছে দিয়েছি।',
+        emotion,
+        payload: { notes: [] },
+      };
+    }
+
+    case 'note_list': {
+      const allNotes = listStickyNotes();
+      const summary =
+        allNotes.length > 0
+          ? allNotes
+              .slice(0, 4)
+              .map((n, i) => `${i + 1}) ${n.content}`)
+              .join(' · ')
+          : 'কোনো Sticky Note নেই।';
+      return {
+        handled: true,
+        kind: 'note_list',
+        toolTab: 'notes',
+        replyText: defaultReplyText || summary,
+        emotion,
+        payload: { notes: allNotes },
+      };
+    }
+
+    case 'timer_start': {
+      const secs =
+        typeof action.durationSeconds === 'number' && Number.isFinite(action.durationSeconds)
+          ? Math.max(5, Math.min(24 * 3600, Math.round(action.durationSeconds)))
+          : 25 * 60;
+      const mode = VALID_TIMER_MODES.has(action.timerMode as TimerPresetMode)
+        ? (action.timerMode as TimerPresetMode)
+        : secs === 1500
+          ? 'focus'
+          : secs === 300
+            ? 'break'
+            : 'custom';
+      const label =
+        typeof action.timerLabel === 'string' && action.timerLabel.trim()
+          ? action.timerLabel.trim().slice(0, 60)
+          : `${Math.max(1, Math.round(secs / 60))} Min Timer`;
+      return {
+        handled: true,
+        kind: 'timer_start',
+        toolTab: 'timer',
+        replyText: defaultReplyText || `${label} শুরু করেছি!`,
+        emotion,
+        payload: { durationSeconds: secs, timerMode: mode, timerLabel: label },
+      };
+    }
+
+    case 'timer_pause':
+    case 'timer_resume':
+    case 'timer_reset':
+    case 'timer_status':
+      return {
+        handled: true,
+        kind: action.type,
+        toolTab: 'timer',
+        replyText: defaultReplyText || 'টাইমার আপডেট করেছি।',
+        emotion,
+      };
+
+    case 'timer_sound':
+      return {
+        handled: true,
+        kind: 'timer_sound',
+        toolTab: 'timer',
+        replyText: defaultReplyText || 'টাইমার সাউন্ড আপডেট করেছি।',
+        emotion,
+        payload: {
+          soundEnabled: typeof action.soundEnabled === 'boolean' ? action.soundEnabled : undefined,
+        },
+      };
+
+    case 'stopwatch_start':
+    case 'stopwatch_pause':
+    case 'stopwatch_lap':
+    case 'stopwatch_reset':
+    case 'stopwatch_status':
+      return {
+        handled: true,
+        kind: action.type,
+        toolTab: 'stopwatch',
+        replyText:
+          defaultReplyText ||
+          (action.type === 'stopwatch_start'
+            ? 'স্টপওয়াচ চালু করেছি!'
+            : action.type === 'stopwatch_pause'
+              ? 'স্টপওয়াচ পজ করেছি।'
+              : action.type === 'stopwatch_lap'
+                ? 'ল্যাপ রেকর্ড করেছি!'
+                : action.type === 'stopwatch_reset'
+                  ? 'স্টপওয়াচ রিসেট করেছি।'
+                  : 'স্টপওয়াচ দেখানো হলো।'),
+        emotion,
+      };
+
+    case 'floating_toggle':
+      return {
+        handled: true,
+        kind: 'floating_toggle',
+        toolTab: 'pc',
+        replyText: defaultReplyText || 'Floating Kitsu টগল করেছি!',
+        emotion,
+        payload:
+          typeof action.floatingVisible === 'boolean'
+            ? { floatingVisible: action.floatingVisible }
+            : undefined,
+      };
+
+    case 'tab_switch': {
+      const toolTab = VALID_TOOL_TABS.has(action.toolTab as QuickActionToolId)
+        ? (action.toolTab as QuickActionToolId)
+        : 'tasks';
+      return {
+        handled: true,
+        kind: 'tab_switch',
+        toolTab,
+        replyText: defaultReplyText || `${toolTab} ট্যাব খুলে দিয়েছি।`,
+        emotion,
+      };
+    }
+
+    case 'pc_tab_open':
+      return {
+        handled: true,
+        kind: 'pc_tab_open',
+        toolTab: 'pc',
+        replyText: defaultReplyText || 'PC Control প্যানেল খুলে দিয়েছি!',
+        emotion,
+      };
+
+    default:
+      return null;
+  }
+}
+
+export async function executeAiQuickActionsBatch(
+  actions: AiQuickActionPayload[] | undefined,
+  defaultReplyText = '',
+  emotion: KitsuEmotion = 'happy'
+): Promise<QuickActionCommandResult[]> {
+  if (!Array.isArray(actions) || actions.length === 0) return [];
+  const results: QuickActionCommandResult[] = [];
+  for (const act of actions) {
+    const res = await executeAiQuickAction(act, defaultReplyText, emotion);
+    if (res) results.push(res);
+  }
+  return results;
+}
+
+export interface AiGuidedQuickCommandResponse {
+  handled: boolean;
+  aiAnswered: boolean;
+  replyText: string;
+  emotion: KitsuEmotion;
+  quickAction?: QuickActionCommandResult;
+  quickActions?: QuickActionCommandResult[];
+}
+
+export async function runAiGuidedQuickAction(params: {
+  text: string;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  clientTime?: Partial<ClientTimeContext> | null;
+}): Promise<AiGuidedQuickCommandResponse> {
+  const cleaned = params.text.trim();
+  const chain = getOrderedFailoverChain();
+  if (chain.length === 0) {
+    return {
+      handled: false,
+      aiAnswered: false,
+      replyText: 'AI provider configured নেই — আগে Settings থেকে Gemini বা AI key সেট করো।',
+      emotion: 'thinking',
+    };
+  }
+
+  const settings = getSettings();
+  const systemPrompt = [
+    settings.system_prompt,
+    buildCurrentDateTimeContext(params.clientTime),
+    buildQuickActionsStateContext(params.clientTime),
+    buildQuickActionsPromptInstructions(),
+    `VOICE QUICK ASSISTANT MODE: Answer concisely in 1-3 warm natural spoken sentences in the user's language (Bangladeshi Bengali, Banglish, or English) without Markdown formatting. Remember: never emit [[action:...]] for vague task/note intents without concrete text, but do emit [[action:...]] immediately for explicit stopwatch/timer controls or clear tasks/notes.`,
+  ].join('\n\n');
+
+  const nowIso = new Date().toISOString();
+  const historyMsgs: ChatMessage[] = (params.history || []).slice(-6).map((h, i) => ({
+    id: `qv-${i}`,
+    conversation_id: 'quick-voice',
+    role: h.role,
+    content: h.content,
+    emotion: 'neutral',
+    intent: null,
+    task_status: null,
+    provider_id: null,
+    model: null,
+    tokens_input: 0,
+    tokens_output: 0,
+    created_at: nowIso,
+  }));
+
+  let lastErr: unknown = null;
+  for (let i = 0; i < chain.length; i++) {
+    const candidate = chain[i];
+    try {
+      const aiRes = await runAIChatStream({
+        provider: candidate.config,
+        apiKey: candidate.decryptedApiKey,
+        systemPrompt,
+        history: historyMsgs,
+        userMessage: cleaned,
+        allowModelFallback: i === chain.length - 1,
+        callbacks: {
+          onDelta: () => {},
+          onEmotion: () => {},
+        },
+      });
+
+      const executed = await executeAiQuickActionsBatch(
+        aiRes.structured.suggested_actions,
+        aiRes.structured.reply,
+        aiRes.structured.emotion
+      );
+
+      return {
+        handled: executed.length > 0,
+        aiAnswered: true,
+        replyText: aiRes.structured.reply,
+        emotion: aiRes.structured.emotion,
+        quickAction: executed[0],
+        quickActions: executed,
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('AI quick assistant request failed.');
+}

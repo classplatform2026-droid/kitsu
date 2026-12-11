@@ -41,7 +41,13 @@ import {
   type PhoneMicStatus,
 } from '../services/voice/phoneMicBridge';
 import { speakText, stopSpeaking } from '../services/voice/voiceEngine';
-import { playTimerAlertChime, unlockTimerAudio } from '../utils/alertSound';
+import {
+  formatCountdownClock,
+  formatStopwatchClock,
+  playTimerAlertChime,
+  unlockTimerAudio,
+} from '../utils/alertSound';
+import { setClientWorkbenchSnapshot } from '../utils/clientTime';
 import type {
   AIProviderConfig,
   AppSettings,
@@ -54,6 +60,7 @@ import type {
   KitsuEmotion,
   MemoryItem,
   NavPage,
+  PcControlCommandResponse,
   QuickActionCommandResult,
   QuickActionToolId,
   SettingsHubTab,
@@ -217,7 +224,10 @@ interface KitsuContextValue {
   // Persistent Quick Actions Tools (Timer, Stopwatch, Sticky Notes)
   activeQuickActionTab: QuickActionToolId;
   setActiveQuickActionTab: (tab: QuickActionToolId) => void;
-  applyQuickActionCommand: (cmd: QuickActionCommandResult) => void;
+  applyQuickActionCommand: (cmd: QuickActionCommandResult) => string;
+  lastPcAction: PcControlCommandResponse | null;
+  lastPcActionAt: number;
+  notifyPcAction: (pc?: PcControlCommandResponse) => void;
   timerState: CountdownTimerState;
   selectTimerPreset: (mode: TimerPresetMode, durationSeconds: number, label: string) => void;
   startTimer: () => void;
@@ -407,6 +417,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     }
     return DEFAULT_STICKY_NOTES;
   });
+  const [lastPcAction, setLastPcAction] = useState<PcControlCommandResponse | null>(null);
+  const [lastPcActionAt, setLastPcActionAt] = useState(0);
   const [emotion, setEmotionState] = useState<KitsuEmotion>('happy');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isSynthesizingVoice, setIsSynthesizingVoice] = useState(false);
@@ -483,6 +495,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     | null
   >(null);
   const settingsRef = useRef(settings);
+  const characterPrefsRef = useRef(characterPrefs);
+  const prefsMutationSeqRef = useRef(0);
   const emotionRef = useRef(emotion);
   const pageRef = useRef(page);
   const toolsTabRef = useRef(toolsTab);
@@ -494,6 +508,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const phoneMicStreamRef = useRef<MediaStream | null>(null);
   const phoneMicMutedRef = useRef(phoneMicMuted);
   settingsRef.current = settings;
+  characterPrefsRef.current = characterPrefs;
   emotionRef.current = emotion;
   pageRef.current = page;
   toolsTabRef.current = toolsTab;
@@ -737,8 +752,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const updateCharacterPrefs = useCallback(
     async (updates: Partial<CharacterPreferences>) => {
-      const optimistic = { ...characterPrefs, ...updates };
-      setCharacterPrefs(optimistic);
+      const seq = ++prefsMutationSeqRef.current;
+      const optimistic = { ...characterPrefsRef.current, ...updates };
+      characterPrefsRef.current = optimistic;
+      setCharacterPrefs((prev) => ({ ...prev, ...updates }));
       await cacheWorkspaceSnapshot({ characterPrefs: optimistic });
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -749,14 +766,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const res = await api.updateCharacterPreferences(updates);
-        setCharacterPrefs(res.preferences);
-        await cacheWorkspaceSnapshot({ characterPrefs: res.preferences });
+        if (seq === prefsMutationSeqRef.current) {
+          characterPrefsRef.current = res.preferences;
+          setCharacterPrefs(res.preferences);
+          await cacheWorkspaceSnapshot({ characterPrefs: res.preferences });
+        }
       } catch {
         await enqueueOfflineMutation('characterPrefs', updates as Record<string, unknown>);
         await refreshPendingCount();
       }
     },
-    [characterPrefs, refreshPendingCount]
+    [refreshPendingCount]
   );
 
   const updateAppSettings = useCallback(
@@ -1048,6 +1068,38 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const timerSoundEnabledRef = useRef(timerState.soundEnabled);
   timerSoundEnabledRef.current = timerState.soundEnabled;
+  const timerStateRef = useRef(timerState);
+  timerStateRef.current = timerState;
+  const stopwatchStateRef = useRef(stopwatchState);
+  stopwatchStateRef.current = stopwatchState;
+
+  useEffect(() => {
+    setClientWorkbenchSnapshot({
+      timer: {
+        status: timerState.status,
+        remainingSeconds: timerState.remainingSeconds,
+        durationSeconds: timerState.durationSeconds,
+        targetEndMs: timerState.targetEndMs,
+        label: timerState.label,
+      },
+      stopwatch: {
+        status: stopwatchState.status,
+        elapsedMs: stopwatchState.elapsedMs,
+        startedAtMs: stopwatchState.startedAtMs,
+        lapCount: stopwatchState.laps.length,
+      },
+    });
+  }, [
+    timerState.status,
+    timerState.remainingSeconds,
+    timerState.durationSeconds,
+    timerState.targetEndMs,
+    timerState.label,
+    stopwatchState.status,
+    stopwatchState.elapsedMs,
+    stopwatchState.startedAtMs,
+    stopwatchState.laps.length,
+  ]);
 
   // Countdown Timer & Pomodoro tick loop (timestamp delta so navigation/throttling never drifts)
   useEffect(() => {
@@ -1308,13 +1360,55 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     setPage('chats');
   }, []);
 
+  const notifyPcAction = useCallback((pc?: PcControlCommandResponse) => {
+    if (pc) {
+      setLastPcAction(pc);
+    }
+    setLastPcActionAt(Date.now());
+  }, []);
+
   const applyQuickActionCommand = useCallback(
-    (cmd: QuickActionCommandResult) => {
-      if (!cmd.handled) return;
+    (cmd: QuickActionCommandResult): string => {
+      if (!cmd.handled) return cmd.replyText || '';
       setActiveQuickActionTab(cmd.toolTab);
       setEmotion(cmd.emotion || 'happy', { durationMs: 4200 });
 
       switch (cmd.kind) {
+        case 'tab_switch':
+          return cmd.replyText;
+        case 'timer_test_sound':
+          unlockTimerAudio();
+          playTimerAlertChime();
+          return cmd.replyText;
+        case 'timer_status': {
+          const ts = timerStateRef.current;
+          const rem =
+            ts.status === 'running' && ts.targetEndMs !== null
+              ? Math.max(0, Math.ceil((ts.targetEndMs - Date.now()) / 1000))
+              : ts.remainingSeconds;
+          if (ts.status === 'running') {
+            return `টাইমার চলছে (${ts.label}): ${formatCountdownClock(rem)} বাকি আছে।`;
+          }
+          if (ts.status === 'paused') {
+            return `টাইমার পজ করা আছে (${ts.label}): ${formatCountdownClock(rem)} বাকি।`;
+          }
+          if (ts.status === 'completed') {
+            return `${ts.label} টাইমার সম্পন্ন হয়েছে!`;
+          }
+          return `টাইমার প্রস্তুত (${ts.label}): ${formatCountdownClock(ts.durationSeconds)}।`;
+        }
+        case 'stopwatch_status': {
+          const sw = stopwatchStateRef.current;
+          const elapsed =
+            sw.status === 'running' && sw.startedAtMs !== null
+              ? Math.max(0, Date.now() - sw.startedAtMs)
+              : sw.elapsedMs;
+          const stateLabel =
+            sw.status === 'running' ? 'চলছে' : sw.status === 'paused' ? 'পজ করা' : 'প্রস্তুত';
+          return `স্টপওয়াচ ${stateLabel}: ${formatStopwatchClock(elapsed)}${
+            sw.laps.length > 0 ? ` · ${sw.laps.length}টি ল্যাপ` : ''
+          }।`;
+        }
         case 'timer_start': {
           unlockTimerAudio();
           const sec = Math.max(10, Math.min(8 * 3600, Math.round(cmd.payload?.durationSeconds ?? 25 * 60)));
@@ -1365,8 +1459,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           resetStopwatch();
           break;
         case 'task_add':
+        case 'task_update':
         case 'task_toggle':
         case 'task_delete':
+        case 'task_clear_done':
         case 'task_list':
         case 'task_run_ai':
           if (Array.isArray(cmd.payload?.tasks)) {
@@ -1378,11 +1474,16 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         case 'note_add':
+        case 'note_edit':
+        case 'note_color':
         case 'note_pin':
         case 'note_delete':
+        case 'note_clear':
         case 'note_list':
           if (Array.isArray(cmd.payload?.notes)) {
             setStickyNotes(cmd.payload.notes);
+          } else if (cmd.kind === 'note_clear') {
+            setStickyNotes([]);
           }
           break;
         case 'floating_toggle': {
@@ -1399,6 +1500,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           setPage('tools');
           break;
       }
+      return cmd.replyText;
     },
     [
       lapStopwatch,
@@ -1461,7 +1563,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     }, 3500);
     const interval = window.setInterval(() => {
       void checkDueTasksNow(false);
-    }, 15000);
+    }, 10000);
     const onFocus = () => {
       void checkDueTasksNow(false);
     };
@@ -1478,11 +1580,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const refreshUsageRef = useRef(refreshUsage);
   const recordInteractionRef = useRef(recordInteraction);
   const applyQuickActionCommandRef = useRef(applyQuickActionCommand);
+  const notifyPcActionRef = useRef(notifyPcAction);
   setEmotionRef.current = setEmotion;
   refreshConversationsRef.current = refreshConversations;
   refreshUsageRef.current = refreshUsage;
   recordInteractionRef.current = recordInteraction;
   applyQuickActionCommandRef.current = applyQuickActionCommand;
+  notifyPcActionRef.current = notifyPcAction;
 
   const ensureLiveSession = useCallback(() => {
     if (!liveSessionRef.current) {
@@ -1529,6 +1633,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         onQuickAction: (cmd) => {
           applyQuickActionCommandRef.current(cmd);
         },
+        onPcAction: (pc) => {
+          notifyPcActionRef.current(pc);
+        },
         interceptTranscript: async (transcript) => {
           // 1. Check active Mini Game handler first (zero LLM calls)
           if (gameVoiceHandlerRef.current) {
@@ -1572,25 +1679,12 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
               };
             }
           }
-          // 3. Quick Actions Workbench commands (Timer, Stopwatch, Tasks + Notes + Schedule, Sticky Notes)
-          try {
-            const qaRes = await api.runQuickActionCommand(transcript);
-            if (qaRes && qaRes.handled) {
-              applyQuickActionCommandRef.current(qaRes);
-              return {
-                handled: true,
-                replyText: qaRes.replyText,
-                emotion: qaRes.emotion,
-              };
-            }
-          } catch {
-            // ignore quick action lookup failures
-          }
-          // 4. PC Control voice commands (chatMode=true so normal conversation passes through cleanly)
+          // 3. PC Control voice commands (chatMode=true so normal conversation passes through cleanly)
           if (settingsRef.current.pc_control?.enabled !== false) {
             try {
               const pcRes = await api.tryPcCommand(transcript, 'voice');
               if (pcRes && pcRes.handled) {
+                notifyPcActionRef.current(pcRes);
                 return {
                   handled: true,
                   replyText: pcRes.bengaliResponse,
@@ -2035,6 +2129,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         activeQuickActionTab,
         setActiveQuickActionTab,
         applyQuickActionCommand,
+        lastPcAction,
+        lastPcActionAt,
+        notifyPcAction,
         timerState,
         selectTimerPreset,
         startTimer,

@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import type {
   AIProviderConfig,
+  AiQuickActionPayload,
   ChatMessage,
   KitsuEmotion,
   MemoryCategory,
@@ -63,7 +64,8 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "emotion": "one of: neutral, happy, excited, sad, angry, shy, sleepy, thinking, surprised, caring",
   "intent": "short snake_case intent label like general_chat, task_execution, coding_help, emotional_support, file_lookup",
   "task_status": "one of: idle, in_progress, completed, needs_confirmation",
-  "suggested_memory": null
+  "suggested_memory": null,
+  "actions": []
 }
 ${suggestionInstruction}`;
 }
@@ -92,6 +94,17 @@ FAST STREAMING FORMAT:
 - Begin your message with a single emotion tag from [neutral, happy, excited, sad, angry, shy, sleepy, thinking, surprised, caring], e.g. [[happy]] followed by a space, then write your natural Markdown response directly in the user's language (English, Bangla, or Banglish).${memRule}`;
 }
 
+function normalizeActionArray(raw: unknown): AiQuickActionPayload[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AiQuickActionPayload[] = [];
+  for (const item of raw) {
+    if (item && typeof item === 'object' && typeof (item as { type?: unknown }).type === 'string') {
+      out.push(item as AiQuickActionPayload);
+    }
+  }
+  return out;
+}
+
 export function parseStructuredResponse(rawText: string): StructuredAIResponse {
   const trimmed = rawText.trim();
   if (!trimmed) {
@@ -101,6 +114,7 @@ export function parseStructuredResponse(rawText: string): StructuredAIResponse {
       intent: 'general_chat',
       task_status: 'completed',
       suggested_memory: null,
+      suggested_actions: [],
     };
   }
 
@@ -132,12 +146,17 @@ export function parseStructuredResponse(rawText: string): StructuredAIResponse {
         }
       }
 
+      const inlineParsed = parseFastTaggedResponse(parsed.reply);
+      const jsonActions = normalizeActionArray(parsed.actions ?? parsed.suggested_actions);
+      const combinedActions = [...jsonActions, ...(inlineParsed.suggested_actions ?? [])];
+
       return {
-        reply: parsed.reply,
+        reply: inlineParsed.reply || parsed.reply.trim(),
         emotion: sanitizeEmotion(parsed.emotion),
         intent: typeof parsed.intent === 'string' ? parsed.intent.slice(0, 60) : 'general_chat',
         task_status: typeof parsed.task_status === 'string' ? parsed.task_status.slice(0, 40) : 'completed',
-        suggested_memory: suggestedMemory,
+        suggested_memory: suggestedMemory ?? inlineParsed.suggested_memory ?? null,
+        suggested_actions: combinedActions,
       };
     }
   } catch {
@@ -163,20 +182,30 @@ function extractFastStreamState(buffer: string): {
     return { emotion: null, visibleReply: '' };
   }
 
-  const memStartIdx = working.indexOf('[[memory:');
-  if (memStartIdx !== -1) {
-    working = working.slice(0, memStartIdx);
-  } else if (/\[\[m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?$/.test(working)) {
-    working = working.replace(/\[\[m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?$/, '');
+  // Strip complete hidden tags cleanly
+  working = working
+    .replace(/\[\[memory\s*:\s*\{[\s\S]*?\}\s*\]\]/gi, '')
+    .replace(/\[\[action\s*:\s*\{[\s\S]*?\}\s*\]\]/gi, '');
+
+  // Hide incomplete trailing [[memory:... or [[action:... tag while streaming
+  const partialTagMatch = /\[\[(?:memory|action)\s*:[\s\S]*$/i.exec(working);
+  if (partialTagMatch) {
+    working = working.slice(0, partialTagMatch.index);
+  } else {
+    working = working.replace(
+      /\[\[?(?:m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?|a(?:c(?:t(?:i(?:o(?:n:?)?)?)?)?)?)?$/i,
+      ''
+    );
   }
 
   return { emotion, visibleReply: working.trimEnd() };
 }
 
-function parseFastTaggedResponse(rawText: string): StructuredAIResponse {
+export function parseFastTaggedResponse(rawText: string): StructuredAIResponse {
   let working = rawText.trim();
   let emotion: KitsuEmotion = 'neutral';
   let suggestedMemory: StructuredAIResponse['suggested_memory'] = null;
+  const suggestedActions: AiQuickActionPayload[] = [];
 
   const emotionMatch = /^\[\[(?:emotion\s*:\s*)?([a-z_]+)\]\]\s*/i.exec(working);
   if (emotionMatch) {
@@ -184,11 +213,9 @@ function parseFastTaggedResponse(rawText: string): StructuredAIResponse {
     working = working.slice(emotionMatch[0].length);
   }
 
-  const memMatch = /\[\[memory\s*:\s*(\{[\s\S]*?\})\s*\]\]\s*$/i.exec(working);
-  if (memMatch) {
-    working = working.slice(0, memMatch.index).trimEnd();
+  working = working.replace(/\[\[memory\s*:\s*(\{[\s\S]*?\})\s*\]\]/gi, (_full, jsonBody: string) => {
     try {
-      const sm = JSON.parse(memMatch[1]) as Record<string, unknown>;
+      const sm = JSON.parse(jsonBody) as Record<string, unknown>;
       if (
         typeof sm.title === 'string' &&
         typeof sm.content === 'string' &&
@@ -205,16 +232,30 @@ function parseFastTaggedResponse(rawText: string): StructuredAIResponse {
         };
       }
     } catch {
-      // ignore malformed trailing memory JSON
+      // ignore malformed memory JSON
     }
-  }
+    return '';
+  });
+
+  working = working.replace(/\[\[action\s*:\s*(\{[\s\S]*?\})\s*\]\]/gi, (_full, jsonBody: string) => {
+    try {
+      const act = JSON.parse(jsonBody) as Record<string, unknown>;
+      if (act && typeof act.type === 'string' && act.type.trim()) {
+        suggestedActions.push(act as unknown as AiQuickActionPayload);
+      }
+    } catch {
+      // ignore malformed action JSON
+    }
+    return '';
+  });
 
   return {
     reply: working.trim(),
     emotion,
-    intent: 'general_chat',
+    intent: suggestedActions.length > 0 ? `quick:${suggestedActions[0].type}` : 'general_chat',
     task_status: 'completed',
     suggested_memory: suggestedMemory,
+    suggested_actions: suggestedActions,
   };
 }
 

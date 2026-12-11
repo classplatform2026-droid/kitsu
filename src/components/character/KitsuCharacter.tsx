@@ -318,9 +318,13 @@ export function KitsuCharacter({
   const shadowScaleX = isDragging ? [0.78] : floatY.length > 1 ? [1, 0.89, 1] : [1];
   const facingSign = isWalking && activityFacing === -1 ? -1 : 1;
 
+  const cursorClass = /\bcursor-/.test(className) ? '' : 'cursor-pointer';
+
   return (
     <motion.div
-      className={`relative inline-flex items-center justify-center select-none cursor-pointer ${className}`}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
+      className={`relative inline-flex items-center justify-center select-none ${cursorClass} ${className}`}
       style={{ width: baseWidth, height: baseWidth }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}

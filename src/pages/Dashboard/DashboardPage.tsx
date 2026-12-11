@@ -58,7 +58,7 @@ export function DashboardPage() {
     toggleTask,
     deleteTask,
     clearCompletedTasks,
-    applyQuickActionCommand,
+    notifyPcAction,
     floatingOverlayOpen,
     setFloatingOverlayOpen,
     liveVoiceState,
@@ -159,37 +159,21 @@ export function DashboardPage() {
       unlockAudioContext();
     }
 
-    // Check Quick Actions Workbench voice/text commands right on Dashboard
-    if (!cleaned.includes('Attached file (')) {
+    // Check PC Control commands only when explicit, otherwise let AI reply first
+    if (!cleaned.includes('Attached file (') && settings.pc_control?.enabled !== false) {
       try {
-        const qa = await api.runQuickActionCommand(cleaned);
-        if (qa && qa.handled) {
-          applyQuickActionCommand(qa);
-          setTemporaryManualReaction(qa.replyText, 5500);
-          setEmotion(qa.emotion || 'happy', { durationMs: 4200 });
-          if (shouldSpeak && qa.replyText) {
-            void speakMessage(qa.replyText, qa.emotion || 'happy');
+        const pc = await api.tryPcCommand(cleaned, 'chat');
+        if (pc && pc.handled && !pc.requiresConfirmation) {
+          notifyPcAction(pc);
+          setTemporaryManualReaction(pc.bengaliResponse, 5500);
+          setEmotion(pc.emotion || 'happy', { durationMs: 4200 });
+          if (shouldSpeak && pc.bengaliResponse) {
+            void speakMessage(pc.bengaliResponse, pc.emotion || 'happy');
           }
           return;
         }
       } catch {
-        // fall through to PC check or chat
-      }
-
-      if (settings.pc_control?.enabled !== false) {
-        try {
-          const pc = await api.tryPcCommand(cleaned, 'chat');
-          if (pc && pc.handled && !pc.requiresConfirmation) {
-            setTemporaryManualReaction(pc.bengaliResponse, 5500);
-            setEmotion(pc.emotion || 'happy', { durationMs: 4200 });
-            if (shouldSpeak && pc.bengaliResponse) {
-              void speakMessage(pc.bengaliResponse, pc.emotion || 'happy');
-            }
-            return;
-          }
-        } catch {
-          // fall through to chat
-        }
+        // fall through to chat
       }
     }
 

@@ -5,6 +5,7 @@ import type {
   BackupEntry,
   CharacterPreferences,
   ChatMessage,
+  ClientTimeContext,
   Conversation,
   KitsuEmotion,
   MemoryCategory,
@@ -563,10 +564,31 @@ export const api = {
       method: 'DELETE',
     }),
 
-  runQuickActionCommand: (text: string) =>
-    requestJson<QuickActionCommandResult | { handled: false }>('/api/quick-actions/command', {
+  runQuickActionCommand: (
+    text: string,
+    options?: {
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      clientTime?: ClientTimeContext;
+    }
+  ) =>
+    requestJson<
+      | (QuickActionCommandResult & {
+          aiAnswered?: boolean;
+          quickActions?: QuickActionCommandResult[];
+        })
+      | {
+          handled: false;
+          aiAnswered?: boolean;
+          replyText?: string;
+          emotion?: KitsuEmotion;
+        }
+    >('/api/quick-actions/command', {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        text,
+        history: options?.history,
+        clientTime: options?.clientTime,
+      }),
     }),
 };
 
@@ -590,6 +612,7 @@ export interface StreamChatCallbacks {
     failover_used?: boolean;
     pc_action?: PcControlCommandResponse;
     quick_action?: QuickActionCommandResult;
+    quick_actions?: QuickActionCommandResult[];
     suggested_memory?: {
       title: string;
       category: MemoryCategory;
