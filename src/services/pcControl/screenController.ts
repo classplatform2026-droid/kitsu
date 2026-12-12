@@ -196,7 +196,7 @@ export async function extractTextFromScreenshotLocal(filename: string): Promise<
 function buildVisionAssistInstruction(mode: ScreenAssistMode, question?: string, windowTitle?: string | null): string {
   const baseModePrompt: Record<ScreenAssistMode, string> = {
     explain:
-      'স্ক্রিনে যা দেখা যাচ্ছে তা পরিষ্কার ও সংক্ষেপে স্বাভাবিক বাংলাদেশি বাংলায় ব্যাখ্যা করো—কোন অ্যাপ/টাস্ক চলছে এবং পরবর্তী সেরা পদক্ষেপ কী হতে পারে বলো।',
+      'স্ক্রিনে কী আছে (ব্রাউজার, কোড এডিটর, পিডিএফ বা অন্য অ্যাপ) তা স্পষ্টভাবে স্বাভাবিক বাংলাদেশি বাংলায় ব্যাখ্যা করো। যদি কোনো প্রশ্ন, সমস্যা বা এরর দেখা যায়, সরাসরি সমাধান বা উত্তরও দিয়ে দাও।',
     fix_error:
       'স্ক্রিনে কোনো এরর, বাগ, ওয়ার্নিং বা সমস্যা থাকলে সেটি শনাক্ত করো এবং ঠিক করার সরাসরি ধাপগুলো বাংলায় (প্রয়োজনে ছোট কোড স্নিপেটসহ) বলো।',
     translate:

@@ -236,7 +236,7 @@ export function KitsuStageCard({
                   ? 'border-[#368BFF] bg-[#263C5B] text-[#E8F0FF]'
                   : 'border-[#343B48] bg-[#222630]/85 text-[#E8F0FF] hover:border-[#368BFF]/60'
               }`}
-              title="Let Kitsu see your screen and help"
+              title="Let Kitsu see your screen and help (Ctrl+Shift+K)"
             >
               <Monitor className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
               <span>{isScreenAssisting ? 'Reading...' : 'Screen Help'}</span>

@@ -1,12 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor, MessageSquare, X } from 'lucide-react';
+import {
+  Check,
+  ClipboardCopy,
+  ClipboardList,
+  MessageSquare,
+  Monitor,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   KitsuCharacter,
   type KitsuParticleBurst,
   type KitsuPetZone,
 } from './KitsuCharacter';
 import { useKitsu } from '../../store/KitsuContext';
-import type { KitsuEmotion } from '../../types/kitsu';
+import type {
+  ClipboardAssistMode,
+  KitsuEmotion,
+  ScreenAssistMode,
+} from '../../types/kitsu';
 
 interface FloatingCompanionProps {
   mode: 'overlay' | 'electron-window';
@@ -66,8 +78,15 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     handleProactiveAction,
     isScreenAssisting,
     lastScreenAssist,
+    lastHotkeyScreenFrame,
     clearLastScreenAssist,
     runScreenAssist,
+    clipboardPrompt,
+    clipboardAssistResult,
+    isClipboardAssisting,
+    runClipboardAssist,
+    dismissClipboardAssist,
+    copyClipboardResult,
     launchChatWithPrompt,
   } = useKitsu();
 
@@ -85,6 +104,8 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const [particleBurst, setParticleBurst] = useState<KitsuParticleBurst>('none');
   const [particleBurstKey, setParticleBurstKey] = useState(0);
   const [showAssistCard, setShowAssistCard] = useState(false);
+  const [activeCardKind, setActiveCardKind] = useState<'screen' | 'clipboard'>('screen');
+  const [copiedCardType, setCopiedCardType] = useState<'screen' | 'clipboard' | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const posRef = useRef(pos);
@@ -136,10 +157,23 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   }, []);
 
   useEffect(() => {
-    if (lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error)) {
+    if (isScreenAssisting || (lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error))) {
       setShowAssistCard(true);
+      setActiveCardKind('screen');
     }
-  }, [lastScreenAssist]);
+  }, [isScreenAssisting, lastScreenAssist]);
+
+  useEffect(() => {
+    if (isClipboardAssisting || clipboardPrompt || clipboardAssistResult) {
+      setActiveCardKind('clipboard');
+    }
+  }, [clipboardPrompt?.id, clipboardAssistResult, isClipboardAssisting]);
+
+  useEffect(() => {
+    if (!copiedCardType) return;
+    const t = window.setTimeout(() => setCopiedCardType(null), 1600);
+    return () => window.clearTimeout(t);
+  }, [copiedCardType]);
 
   useEffect(() => {
     return () => {
@@ -541,9 +575,41 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     mode === 'overlay' && pos.y < 110 ? 'top-full mt-1.5' : 'bottom-full mb-1.5';
 
   const activeScreenCard =
-    showAssistCard && lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error)
+    showAssistCard &&
+    (isScreenAssisting || (lastScreenAssist && (lastScreenAssist.ok || lastScreenAssist.error)))
       ? lastScreenAssist
       : null;
+  const hasScreenCard = Boolean(showAssistCard && (isScreenAssisting || activeScreenCard));
+  const hasClipboardCard = Boolean(isClipboardAssisting || clipboardPrompt || clipboardAssistResult);
+
+  const showingScreenCard = (activeCardKind === 'screen' && hasScreenCard) || (!hasClipboardCard && hasScreenCard);
+  const showingClipboardCard = !showingScreenCard && hasClipboardCard;
+  const hasAnyInteractiveCard = showingScreenCard || showingClipboardCard || Boolean(proactiveCheckIn);
+
+  useEffect(() => {
+    if (mode !== 'electron-window') return;
+    window.kitsuDesktop?.setCompanionCardOpen?.(hasAnyInteractiveCard);
+  }, [mode, hasAnyInteractiveCard]);
+
+  useEffect(() => {
+    if (mode !== 'electron-window') return;
+    return () => {
+      window.kitsuDesktop?.setCompanionCardOpen?.(false);
+    };
+  }, [mode]);
+
+  const triggerFloatingScreenMode = (nextMode: ScreenAssistMode) => {
+    if (lastHotkeyScreenFrame?.imageBase64) {
+      void runScreenAssist({
+        mode: nextMode,
+        source: 'browser',
+        imageBase64: lastHotkeyScreenFrame.imageBase64,
+        mimeType: lastHotkeyScreenFrame.mimeType,
+      });
+    } else {
+      void runScreenAssist({ mode: nextMode });
+    }
+  };
 
   return (
     <div
@@ -573,18 +639,151 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       onContextMenu={handleContextMenu}
     >
       <div className="relative group flex flex-col items-center">
-        {/* Interactive Screen-Help Result Card (highest priority when requested) */}
-        {activeScreenCard && !isDragging && (
+        {/* Interactive Smart Clipboard Helper Card */}
+        {showingClipboardCard && !isDragging && (
           <div
             data-kitsu-interactive-bubble="true"
+            data-kitsu-ignore-copy="true"
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className={`absolute left-1/2 -translate-x-1/2 w-[212px] rounded-xl border border-[#368BFF]/60 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
+            className={`absolute left-1/2 -translate-x-1/2 w-[268px] rounded-xl border border-[#368BFF]/65 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
           >
-            <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#2C3340]">
-              <span className="font-semibold text-[#5BA2FF] inline-flex items-center gap-1">
-                <Monitor className="h-3 w-3" />
-                Screen Help
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#2C3340]">
+              <span className="font-semibold text-[#5BA2FF] inline-flex items-center gap-1 truncate">
+                <ClipboardList className="h-3 w-3 shrink-0" />
+                <span>Smart Clipboard</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => dismissClipboardAssist()}
+                className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
+                title="Close"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {(clipboardPrompt?.preview || clipboardAssistResult?.sourceText) && (
+              <div className="mt-1.5 rounded border border-[#2C3340] bg-[#111318] px-2 py-1 text-[10px] text-[#929DAD] line-clamp-2">
+                {clipboardPrompt?.preview ||
+                  clipboardAssistResult?.sourceText.replace(/\s+/g, ' ').slice(0, 96)}
+              </div>
+            )}
+
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {(
+                [
+                  { mode: 'translate', label: 'অনুবাদ' },
+                  { mode: 'summarize', label: 'সারাংশ' },
+                  { mode: 'grammar', label: 'গ্রামার' },
+                  { mode: 'explain', label: 'ব্যাখ্যা' },
+                ] as Array<{ mode: ClipboardAssistMode; label: string }>
+              ).map((item) => {
+                const selected = clipboardAssistResult?.mode === item.mode && !isClipboardAssisting;
+                return (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    disabled={isClipboardAssisting}
+                    onClick={() => void runClipboardAssist(item.mode)}
+                    className={`rounded px-2 py-0.5 text-[10px] font-medium border cursor-pointer disabled:opacity-50 ${
+                      selected
+                        ? 'border-[#368BFF] bg-[#263C5B] text-[#E8F0FF]'
+                        : 'border-[#343B48] bg-[#222630] text-[#E8F0FF] hover:border-[#368BFF]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {(isClipboardAssisting || clipboardAssistResult) && (
+              <div className="mt-1.5 rounded border border-[#2C3340] bg-[#111318] p-2 max-h-28 overflow-y-auto leading-relaxed select-text">
+                {isClipboardAssisting ? (
+                  <span className="inline-flex items-center gap-1 text-[#929DAD]">
+                    <Sparkles className="h-3 w-3 text-[#5BA2FF] animate-pulse" />
+                    প্রসেস করছি...
+                  </span>
+                ) : clipboardAssistResult?.ok ? (
+                  <>
+                    <p className="whitespace-pre-wrap text-[#E8F0FF]">
+                      {clipboardAssistResult.resultText}
+                    </p>
+                    {clipboardAssistResult.note && (
+                      <p className="mt-1 border-t border-[#2C3340] pt-1 text-[10px] text-[#929DAD]">
+                        {clipboardAssistResult.note}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-[#F06D78]">{clipboardAssistResult?.error}</p>
+                )}
+              </div>
+            )}
+
+            {!isClipboardAssisting && clipboardAssistResult?.ok && (
+              <div className="mt-2 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyClipboardResult(clipboardAssistResult.resultText).then(() => {
+                      setCopiedCardType('clipboard');
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#343B48] bg-[#222630] px-2 py-0.5 text-[10px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  {copiedCardType === 'clipboard' ? (
+                    <>
+                      <Check className="h-2.5 w-2.5 text-[#42C98A]" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardCopy className="h-2.5 w-2.5 text-[#5BA2FF]" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snippet = clipboardAssistResult.resultText.slice(0, 260);
+                    const prompt = `ক্লিপবোর্ডের এই ফলাফল নিয়ে আরও একটু সাহায্য করো: ${snippet}`;
+                    dismissClipboardAssist();
+                    if (mode === 'electron-window') {
+                      if (window.kitsuDesktop?.openMainChatWithPrompt) {
+                        window.kitsuDesktop.openMainChatWithPrompt(prompt);
+                      } else {
+                        window.kitsuDesktop?.openMainChat?.();
+                      }
+                    } else {
+                      launchChatWithPrompt(prompt);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-[#368BFF] px-2 py-0.5 text-[10px] font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <MessageSquare className="h-2.5 w-2.5" />
+                  <span>Chat</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Interactive Screen-Help Result Card (Ctrl+Shift+K) */}
+        {showingScreenCard && !isDragging && (
+          <div
+            data-kitsu-interactive-bubble="true"
+            data-kitsu-ignore-copy="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute left-1/2 -translate-x-1/2 w-[268px] rounded-xl border border-[#368BFF]/65 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#2C3340]">
+              <span className="font-semibold text-[#5BA2FF] inline-flex items-center gap-1 truncate">
+                <Monitor className="h-3 w-3 shrink-0" />
+                <span>Screen Help · Ctrl+Shift+K</span>
               </span>
               <button
                 type="button"
@@ -592,17 +791,69 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
                   setShowAssistCard(false);
                   clearLastScreenAssist();
                 }}
-                className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
                 title="Close"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <p className="mt-1.5 max-h-24 overflow-y-auto leading-relaxed text-[#E8F0FF]/95">
-              {activeScreenCard.ok ? activeScreenCard.answer : activeScreenCard.error}
-            </p>
-            {activeScreenCard.ok && (
+
+            <div className="mt-1.5 flex items-center gap-1">
+              {(
+                [
+                  { mode: 'explain', label: 'ব্যাখ্যা/সমাধান' },
+                  { mode: 'fix_error', label: 'Fix Error' },
+                  { mode: 'translate', label: 'Translate' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.mode}
+                  type="button"
+                  disabled={isScreenAssisting}
+                  onClick={() => triggerFloatingScreenMode(item.mode)}
+                  className="flex-1 rounded border border-[#343B48] bg-[#222630] px-1.5 py-0.5 text-[10px] font-medium text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-1.5 rounded border border-[#2C3340] bg-[#111318] p-2 max-h-32 overflow-y-auto leading-relaxed text-[#E8F0FF]/95 select-text">
+              {isScreenAssisting ? (
+                <span className="inline-flex items-center gap-1 text-[#929DAD]">
+                  <Sparkles className="h-3 w-3 text-[#5BA2FF] animate-pulse" />
+                  স্ক্রিন দেখে ব্যাখ্যা করছি...
+                </span>
+              ) : (
+                <p className="whitespace-pre-wrap">
+                  {activeScreenCard?.ok ? activeScreenCard.answer : activeScreenCard?.error}
+                </p>
+              )}
+            </div>
+
+            {!isScreenAssisting && activeScreenCard?.ok && (
               <div className="mt-2 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyClipboardResult(activeScreenCard.answer).then(() => {
+                      setCopiedCardType('screen');
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#343B48] bg-[#222630] px-2 py-0.5 text-[10px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  {copiedCardType === 'screen' ? (
+                    <>
+                      <Check className="h-2.5 w-2.5 text-[#42C98A]" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardCopy className="h-2.5 w-2.5 text-[#5BA2FF]" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -630,7 +881,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         )}
 
         {/* Interactive Proactive Check-In Bubble */}
-        {!activeScreenCard && proactiveCheckIn && !isDragging && (
+        {!showingScreenCard && !showingClipboardCard && proactiveCheckIn && !isDragging && (
           <div
             data-kitsu-interactive-bubble="true"
             onPointerDown={(e) => e.stopPropagation()}
@@ -668,7 +919,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         )}
 
         {/* Lightweight Transient Speech Bubble */}
-        {!activeScreenCard && !proactiveCheckIn && bubbleText && (
+        {!showingScreenCard && !showingClipboardCard && !proactiveCheckIn && bubbleText && (
           <div
             className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${bubblePlacementClass}`}
           >

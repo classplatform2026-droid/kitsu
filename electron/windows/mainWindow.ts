@@ -33,6 +33,18 @@ export function createMainWindow(params: {
     return { action: 'deny' };
   });
 
+  let retriedLoad = false;
+  win.webContents.on('did-fail-load', (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && !retriedLoad && errorCode !== -3 && validatedURL.startsWith('http://127.0.0.1')) {
+      retriedLoad = true;
+      setTimeout(() => {
+        if (!win.isDestroyed()) {
+          void win.loadURL(params.appUrl);
+        }
+      }, 450);
+    }
+  });
+
   void win.loadURL(params.appUrl);
 
   win.on('close', (event) => {

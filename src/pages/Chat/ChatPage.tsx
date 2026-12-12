@@ -118,6 +118,8 @@ export function ChatPage() {
   }, [setUserConversationBusy]);
 
   useEffect(() => {
+    setMemoriesUsed([]);
+    setSuggestedMemory(null);
     if (!activeConversationId) {
       setMessages([]);
       return;
@@ -301,6 +303,8 @@ export function ChatPage() {
     stopVoicePlayback();
     setErrorMsg(null);
     setFailoverNotice(null);
+    setMemoriesUsed([]);
+    setSuggestedMemory(null);
     const controller = new AbortController();
     abortRef.current = controller;
     setIsStreaming(true);
@@ -389,6 +393,7 @@ export function ChatPage() {
     setMessages([]);
     setConfirmClear(false);
     setSuggestedMemory(null);
+    setMemoriesUsed([]);
     await refreshConversations();
   };
 
@@ -400,14 +405,19 @@ export function ChatPage() {
 
   const handleSaveSuggestedMemory = async () => {
     if (!suggestedMemory) return;
-    await api.createMemory({
-      title: suggestedMemory.title,
-      category: suggestedMemory.category,
-      content: suggestedMemory.content,
-      source_conversation_id: activeConversationId,
-    });
-    setSuggestedMemory(null);
-    await refreshMemories();
+    try {
+      await api.createMemory({
+        title: suggestedMemory.title,
+        category: suggestedMemory.category,
+        content: suggestedMemory.content,
+        source_conversation_id: activeConversationId,
+        merge_slot: true,
+      });
+      setSuggestedMemory(null);
+      await refreshMemories();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save suggested memory.');
+    }
   };
 
   const handleConfirmChatPcAction = async (
@@ -1046,7 +1056,7 @@ export function ChatPage() {
       </div>
 
       {/* Right Companion Side Panel */}
-      <aside className="hidden xl:flex w-72 shrink-0 flex-col gap-4">
+      <aside className="hidden xl:flex w-72 shrink-0 flex-col gap-4 self-start xl:sticky xl:top-0">
         <div className="flex flex-col items-center rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 text-center">
           <KitsuCharacter
             emotion={emotion}
@@ -1063,8 +1073,8 @@ export function ChatPage() {
           </div>
         </div>
 
-        <div className="flex-1 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 overflow-y-auto">
-          <div className="flex items-center justify-between border-b border-[#2C3340] pb-2.5">
+        <div className="flex flex-col rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 max-h-64">
+          <div className="flex items-center justify-between border-b border-[#2C3340] pb-2.5 shrink-0">
             <h3 className="text-xs font-semibold text-[#E8F0FF]">Memories Referenced</h3>
             <span className="text-xs text-[#8F9BAD] tabular-nums">{memoriesUsed.length}</span>
           </div>
@@ -1073,7 +1083,7 @@ export function ChatPage() {
               Relevant saved memories appear here when used to personalize Kitsu&apos;s answer.
             </p>
           ) : (
-            <ul className="mt-2 divide-y divide-[#2C3340]">
+            <ul className="mt-2 divide-y divide-[#2C3340] overflow-y-auto pr-1 min-h-0">
               {memoriesUsed.map((m) => (
                 <li key={m.id} className="py-2.5">
                   <div className="text-xs font-medium text-[#E8F0FF]">{m.title}</div>

@@ -22,7 +22,10 @@ const PII_PATTERNS: Array<{ rx: RegExp; label: string }> = [
   { rx: /\b(?:\d[ -]*?){13,16}\b/, label: 'Payment card or bank account number' },
   { rx: /\b\d{3}-\d{2}-\d{4}\b/, label: 'National/SSN identifier' },
   { rx: /\b(?:nid|passport)\s*(?:no|number|#|:|is)?\s*[A-Z0-9-]{6,}\b/i, label: 'Government ID number' },
-  { rx: /\b(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{3,4}\)?[\s-]?)\d{3,4}[\s-]?\d{4}\b/, label: 'Phone number' },
+  {
+    rx: /(?:\+\d{1,3}[\s.-]?\d{6,12}|\b(?:\+88)?01[3-9]\d{8}\b|\b(?:\(\d{3,4}\)|\d{3,4})[\s.-]\d{3,4}[\s.-]\d{4}\b|(?:phone|mobile|cell|whatsapp|contact)\s*(?:no|number|#|:|is)?\s*\+?\d[\d\s-]{6,14}\d)/i,
+    label: 'Phone number',
+  },
   { rx: /\b(?:my\s+)?(?:home\s+address|street\s+address)\s*(?:is|:)\s*.{6,}/i, label: 'Home address' },
   { rx: /\b(?:medical\s+diagnosis|prescription|blood\s+pressure|diabetes)\b/i, label: 'Health/medical context' },
 ];

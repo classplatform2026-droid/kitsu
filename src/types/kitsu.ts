@@ -472,6 +472,8 @@ export interface AppSettings {
   auto_suggest_memory: boolean;
   memory_context_budget?: number;
   auto_failover: boolean;
+  smart_clipboard_enabled?: boolean;
+  screen_hotkey_enabled?: boolean;
   voice: VoiceSettingsState;
   approved_folders: string[];
   pc_control?: PcControlSettings;
@@ -677,3 +679,34 @@ export interface ScreenAssistResponse {
   error?: string;
 }
 
+export type ClipboardAssistMode = 'translate' | 'summarize' | 'grammar' | 'explain';
+
+export type ClipboardTextKind = 'code' | 'error' | 'bengali' | 'english' | 'text';
+
+export interface ClipboardPromptPayload {
+  id: string;
+  text: string;
+  preview: string;
+  kind: ClipboardTextKind;
+  copiedAt: number;
+  source?: 'desktop' | 'browser';
+}
+
+export interface ClipboardAssistRequest {
+  text: string;
+  mode: ClipboardAssistMode;
+  targetLang?: string;
+}
+
+export interface ClipboardAssistResponse {
+  ok: boolean;
+  mode: ClipboardAssistMode;
+  sourceText: string;
+  resultText: string;
+  note?: string;
+  emotion: KitsuEmotion;
+  model?: string;
+  tokensInput?: number;
+  tokensOutput?: number;
+  error?: string;
+}

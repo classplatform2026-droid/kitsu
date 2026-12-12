@@ -9,16 +9,26 @@ export function clampCompanionSize(size: number): number {
   return Math.max(MIN_COMPANION_SIZE, Math.min(MAX_COMPANION_SIZE, Math.round(size)));
 }
 
-export function getCompanionWindowDimensions(characterSize: number): {
+export function getCompanionWindowDimensions(
+  characterSize: number,
+  expanded = false
+): {
   size: number;
   width: number;
   height: number;
 } {
   const safeSize = clampCompanionSize(characterSize);
-  // Extra width & top headroom prevent clipping ears, tail, sparkles, proactive bubbles, and quick buttons
-  const width = Math.max(220, safeSize + 76);
-  const height = Math.max(248, safeSize + 128);
+  // Extra width & top headroom prevent clipping ears, tail, sparkles, proactive bubbles, and interactive cards
+  const width = expanded ? Math.max(308, safeSize + 116) : Math.max(220, safeSize + 76);
+  const height = expanded ? Math.max(430, safeSize + 256) : Math.max(248, safeSize + 128);
   return { size: safeSize, width, height };
+}
+
+const programmaticMoveUntil = new WeakMap<BrowserWindow, number>();
+
+export function isProgrammaticWindowAdjust(win: BrowserWindow): boolean {
+  const until = programmaticMoveUntil.get(win) ?? 0;
+  return Date.now() < until;
 }
 
 export function clampBoundsToWorkArea(
@@ -75,16 +85,18 @@ export function moveCompanionWindow(
 
 export function resizeCompanionWindow(
   win: BrowserWindow,
-  characterSize: number
+  characterSize: number,
+  expanded = false
 ): { x: number; y: number; width: number; height: number; size: number } | null {
   if (win.isDestroyed()) return null;
-  const { size, width: nextW, height: nextH } = getCompanionWindowDimensions(characterSize);
+  const { size, width: nextW, height: nextH } = getCompanionWindowDimensions(characterSize, expanded);
   const current = win.getBounds();
 
   const centeredX = current.x + (current.width - nextW) / 2;
-  const centeredY = current.y + (current.height - nextH) / 2;
-  const clamped = clampBoundsToWorkArea(centeredX, centeredY, nextW, nextH);
+  const bottomAnchoredY = current.y + current.height - nextH;
+  const clamped = clampBoundsToWorkArea(centeredX, bottomAnchoredY, nextW, nextH);
 
+  programmaticMoveUntil.set(win, Date.now() + 250);
   // On Windows, non-resizable frameless windows ignore setSize/setBounds unless toggled temporarily
   const wasResizable = win.isResizable();
   if (!wasResizable) win.setResizable(true);
@@ -94,6 +106,31 @@ export function resizeCompanionWindow(
   win.setResizable(false);
 
   return { ...clamped, size };
+}
+
+export function setCompanionCardExpanded(
+  win: BrowserWindow,
+  expanded: boolean,
+  characterSize: number
+): { x: number; y: number; width: number; height: number } | null {
+  if (win.isDestroyed()) return null;
+  const { width: nextW, height: nextH } = getCompanionWindowDimensions(characterSize, expanded);
+  const current = win.getBounds();
+  if (current.width === nextW && current.height === nextH) return current;
+
+  const centeredX = current.x + (current.width - nextW) / 2;
+  const bottomAnchoredY = current.y + current.height - nextH;
+  const clamped = clampBoundsToWorkArea(centeredX, bottomAnchoredY, nextW, nextH);
+
+  programmaticMoveUntil.set(win, Date.now() + 250);
+  const wasResizable = win.isResizable();
+  if (!wasResizable) win.setResizable(true);
+  win.setMinimumSize(nextW, nextH);
+  win.setMaximumSize(nextW, nextH);
+  win.setBounds(clamped);
+  win.setResizable(false);
+
+  return clamped;
 }
 
 export function createCompanionWindow(params: {
@@ -167,10 +204,22 @@ export function createCompanionWindow(params: {
     ? params.appUrl
     : `${params.appUrl.replace(/\/+$/, '')}/#companion`;
 
+  let retriedLoad = false;
+  win.webContents.on('did-fail-load', (_event, errorCode, _errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && !retriedLoad && errorCode !== -3 && validatedURL.startsWith('http://127.0.0.1')) {
+      retriedLoad = true;
+      setTimeout(() => {
+        if (!win.isDestroyed()) {
+          void win.loadURL(companionUrl);
+        }
+      }, 450);
+    }
+  });
+
   void win.loadURL(companionUrl);
 
   win.on('moved', () => {
-    if (win.isDestroyed()) return;
+    if (win.isDestroyed() || isProgrammaticWindowAdjust(win)) return;
     const bounds = win.getBounds();
     params.onMoveEnd(bounds.x, bounds.y);
   });

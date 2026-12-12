@@ -1786,16 +1786,18 @@ export function QuickActionsWorkbench({
             )}
 
             <div className="flex flex-col gap-1.5 pt-0.5">
-              <button
-                type="button"
-                onClick={onToggleFloating}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240]/60 px-3 py-1.5 font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
-              >
-                <PictureInPicture2 className="h-3.5 w-3.5 text-[#5BA2FF]" />
-                <span>
-                  {floatingOverlayOpen ? 'Hide Floating Companion' : 'Show Floating Companion'}
-                </span>
-              </button>
+              {typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron) && (
+                <button
+                  type="button"
+                  onClick={onToggleFloating}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240]/60 px-3 py-1.5 font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <PictureInPicture2 className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                  <span>
+                    {floatingOverlayOpen ? 'Hide Floating Companion' : 'Show Floating Companion'}
+                  </span>
+                </button>
+              )}
               {onOpenPcControl && (
                 <button
                   type="button"

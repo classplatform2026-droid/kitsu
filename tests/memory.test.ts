@@ -7,12 +7,21 @@ import { after, before, describe, it } from 'node:test';
 const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitsu-memory-test-'));
 process.env.KITSU_DATA_DIR = testDataDir;
 
-const { closeDb, createConversation, createMemory, getDb, listMemories } = await import(
-  '../database/db.ts'
-);
+const {
+  closeDb,
+  createConversation,
+  createMemory,
+  getDb,
+  listMemories,
+  listMemoryTopics,
+  searchMemoriesFts,
+  updateMemory,
+  updateMemoryPermission,
+} = await import('../database/db.ts');
 const {
   extractDeterministicCandidates,
   runLocalMemoryPipeline,
+  saveOrMergeCandidate,
 } = await import('../src/services/memory/memoryPipeline.ts');
 const { MemoryContextBuilder } = await import('../src/services/memory/MemoryContextBuilder.ts');
 const { runIncrementalConsolidation } = await import('../src/services/memory/memoryConsolidator.ts');
@@ -219,5 +228,141 @@ describe('Kitsu Low-Cost Preference Memory System', () => {
     assert.equal(colorRows.length, 1);
     assert.match(colorRows[0].content, /electric blue color/i);
     assert.match(colorRows[0].content, /matte black/i);
+  });
+
+  it('handles mixed like+dislike clauses, question guards, Banglish locations, and non-duplicate names', () => {
+    const mixed = extractDeterministicCandidates(
+      'I love mango juice, but I hate espresso. Do you remember that I live in Rajshahi?',
+      'happy'
+    );
+    const foodLike = mixed.candidates.find((c) => c.title === 'Likes: Food & Drink');
+    const dislike = mixed.candidates.find((c) => c.title === 'Dislikes & Avoid');
+    const remembered = mixed.candidates.find((c) => c.title === 'Remembered Note');
+    const profile = mixed.candidates.find((c) => c.title === 'Profile');
+
+    assert.ok(foodLike && /mango juice/i.test(foodLike.content));
+    assert.ok(dislike && /espresso/i.test(dislike.content));
+    assert.equal(remembered, undefined, 'Questions must not trigger Remembered Note');
+    assert.equal(profile, undefined, 'Questions must not trigger Profile location');
+
+    const banglish = extractDeterministicCandidates(
+      'Remember my name is Tariq. Ami Mirpur e thaki.',
+      'neutral'
+    );
+    assert.equal(banglish.candidates.filter((c) => c.title === 'User Name').length, 1);
+    assert.equal(banglish.candidates.filter((c) => c.title === 'Remembered Note').length, 0);
+    const mirpur = banglish.candidates.find((c) => c.title === 'Profile');
+    assert.ok(mirpur && /From: Mirpur/i.test(mirpur.content));
+  });
+
+  it('preserves Bengali combining marks in FTS5 search and respects sensitive_pii approval vs hard-block', () => {
+    createMemory({
+      category: 'user_preferences',
+      memory_type: 'personal',
+      title: 'Bangla Meal',
+      content: 'বিরিয়ানি এবং চিকেন চাপ খুব পছন্দ',
+      tags: 'food,bangla',
+    });
+
+    const ftsHits = searchMemoriesFts('বিরিয়ানি সম্পর্কে বলো', 5);
+    assert.ok(ftsHits.some((h) => h.content.includes('বিরিয়ানি')), 'Expected FTS5 match on Bengali combining marks');
+
+    const piiSave = saveOrMergeCandidate(
+      {
+        title: 'Emergency Contact',
+        content: 'My phone number is 01712345678',
+        category: 'user_approved',
+        memoryType: 'long_term',
+        importance: 8,
+        confidence: 0.9,
+        topic: 'profile',
+        tags: 'contact',
+        emotionalValence: 'neutral',
+      },
+      convId
+    );
+    assert.equal(piiSave.action, 'saved');
+    assert.ok(piiSave.memory);
+    assert.equal(piiSave.memory.is_sensitive, 1);
+    assert.equal(piiSave.memory.consent_status, 'pending');
+
+    // Pending PII must not be retrieved
+    const beforeApproval = MemoryContextBuilder.build({
+      query: 'What is my phone number 01712345678?',
+      conversationId: convId,
+      memoryEnabled: true,
+      defaultBudgetTokens: 240,
+    });
+    assert.doesNotMatch(beforeApproval.contextText, /01712345678/);
+
+    // Explicit approval makes PII retrievable when requires_confirmation is active
+    updateMemory(piiSave.memory.id, { consent_status: 'approved' });
+    const afterApproval = MemoryContextBuilder.build({
+      query: 'What is my phone number 01712345678?',
+      conversationId: convId,
+      memoryEnabled: true,
+      defaultBudgetTokens: 240,
+    });
+    assert.match(afterApproval.contextText, /01712345678/);
+
+    // Hard-block (allowed=0, requires_confirmation=0) hides approved PII and blocks new PII
+    updateMemoryPermission('sensitive_pii', { allowed: false, requires_confirmation: false });
+    const afterHardBlock = MemoryContextBuilder.build({
+      query: 'What is my phone number 01712345678?',
+      conversationId: convId,
+      memoryEnabled: true,
+      defaultBudgetTokens: 240,
+    });
+    assert.doesNotMatch(afterHardBlock.contextText, /01712345678/);
+
+    const blockedSave = saveOrMergeCandidate(
+      {
+        title: 'Secondary Phone',
+        content: 'My phone number is 01812345678',
+        category: 'user_approved',
+        memoryType: 'long_term',
+        importance: 7,
+        confidence: 0.9,
+        topic: 'profile',
+        tags: 'contact',
+        emotionalValence: 'neutral',
+      },
+      convId
+    );
+    assert.equal(blockedSave.action, 'blocked_scope');
+    updateMemoryPermission('sensitive_pii', { allowed: false, requires_confirmation: true });
+  });
+
+  it('preserves custom personal notes during consolidation, syncs topic counts, and enforces tight token budgets', async () => {
+    const customNote = createMemory({
+      category: 'user_preferences',
+      memory_type: 'personal',
+      title: 'Sleep Schedule',
+      content: 'Usually sleeps at 11:30 PM on weekdays',
+      topic: 'routine',
+    });
+
+    await runIncrementalConsolidation({ runAiBatch: false, conversationId: convId });
+    const afterConsolidate = listMemories().find((m) => m.id === customNote.id);
+    assert.ok(afterConsolidate);
+    assert.equal(afterConsolidate.title, 'Sleep Schedule', 'Custom personal note should not collapse into Likes & Favorites');
+
+    // Archiving must update topic count cleanly
+    updateMemory(customNote.id, { is_archived: 1 });
+    const routineTopic = listMemoryTopics().find((t) => t.slug === 'routine');
+    assert.ok(routineTopic);
+    assert.equal(routineTopic.memory_count, 0);
+
+    // Tight budget ceiling must never be exceeded
+    const tight = MemoryContextBuilder.build({
+      query: 'What do you know about me and my food and music preferences?',
+      conversationId: convId,
+      memoryEnabled: true,
+      defaultBudgetTokens: 80,
+    });
+    assert.ok(
+      tight.estimatedTokens <= tight.budgetTokens,
+      `Expected ${tight.estimatedTokens} <= ${tight.budgetTokens}`
+    );
   });
 });

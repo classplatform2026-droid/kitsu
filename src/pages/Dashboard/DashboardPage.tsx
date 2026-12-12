@@ -83,7 +83,6 @@ export function DashboardPage() {
     clearCompletedTasks,
     notifyPcAction,
     floatingOverlayOpen,
-    setFloatingOverlayOpen,
     liveVoiceState,
     isLiveVoiceActive,
     isMicMuted,
@@ -257,8 +256,6 @@ export function DashboardPage() {
   const handleToggleFloating = () => {
     if (window.kitsuDesktop?.isElectron) {
       window.kitsuDesktop.toggleCompanion?.();
-    } else {
-      setFloatingOverlayOpen(!floatingOverlayOpen);
     }
   };
 

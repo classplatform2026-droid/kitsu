@@ -44,12 +44,14 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
     emotion,
     characterPrefs,
     floatingOverlayOpen,
-    setFloatingOverlayOpen,
     relationship,
     conversations,
     memories,
     tasks,
   } = useKitsu();
+
+  const isElectronDesktop =
+    typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron);
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -74,8 +76,6 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
   const handleToggleFloating = () => {
     if (window.kitsuDesktop?.isElectron) {
       window.kitsuDesktop.toggleCompanion?.();
-    } else {
-      setFloatingOverlayOpen(!floatingOverlayOpen);
     }
     onCloseMobile?.();
   };
@@ -245,21 +245,23 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={handleToggleFloating}
-            title={floatingOverlayOpen ? 'Hide Floating Kitsu' : 'Floating Kitsu'}
-            className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
-              isCompact ? 'px-2' : 'px-3'
-            } ${
-              floatingOverlayOpen
-                ? 'border-[#368BFF]/60 bg-[#223552] text-[#5BA2FF]'
-                : 'border-[#2C3340] bg-[#1D222B] text-[#E8F0FF] hover:bg-[#252B37]'
-            }`}
-          >
-            <PictureInPicture2 className="h-3.5 w-3.5 shrink-0" />
-            {!isCompact && <span>{floatingOverlayOpen ? 'Hide Floating' : 'Floating Kitsu'}</span>}
-          </button>
+          {isElectronDesktop && (
+            <button
+              type="button"
+              onClick={handleToggleFloating}
+              title={floatingOverlayOpen ? 'Hide Desktop Floating Kitsu' : 'Desktop Floating Kitsu'}
+              className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
+                isCompact ? 'px-2' : 'px-3'
+              } ${
+                floatingOverlayOpen
+                  ? 'border-[#368BFF]/60 bg-[#223552] text-[#5BA2FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#E8F0FF] hover:bg-[#252B37]'
+              }`}
+            >
+              <PictureInPicture2 className="h-3.5 w-3.5 shrink-0" />
+              {!isCompact && <span>{floatingOverlayOpen ? 'Hide Floating' : 'Floating Kitsu'}</span>}
+            </button>
+          )}
 
           <div
             className={`flex items-center pt-0.5 ${

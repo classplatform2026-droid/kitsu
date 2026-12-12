@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { SmartAssistOverlay } from './components/assist/SmartAssistOverlay';
 import { FloatingCompanion } from './components/character/FloatingCompanion';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -14,9 +15,8 @@ import { ToolsHubPage } from './pages/Tools/ToolsHubPage';
 import { KitsuProvider, useKitsu } from './store/KitsuContext';
 
 function MainShell() {
-  const { page, floatingOverlayOpen, isLoading } = useKitsu();
+  const { page, isLoading } = useKitsu();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron);
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[#111318] text-[#E8F0FF]">
@@ -43,7 +43,7 @@ function MainShell() {
         </main>
       </div>
 
-      {floatingOverlayOpen && !isElectronDesktop && <FloatingCompanion mode="overlay" />}
+      <SmartAssistOverlay />
       <PhoneMicModal />
     </div>
   );

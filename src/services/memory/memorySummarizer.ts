@@ -161,7 +161,16 @@ export function summarizeTopicLocal(topicSlug: string): { summary: MemorySummary
     )
     .all(topicSlug) as Array<Pick<MemoryItem, 'id' | 'title' | 'content' | 'importance' | 'updated_at'>>;
 
-  if (memories.length === 0) return { summary: null, updated: false };
+  if (memories.length === 0) {
+    const delRes = db
+      .prepare("DELETE FROM memory_summaries WHERE level = 'topic' AND scope_key = ?")
+      .run(topicSlug);
+    if (Number(delRes.changes) > 0) {
+      bumpMemoryRevision();
+      return { summary: null, updated: true };
+    }
+    return { summary: null, updated: false };
+  }
 
   const sourceHash = computeSourceHash(memories.map((m) => `${m.id}:${m.updated_at}:${m.content.length}`));
   const existing = db
@@ -202,7 +211,16 @@ export function summarizeLongTermLocal(): { summary: MemorySummary | null; updat
     )
     .all() as Array<Pick<MemoryItem, 'id' | 'memory_type' | 'title' | 'content' | 'updated_at'>>;
 
-  if (coreMemories.length === 0) return { summary: null, updated: false };
+  if (coreMemories.length === 0) {
+    const delRes = db
+      .prepare("DELETE FROM memory_summaries WHERE level = 'long_term' AND scope_key = 'global'")
+      .run();
+    if (Number(delRes.changes) > 0) {
+      bumpMemoryRevision();
+      return { summary: null, updated: true };
+    }
+    return { summary: null, updated: false };
+  }
 
   const sourceHash = computeSourceHash(coreMemories.map((m) => `${m.id}:${m.updated_at}`));
   const existing = db

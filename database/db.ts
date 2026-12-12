@@ -338,7 +338,7 @@ export function bumpMemoryRevision(): void {
 export function computeMemoryHash(title: string, content: string): string {
   const normalized = `${title} ${content}`
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
@@ -365,7 +365,7 @@ function syncMemoryFtsRow(db: DatabaseSync, mem: MemoryItem): void {
   ).run(mem.id, mem.title, mem.content, mem.tags || '', mem.topic || 'general');
 }
 
-function upsertMemoryTopicCount(db: DatabaseSync, topicSlug: string, nowIso: string): void {
+export function upsertMemoryTopicCount(db: DatabaseSync, topicSlug: string, nowIso = new Date().toISOString()): void {
   const cleanSlug = (topicSlug || 'general')
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
@@ -386,6 +386,19 @@ function upsertMemoryTopicCount(db: DatabaseSync, topicSlug: string, nowIso: str
       last_active_at = excluded.last_active_at,
       updated_at = excluded.updated_at
   `).run(crypto.randomUUID(), cleanSlug, label, countRow.cnt, nowIso, nowIso, nowIso);
+}
+
+export function refreshAllMemoryTopicCounts(db: DatabaseSync, nowIso = new Date().toISOString()): void {
+  const rows = db
+    .prepare(
+      `SELECT slug FROM memory_topics
+       UNION
+       SELECT DISTINCT topic AS slug FROM memories WHERE topic IS NOT NULL AND topic != ''`
+    )
+    .all() as Array<{ slug: string }>;
+  for (const r of rows) {
+    upsertMemoryTopicCount(db, r.slug, nowIso);
+  }
 }
 
 const MEMORY_SELECT_COLS = `
@@ -416,14 +429,26 @@ export function listMemories(search?: string, category?: string, memoryType?: st
     .all(cat, cat, layer, layer, q, q, q, q, q) as unknown as MemoryItem[];
 }
 
+const FTS_STOPWORDS = new Set([
+  'the', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
+  'a', 'an', 'and', 'or', 'but', 'if', 'then', 'than', 'that', 'this',
+  'what', 'which', 'who', 'where', 'when', 'why', 'how', 'do', 'does', 'did',
+  'can', 'could', 'would', 'should', 'will', 'have', 'has', 'had', 'for', 'with',
+  'about', 'from', 'into', 'your', 'you', 'me', 'my', 'mine', 'we', 'our',
+  'korbo', 'korba', 'koro', 'ki', 'ke', 'kobe', 'kothay', 'keno', 'amar', 'ami', 'tumi', 'tomar',
+]);
+
 export function searchMemoriesFts(queryText: string, limit = 16): Array<MemoryItem & { fts_rank: number }> {
   const db = getDb();
-  const terms = queryText
+  const rawTerms = queryText
     .toLowerCase()
     .split(/\s+/)
-    .map((t) => t.replace(/[^\p{L}\p{N}_]/gu, ''))
-    .filter((t) => t.length >= 2)
-    .slice(0, 10);
+    .map((t) => t.replace(/[^\p{L}\p{M}\p{N}_]/gu, '').replace(/"/g, ''))
+    .filter((t) => t.length >= 2);
+
+  const uniqueAll = Array.from(new Set(rawTerms));
+  const meaningful = uniqueAll.filter((t) => !FTS_STOPWORDS.has(t));
+  const terms = (meaningful.length > 0 ? meaningful : uniqueAll).slice(0, 24);
 
   if (terms.length === 0) return [];
   const ftsQuery = terms.map((t) => `"${t}"*`).join(' OR ');
@@ -474,7 +499,7 @@ export function findRelevantMemories(queryText: string, limit = 5): MemoryItem[]
   const tokens = queryText
     .toLowerCase()
     .split(/\s+/)
-    .map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, ''))
+    .map((t) => t.replace(/[^\p{L}\p{M}\p{N}_-]/gu, ''))
     .filter((t) => t.length >= 2);
 
   const scored = enabled.map((item) => {
@@ -522,7 +547,18 @@ export function createMemory(input: {
       .replace(/^-|-$/g, '')
       .slice(0, 60) || 'general';
   const memType = input.memory_type ?? inferMemoryLayerFromCategory(input.category);
-  const importance = Math.min(10, Math.max(1, Math.round(input.importance ?? 5)));
+  const defaultImportanceByCategory: Record<MemoryCategory, number> = {
+    important_instructions: 8,
+    ongoing_projects: 7,
+    user_preferences: 7,
+    user_approved: 6,
+    conversation_facts: 5,
+  };
+  const rawImportance =
+    typeof input.importance === 'number' && Number.isFinite(input.importance)
+      ? input.importance
+      : defaultImportanceByCategory[input.category] ?? 6;
+  const importance = Math.min(10, Math.max(1, Math.round(rawImportance)));
   const confidence = Math.min(1, Math.max(0.1, Number(input.confidence ?? 0.85)));
   const isEnabled = input.isEnabled === false ? 0 : 1;
   const isSensitive = input.is_sensitive ? 1 : 0;
@@ -627,7 +663,14 @@ export function updateMemory(
   const updated = db
     .prepare(`SELECT ${MEMORY_SELECT_COLS} FROM memories WHERE id = ?`)
     .get(id) as unknown as MemoryItem;
-  syncMemoryFtsRow(db, updated);
+  if (updated.is_archived === 1) {
+    db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(updated.id);
+  } else {
+    syncMemoryFtsRow(db, updated);
+  }
+  if (existing.topic && existing.topic !== nextTopic) {
+    upsertMemoryTopicCount(db, existing.topic, now);
+  }
   upsertMemoryTopicCount(db, nextTopic, now);
   bumpMemoryRevision();
   return updated;
@@ -979,7 +1022,7 @@ export function getMemoryDiagnostics(): MemoryDiagnostics {
 
   // Estimate tokens avoided by selective retrieval vs dumping all active memories on every retrieval
   const allMemoriesCharsRow = db
-    .prepare("SELECT COALESCE(SUM(length(title) + length(content) + 16), 0) AS total_chars FROM memories WHERE is_enabled = 1 AND is_archived = 0")
+    .prepare("SELECT COALESCE(SUM(length(title) + length(content) + 16), 0) AS total_chars FROM memories WHERE is_enabled = 1 AND is_archived = 0 AND consent_status = 'approved'")
     .get() as { total_chars: number };
   const fullDumpEstPerReq = Math.ceil((allMemoriesCharsRow.total_chars || 0) / 4);
   const actualAvgPerReq = Math.round(retrievalStats.avg_tok || 0);
@@ -1485,6 +1528,8 @@ export function getSettings(): AppSettings {
     auto_suggest_memory: map.get('auto_suggest_memory') !== 'false',
     memory_context_budget: Math.min(800, Math.max(80, Number(map.get('memory_context_budget')) || 240)),
     auto_failover: map.get('auto_failover') !== 'false',
+    smart_clipboard_enabled: map.get('smart_clipboard_enabled') !== 'false',
+    screen_hotkey_enabled: map.get('screen_hotkey_enabled') !== 'false',
     voice: {
       voiceEngine: 'kitsu_custom',
       kitsuPersona: 'kitsune_sweet',
@@ -1545,6 +1590,12 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (typeof updates.auto_failover === 'boolean') {
     upsert.run('auto_failover', String(updates.auto_failover), now);
+  }
+  if (typeof updates.smart_clipboard_enabled === 'boolean') {
+    upsert.run('smart_clipboard_enabled', String(updates.smart_clipboard_enabled), now);
+  }
+  if (typeof updates.screen_hotkey_enabled === 'boolean') {
+    upsert.run('screen_hotkey_enabled', String(updates.screen_hotkey_enabled), now);
   }
   if (updates.voice) {
     upsert.run('voice', JSON.stringify(updates.voice), now);

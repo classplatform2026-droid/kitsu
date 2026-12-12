@@ -124,6 +124,7 @@ export const api = {
     emotional_valence?: string;
     is_enabled?: boolean;
     source_conversation_id?: string | null;
+    merge_slot?: boolean;
   }) =>
     requestJson<{ memory: MemoryItem }>('/api/memories', {
       method: 'POST',
@@ -505,6 +506,12 @@ export const api = {
 
   assistWithScreen: (payload: import('../types/kitsu').ScreenAssistRequest) =>
     requestJson<import('../types/kitsu').ScreenAssistResponse>('/api/screen/assist', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  assistClipboard: (payload: import('../types/kitsu').ClipboardAssistRequest) =>
+    requestJson<import('../types/kitsu').ClipboardAssistResponse>('/api/clipboard/assist', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

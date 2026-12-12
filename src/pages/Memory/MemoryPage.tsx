@@ -195,22 +195,40 @@ export function MemoryPage() {
   };
 
   const handleToggleMemory = async (item: MemoryItem) => {
-    await api.updateMemory(item.id, { is_enabled: item.is_enabled === 1 ? 0 : 1 });
-    await refreshMemories();
+    setActionNotice(null);
+    try {
+      await api.updateMemory(item.id, { is_enabled: item.is_enabled === 1 ? 0 : 1 });
+      await refreshMemories();
+      if (tab !== 'memories') await refreshSubViews();
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to update memory.');
+    }
   };
 
   const handleConsent = async (item: MemoryItem, status: 'approved' | 'rejected') => {
-    if (status === 'rejected') {
-      await api.deleteMemory(item.id);
-    } else {
-      await api.updateMemory(item.id, { consent_status: 'approved' });
+    setActionNotice(null);
+    try {
+      if (status === 'rejected') {
+        await api.deleteMemory(item.id);
+      } else {
+        await api.updateMemory(item.id, { consent_status: 'approved' });
+      }
+      await refreshMemories();
+      if (tab !== 'memories') await refreshSubViews();
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to update memory consent.');
     }
-    await refreshMemories();
   };
 
   const handleDelete = async (id: string) => {
-    await api.deleteMemory(id);
-    await refreshMemories();
+    setActionNotice(null);
+    try {
+      await api.deleteMemory(id);
+      await refreshMemories();
+      if (tab !== 'memories') await refreshSubViews();
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to delete memory.');
+    }
   };
 
   const handleConsolidate = async (runAiBatch: boolean) => {
@@ -237,9 +255,12 @@ export function MemoryPage() {
     action: 'keep_new' | 'keep_old' | 'dismiss'
   ) => {
     setBusyAction(linkId);
+    setActionNotice(null);
     try {
       await api.resolveMemoryConflict(linkId, action);
       await Promise.all([refreshMemories(), refreshSubViews()]);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to resolve conflict.');
     } finally {
       setBusyAction(null);
     }
@@ -250,12 +271,31 @@ export function MemoryPage() {
     field: 'allowed' | 'requires_confirmation',
     nextVal: boolean
   ) => {
-    await api.updateMemoryPermission(scope, { [field]: nextVal });
-    await refreshSubViews();
+    setActionNotice(null);
+    try {
+      await api.updateMemoryPermission(scope, { [field]: nextVal });
+      await refreshSubViews();
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to update permission.');
+    }
+  };
+
+  const handleApplyBudget = async () => {
+    setBusyAction('budget');
+    setActionNotice(null);
+    try {
+      await updateAppSettings({ memory_context_budget: budgetDraft });
+      setActionNotice(`Context token budget updated to ${budgetDraft} tokens.`);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to update token budget.');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleExportJson = async () => {
     setBusyAction('export');
+    setActionNotice(null);
     try {
       const data = await api.exportMemories();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -268,6 +308,8 @@ export function MemoryPage() {
       a.remove();
       URL.revokeObjectURL(url);
       setActionNotice(`Exported ${data.memories.length} memories to JSON.`);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to export memories.');
     } finally {
       setBusyAction(null);
     }
@@ -275,11 +317,14 @@ export function MemoryPage() {
 
   const handlePurgeAll = async () => {
     setBusyAction('purge');
+    setActionNotice(null);
     try {
       const res = await api.clearAllMemories();
       setConfirmPurge(false);
       setActionNotice(`Deleted ${res.deletedCount} memories and cleared local summaries/links.`);
       await Promise.all([refreshMemories(), refreshSubViews()]);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to clear memories.');
     } finally {
       setBusyAction(null);
     }
@@ -289,6 +334,7 @@ export function MemoryPage() {
     e.preventDefault();
     if (!testQuery.trim()) return;
     setBusyAction('test_retrieval');
+    setActionNotice(null);
     try {
       const res = await api.testMemoryRetrieval(
         testQuery,
@@ -296,6 +342,8 @@ export function MemoryPage() {
         activeConversationId ?? undefined
       );
       setTestResult(res.built);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Failed to test memory retrieval.');
     } finally {
       setBusyAction(null);
     }
@@ -893,10 +941,11 @@ export function MemoryPage() {
               />
               <button
                 type="button"
-                onClick={() => void updateAppSettings({ memory_context_budget: budgetDraft })}
-                className="rounded-lg bg-[#368BFF] px-4 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer shrink-0"
+                disabled={busyAction === 'budget'}
+                onClick={() => void handleApplyBudget()}
+                className="rounded-lg bg-[#368BFF] px-4 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer shrink-0"
               >
-                Apply Budget
+                {busyAction === 'budget' ? 'Applying...' : 'Apply Budget'}
               </button>
             </div>
           </div>

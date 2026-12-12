@@ -9,9 +9,22 @@ files:
   - dist/**/*
   - dist-electron/**/*
   - package.json
+  - "!node_modules/lucide-react/**/*"
+  - "!node_modules/motion/**/*"
+  - "!node_modules/motion-dom/**/*"
+  - "!node_modules/framer-motion/**/*"
+  - "!node_modules/react/**/*"
+  - "!node_modules/react-dom/**/*"
+  - "!node_modules/react-markdown/**/*"
+  - "!node_modules/remark-gfm/**/*"
 asarUnpack:
   - dist/**/*
+  - node_modules/@img/**/*
   - node_modules/onnxruntime-node/**/*
+  - node_modules/onnxruntime-common/**/*
+  - node_modules/onnxruntime-web/**/*
+  - node_modules/@huggingface/transformers/**/*
+  - node_modules/kokoro-js/**/*
   - node_modules/sharp/**/*
 win:
   icon: assets/icon.png
@@ -27,5 +40,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  shortcutName: Kitsu Desktop Assistant
 portable:
   artifactName: Kitsu-Desktop-Assistant-Portable-${version}.exe

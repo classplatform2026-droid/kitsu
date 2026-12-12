@@ -245,6 +245,84 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
   setMinimizeToTray: (enabled: boolean) => {
     ipcRenderer.send('kitsu:set-minimize-to-tray', Boolean(enabled));
   },
+  setCompanionCardOpen: (open: boolean) => {
+    ipcRenderer.send('kitsu:set-companion-card-open', Boolean(open));
+  },
+  copyText: (text: string) => {
+    if (typeof text === 'string' && text.length > 0) {
+      ipcRenderer.send('kitsu:copy-text', text.slice(0, 20000));
+    }
+  },
+  ignoreNextClipboard: (text: string) => {
+    if (typeof text === 'string' && text.length > 0) {
+      ipcRenderer.send('kitsu:ignore-next-clipboard', text.slice(0, 20000));
+    }
+  },
+  setSmartClipboardEnabled: (enabled: boolean) => {
+    ipcRenderer.send('kitsu:set-smart-clipboard', Boolean(enabled));
+  },
+  setScreenHotkeyEnabled: (enabled: boolean) => {
+    ipcRenderer.send('kitsu:set-screen-hotkey', Boolean(enabled));
+  },
+  triggerScreenHotkey: () => {
+    ipcRenderer.send('kitsu:trigger-screen-hotkey');
+  },
+  onClipboardCopied: (
+    callback: (payload: {
+      id: string;
+      text: string;
+      preview: string;
+      kind: 'code' | 'error' | 'bengali' | 'english' | 'text';
+      copiedAt: number;
+    }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: {
+        id: string;
+        text: string;
+        preview: string;
+        kind: 'code' | 'error' | 'bengali' | 'english' | 'text';
+        copiedAt: number;
+      }
+    ) => {
+      if (payload && typeof payload.text === 'string' && payload.text.trim()) {
+        callback(payload);
+      }
+    };
+    ipcRenderer.on('kitsu:clipboard-copied', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:clipboard-copied', listener);
+    };
+  },
+  onGlobalScreenHotkey: (
+    callback: (payload: {
+      imageBase64: string;
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+      capturedAt: number;
+    }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { imageBase64: string; mimeType: string; capturedAt: number }
+    ) => {
+      if (payload && typeof payload.imageBase64 === 'string' && payload.imageBase64.length > 0) {
+        const mimeType =
+          payload.mimeType === 'image/png' || payload.mimeType === 'image/webp'
+            ? payload.mimeType
+            : 'image/jpeg';
+        callback({
+          imageBase64: payload.imageBase64,
+          mimeType,
+          capturedAt: payload.capturedAt,
+        });
+      }
+    };
+    ipcRenderer.on('kitsu:global-screen-hotkey', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:global-screen-hotkey', listener);
+    };
+  },
   memory: {
     getDiagnostics: () => ipcRenderer.invoke('kitsu:memory-diagnostics'),
     search: (query: string) => ipcRenderer.invoke('kitsu:memory-search', query),

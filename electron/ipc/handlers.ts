@@ -1,4 +1,4 @@
-import { Menu, app, ipcMain, shell } from 'electron';
+import { Menu, app, clipboard, ipcMain, shell } from 'electron';
 import type { BrowserWindow } from 'electron';
 
 export function registerIpcHandlers(params: {
@@ -10,6 +10,11 @@ export function registerIpcHandlers(params: {
   getAlwaysOnTop: () => boolean;
   setAlwaysOnTop: (enabled: boolean) => void;
   setMinimizeToTray: (enabled: boolean) => void;
+  setCompanionCardOpen: (open: boolean) => void;
+  ignoreNextClipboard: (text: string) => void;
+  setSmartClipboardEnabled: (enabled: boolean) => void;
+  setScreenHotkeyEnabled: (enabled: boolean) => void;
+  triggerScreenHotkeyNow?: () => void;
   toggleCompanion: (forceShow?: boolean, opts?: { skipPersist?: boolean }) => void;
   moveCompanion: (x: number, y: number) => void;
   resizeCompanion: (size: number, opts?: { persist?: boolean; notifySender?: boolean }) => void;
@@ -123,9 +128,11 @@ export function registerIpcHandlers(params: {
         click: () => openMainWindow('chats'),
       },
       {
-        label: 'Help with Current Screen',
+        label: 'Help with Current Screen (Ctrl+Shift+K)',
         click: () => {
-          if (!compWin.isDestroyed()) {
+          if (params.triggerScreenHotkeyNow) {
+            params.triggerScreenHotkeyNow();
+          } else if (!compWin.isDestroyed()) {
             compWin.webContents.send('kitsu:companion-action', { type: 'screen_help' });
           }
         },
@@ -253,12 +260,49 @@ export function registerIpcHandlers(params: {
 
   ipcMain.on('kitsu:set-startup', (_event, enabled: boolean) => {
     if (process.platform === 'win32' || process.platform === 'darwin') {
-      app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+      if (app.isPackaged) {
+        const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+        app.setLoginItemSettings({
+          openAtLogin: Boolean(enabled),
+          path: exePath,
+        });
+      } else {
+        app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+      }
     }
   });
 
   ipcMain.on('kitsu:set-minimize-to-tray', (_event, enabled: boolean) => {
     params.setMinimizeToTray(Boolean(enabled));
+  });
+
+  ipcMain.on('kitsu:set-companion-card-open', (_event, open: boolean) => {
+    params.setCompanionCardOpen(Boolean(open));
+  });
+
+  ipcMain.on('kitsu:copy-text', (_event, text: string) => {
+    if (typeof text === 'string' && text.length > 0) {
+      params.ignoreNextClipboard(text);
+      void clipboard.writeText(text);
+    }
+  });
+
+  ipcMain.on('kitsu:ignore-next-clipboard', (_event, text: string) => {
+    if (typeof text === 'string' && text.length > 0) {
+      params.ignoreNextClipboard(text);
+    }
+  });
+
+  ipcMain.on('kitsu:set-smart-clipboard', (_event, enabled: boolean) => {
+    params.setSmartClipboardEnabled(Boolean(enabled));
+  });
+
+  ipcMain.on('kitsu:set-screen-hotkey', (_event, enabled: boolean) => {
+    params.setScreenHotkeyEnabled(Boolean(enabled));
+  });
+
+  ipcMain.on('kitsu:trigger-screen-hotkey', () => {
+    params.triggerScreenHotkeyNow?.();
   });
 
   ipcMain.on('kitsu:quit', () => {

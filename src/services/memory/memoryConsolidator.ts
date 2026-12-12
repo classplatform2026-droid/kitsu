@@ -4,6 +4,7 @@ import {
   getDb,
   listMemoryTopics,
   recordMemoryAudit,
+  refreshAllMemoryTopicCounts,
   updateMemory,
 } from '../../../database/db.ts';
 import type { MemoryItem } from '../../types/kitsu.ts';
@@ -24,7 +25,7 @@ function tokenize(text: string): Set<string> {
     text
       .toLowerCase()
       .split(/\s+/)
-      .map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, ''))
+      .map((t) => t.replace(/[^\p{L}\p{M}\p{N}_-]/gu, ''))
       .filter((t) => t.length >= 2)
   );
 }
@@ -119,9 +120,22 @@ export async function runIncrementalConsolidation(options?: {
     const isDislike =
       row.title === 'Dislikes & Avoid' ||
       /\b(?:hate|dislike|opochondo|avoid|pochondo na)\b/i.test(`${row.title} ${row.content}`);
-    const canonicalTitle = PREFERENCE_SLOT_TITLES.has(row.title)
-      ? row.title
-      : classifyPreferenceSlot(`${row.title} ${row.content}`, isDislike).title;
+    const classified = classifyPreferenceSlot(`${row.title} ${row.content}`, isDislike);
+    const looksLikeGenericPref =
+      /(?:preference|like|dislike|favou?rite|avoid|choice|hobby|food|colou?r|music|style)/i.test(
+        row.title
+      ) || /^(?:Preference|Likes?|Dislikes?|Avoid|Favorites?):/i.test(row.content);
+
+    // Keep custom non-preference personal memories (e.g. "Daily Routine", "Sleep Schedule") intact
+    if (
+      !PREFERENCE_SLOT_TITLES.has(row.title) &&
+      classified.title === 'Likes & Favorites' &&
+      !looksLikeGenericPref
+    ) {
+      continue;
+    }
+
+    const canonicalTitle = PREFERENCE_SLOT_TITLES.has(row.title) ? row.title : classified.title;
 
     const existingPrimary = slotPrimaryByTitle.get(canonicalTitle);
     const cleanItems = row.content
@@ -236,6 +250,10 @@ export async function runIncrementalConsolidation(options?: {
     }
   }
 
+  if (expired > 0 || merged > 0) {
+    refreshAllMemoryTopicCounts(db, nowIso);
+  }
+
   // 4. Refresh stale deterministic summaries (skipped automatically if source_hash unchanged)
   let summariesUpdated = 0;
   if (options?.conversationId) {
@@ -251,7 +269,7 @@ export async function runIncrementalConsolidation(options?: {
     }
   }
 
-  const topics = listMemoryTopics().filter((t) => t.memory_count > 0).slice(0, 6);
+  const topics = listMemoryTopics().slice(0, 12);
   for (const t of topics) {
     const res = summarizeTopicLocal(t.slug);
     if (res.updated) summariesUpdated += 1;

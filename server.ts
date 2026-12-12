@@ -35,6 +35,7 @@ import {
   getProviderRawById,
   getSettings,
   getTokenUsageSummary,
+  inferMemoryLayerFromCategory,
   isMemoryScopeAllowed,
   listBackups,
   listConversations,
@@ -72,13 +73,17 @@ import {
   runAIChatStream,
   testProviderConnection,
 } from './src/services/ai/providerAdapter.ts';
+import { assistWithClipboardText } from './src/services/ai/clipboardAssistant.ts';
 import { getSystemInfo, searchApprovedFolders } from './src/services/desktop/desktopBridgeServer.ts';
 import { MemoryContextBuilder } from './src/services/memory/MemoryContextBuilder.ts';
 import {
   runIncrementalConsolidation,
   scheduleConversationConsolidation,
 } from './src/services/memory/memoryConsolidator.ts';
-import { runLocalMemoryPipeline } from './src/services/memory/memoryPipeline.ts';
+import {
+  ingestAiSuggestedMemory,
+  runLocalMemoryPipeline,
+} from './src/services/memory/memoryPipeline.ts';
 import { checkMemorySensitivity } from './src/services/memory/sensitiveFilter.ts';
 import { listRunningApps, searchInstalledApps } from './src/services/pcControl/appController.ts';
 import {
@@ -592,6 +597,15 @@ export async function startServer(options?: {
     res.json({ memories: listMemories(search, category, memoryType) });
   });
 
+  const VALID_MEMORY_CATEGORIES = new Set([
+    'user_preferences',
+    'important_instructions',
+    'ongoing_projects',
+    'conversation_facts',
+    'user_approved',
+  ]);
+  const VALID_MEMORY_LAYERS = new Set(['working', 'episodic', 'personal', 'emotional', 'long_term']);
+
   app.post('/api/memories', (req, res) => {
     const {
       category,
@@ -604,10 +618,21 @@ export async function startServer(options?: {
       emotional_valence,
       is_enabled,
       source_conversation_id,
+      merge_slot,
     } = req.body || {};
 
     if (typeof title !== 'string' || !title.trim() || typeof content !== 'string' || !content.trim()) {
       res.status(400).json({ error: 'Memory title and content are required.' });
+      return;
+    }
+
+    const resolvedCategory = typeof category === 'string' ? category : 'user_approved';
+    if (!VALID_MEMORY_CATEGORIES.has(resolvedCategory)) {
+      res.status(400).json({ error: 'Invalid memory category.' });
+      return;
+    }
+    if (memory_type !== undefined && (typeof memory_type !== 'string' || !VALID_MEMORY_LAYERS.has(memory_type))) {
+      res.status(400).json({ error: 'Invalid memory layer.' });
       return;
     }
 
@@ -623,32 +648,59 @@ export async function startServer(options?: {
       return;
     }
 
-    const scope = typeof memory_type === 'string' ? memory_type : undefined;
-    if (scope) {
-      const scopePerm = isMemoryScopeAllowed(scope);
-      if (!scopePerm.allowed) {
-        res.status(403).json({ error: `Memory layer "${scope}" is currently disabled in Privacy Controls.` });
-        return;
-      }
+    const resolvedLayer =
+      (typeof memory_type === 'string' ? memory_type : undefined) ??
+      inferMemoryLayerFromCategory(resolvedCategory as Parameters<typeof createMemory>[0]['category']);
+    const scopePerm = isMemoryScopeAllowed(resolvedLayer);
+    if (!scopePerm.allowed) {
+      res.status(403).json({
+        error: `Memory layer "${resolvedLayer}" is currently disabled in Privacy Controls.`,
+      });
+      return;
     }
 
     let isSensitive = false;
     let consentStatus: 'approved' | 'pending' = 'approved';
     if (sensitivity.hasSensitivePii) {
       const piiPerm = isMemoryScopeAllowed('sensitive_pii');
-      if (!piiPerm.allowed || piiPerm.requiresConfirmation) {
-        isSensitive = true;
+      if (!piiPerm.allowed && !piiPerm.requiresConfirmation) {
+        recordMemoryAudit({
+          operation: 'privacy_block',
+          details: { reason: sensitivity.piiReason, stage: 'manual_create' },
+        });
+        res.status(403).json({
+          error: `Blocked: ${sensitivity.piiReason}. Sensitive PII storage is disabled in Privacy Controls.`,
+        });
+        return;
+      }
+      isSensitive = true;
+      if (piiPerm.requiresConfirmation || !piiPerm.allowed) {
         consentStatus = 'pending';
       }
     }
 
+    if (merge_slot === true && !isSensitive) {
+      const merged = ingestAiSuggestedMemory({
+        suggested: {
+          title: title.trim(),
+          category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
+          content: content.trim(),
+        },
+        conversationId: typeof source_conversation_id === 'string' ? source_conversation_id : '',
+      });
+      if (merged.saved && merged.item) {
+        res.status(201).json({ memory: merged.item });
+        return;
+      }
+    }
+
     const memory = createMemory({
-      category: category || 'user_approved',
-      memory_type: scope as Parameters<typeof createMemory>[0]['memory_type'],
+      category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
+      memory_type: resolvedLayer as Parameters<typeof createMemory>[0]['memory_type'],
       title,
       content,
       tags: typeof tags === 'string' ? tags : '',
-      importance: typeof importance === 'number' ? importance : undefined,
+      importance: typeof importance === 'number' && Number.isFinite(importance) ? importance : undefined,
       topic: typeof topic === 'string' ? topic : undefined,
       emotional_valence: typeof emotional_valence === 'string' ? emotional_valence : undefined,
       is_sensitive: isSensitive,
@@ -766,17 +818,68 @@ export async function startServer(options?: {
   });
 
   app.patch('/api/memories/:id', (req, res) => {
-    const { title, content } = req.body || {};
-    if (typeof title === 'string' || typeof content === 'string') {
-      const check = checkMemorySensitivity(`${title || ''} ${content || ''}`);
-      if (check.hasSecret) {
-        res.status(400).json({
-          error: `Blocked: ${check.secretReason}. Secrets, passwords, and API keys cannot be stored in memory.`,
-        });
-        return;
-      }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const db = getDb();
+    const existing = db
+      .prepare('SELECT id, title, content FROM memories WHERE id = ?')
+      .get(req.params.id) as { id: string; title: string; content: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Memory not found.' });
+      return;
     }
-    const updated = updateMemory(req.params.id, req.body || {});
+
+    if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) {
+      res.status(400).json({ error: 'Memory title cannot be empty.' });
+      return;
+    }
+    if (body.content !== undefined && (typeof body.content !== 'string' || !body.content.trim())) {
+      res.status(400).json({ error: 'Memory content cannot be empty.' });
+      return;
+    }
+    if (body.category !== undefined && (typeof body.category !== 'string' || !VALID_MEMORY_CATEGORIES.has(body.category))) {
+      res.status(400).json({ error: 'Invalid memory category.' });
+      return;
+    }
+    if (body.memory_type !== undefined && (typeof body.memory_type !== 'string' || !VALID_MEMORY_LAYERS.has(body.memory_type))) {
+      res.status(400).json({ error: 'Invalid memory layer.' });
+      return;
+    }
+    if (
+      body.consent_status !== undefined &&
+      body.consent_status !== 'approved' &&
+      body.consent_status !== 'pending' &&
+      body.consent_status !== 'denied'
+    ) {
+      res.status(400).json({ error: 'Invalid consent status.' });
+      return;
+    }
+
+    const nextTitle = typeof body.title === 'string' ? body.title : existing.title;
+    const nextContent = typeof body.content === 'string' ? body.content : existing.content;
+    const check = checkMemorySensitivity(`${nextTitle} ${nextContent}`);
+    if (check.hasSecret) {
+      res.status(400).json({
+        error: `Blocked: ${check.secretReason}. Secrets, passwords, and API keys cannot be stored in memory.`,
+      });
+      return;
+    }
+
+    const safeUpdates: Parameters<typeof updateMemory>[1] = {};
+    if (typeof body.category === 'string') safeUpdates.category = body.category as Parameters<typeof createMemory>[0]['category'];
+    if (typeof body.memory_type === 'string') safeUpdates.memory_type = body.memory_type as Parameters<typeof createMemory>[0]['memory_type'];
+    if (typeof body.title === 'string') safeUpdates.title = body.title;
+    if (typeof body.content === 'string') safeUpdates.content = body.content;
+    if (typeof body.tags === 'string') safeUpdates.tags = body.tags;
+    if (typeof body.importance === 'number' && Number.isFinite(body.importance)) safeUpdates.importance = body.importance;
+    if (typeof body.confidence === 'number' && Number.isFinite(body.confidence)) safeUpdates.confidence = body.confidence;
+    if (typeof body.topic === 'string') safeUpdates.topic = body.topic;
+    if (typeof body.emotional_valence === 'string') safeUpdates.emotional_valence = body.emotional_valence;
+    if (typeof body.consent_status === 'string') safeUpdates.consent_status = body.consent_status as 'approved' | 'pending' | 'denied';
+    if (typeof body.is_archived === 'number') safeUpdates.is_archived = body.is_archived ? 1 : 0;
+    if (typeof body.is_enabled === 'number') safeUpdates.is_enabled = body.is_enabled ? 1 : 0;
+    else if (typeof body.is_enabled === 'boolean') safeUpdates.is_enabled = body.is_enabled ? 1 : 0;
+
+    const updated = updateMemory(req.params.id, safeUpdates);
     if (!updated) {
       res.status(404).json({ error: 'Memory not found.' });
       return;
@@ -1381,6 +1484,47 @@ export async function startServer(options?: {
     }
   });
 
+  app.post('/api/clipboard/assist', async (req, res) => {
+    try {
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim() : 'translate';
+      const mode: import('./src/types/kitsu.ts').ClipboardAssistMode =
+        rawMode === 'summarize' || rawMode === 'grammar' || rawMode === 'explain'
+          ? rawMode
+          : 'translate';
+      const targetLang =
+        typeof req.body?.targetLang === 'string' ? req.body.targetLang.trim().slice(0, 60) : undefined;
+
+      const result = await assistWithClipboardText({ text, mode, targetLang });
+
+      if (result.ok && ((result.tokensInput ?? 0) > 0 || (result.tokensOutput ?? 0) > 0)) {
+        const activeProv = getActiveProviderRaw()?.config;
+        recordTokenUsage({
+          providerId: activeProv?.id || 'provider-gemini-default',
+          model: result.model || 'gemini-4-hydrogen',
+          conversationId: null,
+          promptTokens: result.tokensInput ?? 0,
+          completionTokens: result.tokensOutput ?? 0,
+        });
+      }
+
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        mode: 'translate',
+        sourceText: '',
+        resultText: '',
+        emotion: 'sad',
+        error: err instanceof Error ? err.message : 'Clipboard assist failed.',
+      });
+    }
+  });
+
   // Advanced Windows PC Control System (protected by authenticated loopback bridge middleware)
   app.use('/api/pc', pcBridgeMiddleware);
 
@@ -1620,6 +1764,7 @@ export async function startServer(options?: {
         hmr: disableHmr ? false : true,
         ws: { server: httpServer },
         watch: disableHmr ? null : undefined,
+        forwardConsole: disableHmr ? false : undefined,
       },
       appType: 'spa',
     });
@@ -1674,6 +1819,7 @@ export async function startServer(options?: {
     tryListen(preferredPort, Boolean(options?.embedded));
   });
 
+  process.env.PORT = String(actualPort);
   console.log(`Kitsu server listening on http://${host}:${actualPort}`);
   setTimeout(() => {
     warmUpCustomVoiceEngine();

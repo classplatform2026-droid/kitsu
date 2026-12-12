@@ -12,6 +12,7 @@ import {
   recordMemoryEvent,
   searchMemoriesFts,
   updateMemory,
+  upsertMemoryTopicCount,
 } from '../../../database/db.ts';
 import type {
   KitsuEmotion,
@@ -202,7 +203,16 @@ export function mergeCommaList(
     const clean = item.replace(/\s+/g, ' ').trim().slice(0, 75);
     if (!clean) continue;
     const key = clean.toLowerCase();
-    // Replace older partial match or insert freshly
+    // Replace older matching prefix (e.g. "From: Dhaka" -> "From: Chittagong") or identical entry
+    const prefixMatch = /^(from|role|allergic to):\s*/i.exec(clean);
+    if (prefixMatch) {
+      const prefixKey = `${prefixMatch[1].toLowerCase()}:`;
+      for (const existingKey of Array.from(byKey.keys())) {
+        if (existingKey.startsWith(prefixKey)) {
+          byKey.delete(existingKey);
+        }
+      }
+    }
     byKey.delete(key);
     byKey.set(key, clean);
   }
@@ -242,7 +252,10 @@ function removeItemsFromString(existingContent: string, itemsToRemove: string[])
 function isLikelyQuestionOrCommand(clause: string): boolean {
   const c = clause.trim();
   if (!c || c.endsWith('?')) return true;
-  if (/^(?:what|which|who|where|when|why|how|do\s+you|can\s+you|could\s+you|would\s+you|will\s+you|please|tell\s+me|suggest|recommend|ki\s+|kemon\s+|keno\s+|কি\s+|কী\s+|কেমন\s+)/i.test(c)) {
+  if (/^(?:what|which|who|where|when|why|how|do\s+you|did\s+you|have\s+you|are\s+you|can\s+you|could\s+you|would\s+you|will\s+you|tell\s+me|suggest|recommend|ki\s+|kemon\s+|keno\s+|tumi\s+ki\b|কি\s+|কী\s+|কেমন\s+|তুমি\s+কি\b)/i.test(c)) {
+    return true;
+  }
+  if (/^please\s+(?!always\s+reply|remember|don't\s+forget)/i.test(c)) {
     return true;
   }
   if (/^(?:i(?:'d|\s+would)\s+like\s+(?:you\s+to|to\s+(?:know|ask|check|fix|create|build|make|see|help|run|open)))/i.test(c)) {
@@ -268,85 +281,100 @@ export function extractDeterministicCandidates(
   const topic = detectTopic(text);
   let isEpisodicMoment = false;
 
-  // Split into sentence/clause units for clean multi-fact extraction without capturing huge paragraphs
+  // Split into sentence/clause units (preserving '?' on questions so question-guard detects them!)
   const clauses = text
-    .split(/(?:[.!?\n।]+|;\s*)/)
+    .split(/(?<=[?])\s+|(?:[.!\n।]+|;\s*)/)
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // 1. Explicit "remember" / standing instruction
-  const rememberMatch =
-    /(?:please\s+)?(?:remember\s+(?:that\s+)?|don't\s+forget\s+(?:that\s+)?|mone\s+rakh(?:o|ish|be)\s+(?:je\s+)?|মনে\s+রাখ(?:বে|ো|িস)\s*(?:যে\s+)?)(.{5,200})/i.exec(
-      text
-    );
-  if (rememberMatch) {
-    const noteBody = rememberMatch[1].trim();
-    const isStyle = REPLY_STYLE_RX.test(noteBody) || REPLY_BN_RX.test(noteBody);
-    candidates.push({
-      title: isStyle ? 'Reply Style' : 'Remembered Note',
-      content: noteBody,
-      category: isStyle ? 'important_instructions' : 'user_approved',
-      memoryType: 'long_term',
-      importance: 8,
-      confidence: 0.95,
-      topic: isStyle ? 'preferences' : topic,
-      tags: `explicit,${topic}`,
-      emotionalValence: detectedEmotion,
-    });
-  }
-
-  // 2. Identity / Name / Profile
-  const nameMatch =
-    /(?:my\s+name\s+is|call\s+me|i\s+am\s+called|amar\s+nam|আমার\s+নাম)\s+([A-Za-z\u0980-\u09FF][A-Za-z\u0980-\u09FF\s.-]{1,35})/i.exec(
-      text
-    );
-  if (nameMatch) {
-    const cleanName = nameMatch[1].replace(/[,.!?।].*$/, '').trim();
-    if (cleanName.length >= 2) {
+  // 1. Explicit "remember" / standing instruction (skip questions!)
+  for (const clause of clauses) {
+    if (isLikelyQuestionOrCommand(clause)) continue;
+    if (/^(?:remember\s+(?:when|how|why|what|if|whether))\b/i.test(clause)) continue;
+    const rememberMatch =
+      /(?:please\s+)?(?:remember\s+(?:that\s+)?|don't\s+forget\s+(?:that\s+)?|mone\s+rakh(?:o|ish|be)\s+(?:je\s+)?|মনে\s+রাখ(?:বে|ো|িস)\s*(?:যে\s+)?)(.{5,200})/i.exec(
+        clause
+      );
+    if (rememberMatch) {
+      const noteBody = rememberMatch[1].trim();
+      const isNameOnly =
+        /^(?:my\s+name\s+is|call\s+me|amar\s+nam|আমার\s+নাম)\s+[A-Za-z\u0980-\u09FF][A-Za-z\u0980-\u09FF\s.-]{1,35}$/i.test(
+          noteBody
+        );
+      if (isNameOnly) continue;
+      const isStyle = REPLY_STYLE_RX.test(noteBody) || REPLY_BN_RX.test(noteBody);
       candidates.push({
-        title: 'User Name',
-        content: cleanName,
-        category: 'user_preferences',
-        memoryType: 'personal',
-        importance: 9,
-        confidence: 0.96,
-        topic: 'profile',
-        tags: 'name,identity',
-        emotionalValence: 'neutral',
+        title: isStyle ? 'Reply Style' : 'Remembered Note',
+        content: noteBody,
+        category: isStyle ? 'important_instructions' : 'user_approved',
+        memoryType: 'long_term',
+        importance: 8,
+        confidence: 0.95,
+        topic: isStyle ? 'preferences' : topic,
+        tags: `explicit,${topic}`,
+        emotionalValence: detectedEmotion,
       });
     }
   }
 
-  // Location / Role / Allergy / Diet
-  const profilePatterns: Array<{ rx: RegExp; prefix: string }> = [
-    { rx: /(?:i\s+live\s+in|i'm\s+from|i\s+am\s+from|ami\s+(?:thaki|stay\s+kori))\s+([A-Za-z\u0980-\u09FF\s,-]{2,50})/i, prefix: 'From' },
-    { rx: /(?:আমি\s+)([ঀ-৿A-Za-z\s-]{2,35})(?:য়|য়|তে|এ)\s+থাকি/, prefix: 'From' },
-    { rx: /(?:i'm|i\s+am)\s+(?:a|an)\s+(vegetarian|vegan|student|developer|engineer|designer|doctor|teacher|freelancer|[a-z]+\s+student|[a-z]+\s+developer)\b/i, prefix: 'Role' },
-    { rx: /(?:i(?:'m|\s+am)\s+allergic\s+to|amar\s+allergy\s+ache)\s+([^,.!?।\n]{2,60})/i, prefix: 'Allergic to' },
-  ];
-  for (const pat of profilePatterns) {
-    const m = pat.rx.exec(text);
-    if (m?.[1]) {
-      const val = m[1].trim().replace(/[.!?।]+$/, '');
-      if (val.length >= 2) {
+  // 2. Identity / Name / Profile (clause-bounded so questions/adjacent dislikes aren't polluted)
+  for (const clause of clauses) {
+    if (isLikelyQuestionOrCommand(clause)) continue;
+    const nameMatch =
+      /(?:my\s+name\s+is|call\s+me|i\s+am\s+called|amar\s+nam|আমার\s+নাম)\s+([A-Za-z\u0980-\u09FF][A-Za-z\u0980-\u09FF\s.-]{1,35})/i.exec(
+        clause
+      );
+    if (nameMatch) {
+      const cleanName = nameMatch[1].replace(/[,.!?।].*$/, '').trim();
+      if (cleanName.length >= 2 && !candidates.some((c) => c.title === 'User Name')) {
         candidates.push({
-          title: 'Profile',
-          content: `${pat.prefix}: ${val}`,
+          title: 'User Name',
+          content: cleanName,
           category: 'user_preferences',
           memoryType: 'personal',
-          importance: 8,
-          confidence: 0.9,
+          importance: 9,
+          confidence: 0.96,
           topic: 'profile',
-          tags: 'profile,identity',
+          tags: 'name,identity',
           emotionalValence: 'neutral',
-          mergeSlot: true,
-          itemsToMerge: [`${pat.prefix}: ${val}`],
         });
+      }
+    }
+
+    const profilePatterns: Array<{ rx: RegExp; prefix: string }> = [
+      { rx: /\bami\s+([A-Za-z][A-Za-z\s-]{2,35}?)(?:-?(?:te|e|y))\s+thaki\b/i, prefix: 'From' },
+      { rx: /(?:i\s+live\s+in|i'm\s+from|i\s+am\s+from|ami\s+(?:thaki|stay\s+kori))\s+([A-Za-z\u0980-\u09FF\s-]{2,45})/i, prefix: 'From' },
+      { rx: /(?:আমি\s+)([ঀ-৿A-Za-z\s-]{2,35})(?:য়|য়|তে|এ)\s+থাকি/, prefix: 'From' },
+      { rx: /(?:i'm|i\s+am)\s+(?:a|an)\s+(vegetarian|vegan|student|developer|engineer|designer|doctor|teacher|freelancer|[a-z]+\s+student|[a-z]+\s+developer)\b/i, prefix: 'Role' },
+      { rx: /(?:i(?:'m|\s+am)\s+allergic\s+to|amar\s+allergy\s+ache)\s+([^,.!?।\n]{2,60})/i, prefix: 'Allergic to' },
+    ];
+    for (const pat of profilePatterns) {
+      const m = pat.rx.exec(clause);
+      if (m?.[1]) {
+        const val = m[1]
+          .replace(/\s+(?:and|but|kintu|ar)\b.*$/i, '')
+          .trim()
+          .replace(/[,.!?।]+$/, '');
+        if (val.length >= 2) {
+          candidates.push({
+            title: 'Profile',
+            content: `${pat.prefix}: ${val}`,
+            category: 'user_preferences',
+            memoryType: 'personal',
+            importance: 8,
+            confidence: 0.9,
+            topic: 'profile',
+            tags: 'profile,identity',
+            emotionalValence: 'neutral',
+            mergeSlot: true,
+            itemsToMerge: [`${pat.prefix}: ${val}`],
+          });
+        }
       }
     }
   }
 
-  // 3. Multilingual Likes, Favorites, Hobbies, Dislikes, and Style (clause by clause)
+  // 3. Multilingual Likes, Favorites, Hobbies, Dislikes, and Style (sub-clause by sub-clause)
   const addPreferenceBucket = (rawValue: string, isDislike: boolean, forcedTitle?: string) => {
     const items = splitPreferenceItems(rawValue);
     if (items.length === 0) return;
@@ -388,72 +416,85 @@ export function extractDeterministicCandidates(
     }
   };
 
-  for (const clause of clauses) {
-    if (isLikelyQuestionOrCommand(clause)) continue;
+  for (const rawClause of clauses) {
+    if (isLikelyQuestionOrCommand(rawClause)) continue;
 
-    // --- DISLIKES (check BEFORE likes so "don't like" / "pochondo na" isn't matched as like!) ---
-    const dislikePatterns: RegExp[] = [
-      // English dislikes
-      /\bi\s+(?:really\s+|kind of\s+|totally\s+)?(?:hate|dislike|detest|despise|can't\s+stand|cannot\s+stand|don't\s+like|do\s+not\s+like|never\s+(?:eat|drink|watch|listen\s+to)|am\s+not\s+a\s+fan\s+of|not\s+into)\s+([^.!?\n।]{2,120})/i,
-      // Banglish: amar X (ekdom) pochondo na / bhalo lage na / opochondo
-      /\bamar\s+(?:kache\s+)?([^.!?\n।]{2,90}?)\s+(?:ekdomi?|ekdom|temon|beshi)?\s*(?:pochondo\s*na|posondo\s*na|posondho\s*na|bhalo\s*lage\s*na|valo\s*lage\s*na|bhalolage\s*na|valolage\s*na|opochondo|oposondo)\b/i,
-      /\bamar\s+(?:opochondo|oposondo)\s+(?:holo|hocche|hoilo)?\s*([^.!?\n।]{2,100})/i,
-      // Banglish: ami X pochondo kori na / khai na / dekhi na / shuni na
-      /\bami\s+([^.!?\n।]{2,90}?)\s+(?:ekdomi?|ekdom)?\s*(?:pochondo\s*kori\s*na|posondo\s*kori\s*na|bhalobashi\s*na|valobasi\s*na|khai\s*na|khete\s*pochondo\s*kori\s*na|opochondo\s*kori)\b/i,
-      // Bangla: আমার X পছন্দ না / ভালো লাগে না / অপছন্দ
-      /আমার\s+(.{2,80}?)\s+(?:একদমই?|তেমন)?\s*(?:পছন্দ\s*নয়|পছন্দ\s*না|ভালো\s*লাগে\s*না|ভাল\s*লাগে\s*না|ভালোলাগে\s*না|অপছন্দ)/,
-      // Bangla: আমি X পছন্দ করি না / খাই না / অপছন্দ করি / ঘৃণা করি
-      /আমি\s+(.{2,80}?)\s+(?:একদমই?)?\s*(?:পছন্দ\s*করি\s*না|ভালোবাসি\s*না|খাই\s*না|অপছন্দ\s*করি|ঘৃণা\s*করি)/,
-    ];
+    // Split contrast & multi-subject boundaries so "I love pizza, but I hate coffee" captures BOTH
+    const subClauses = rawClause
+      .split(
+        /,\s*(?:but|though|however|yet|whereas|while|kintu|কিন্তু)\s+|\s+(?:but|kintu|কিন্তু)\s+|(?:,\s*|\s+)(?:and|ar|ebong|এবং)\s+(?=(?:i\s|i'm\s|ami\s|amar\s|আমি\s|আমার\s))/i
+      )
+      .map((s) => s.trim())
+      .filter(Boolean);
 
-    let matchedDislike = false;
-    for (const rx of dislikePatterns) {
-      const m = rx.exec(clause);
-      if (m?.[1]) {
-        addPreferenceBucket(m[1], true);
-        matchedDislike = true;
-        break;
-      }
-    }
-    if (matchedDislike) continue;
+    for (const subClause of subClauses) {
+      if (isLikelyQuestionOrCommand(subClause)) continue;
 
-    // --- COMMUNICATION / REPLY STYLE PREFERENCES ---
-    const styleMatch =
-      /(?:please\s+always\s+reply|reply\s+in|respond\s+in|talk\s+(?:to\s+me\s+)?in|ami\s+(?:chai|cahi)\s+(?:tumi|reply)|bangla(?:y|te)?\s+(?:reply|kotha)\s+bol(?:o|be)|banglish\s+e\s+(?:reply|kotha)|বাংলা(?:য়|য়|তে)\s*(?:কথা|রিপ্লাই|উত্তর)|সংক্ষেপে\s*উত্তর)\s*([^.!?\n।]{0,100})/i.exec(
-        clause
-      );
-    if (styleMatch) {
-      addPreferenceBucket(clause, false, 'Reply Style');
-    }
+      // --- DISLIKES (check BEFORE likes so "don't like" / "pochondo na" isn't matched as like!) ---
+      const dislikePatterns: RegExp[] = [
+        // English dislikes
+        /\bi\s+(?:really\s+|kind of\s+|totally\s+)?(?:hate|dislike|detest|despise|can't\s+stand|cannot\s+stand|don't\s+like|do\s+not\s+like|never\s+(?:eat|drink|watch|listen\s+to)|am\s+not\s+a\s+fan\s+of|not\s+into)\s+([^.!?\n।]{2,120})/i,
+        // Banglish: amar X (ekdom) pochondo na / bhalo lage na / opochondo
+        /\bamar\s+(?:kache\s+)?([^.!?\n।]{2,90}?)\s+(?:ekdomi?|ekdom|temon|beshi)?\s*(?:pochondo\s*na|posondo\s*na|posondho\s*na|bhalo\s*lage\s*na|valo\s*lage\s*na|bhalolage\s*na|valolage\s*na|opochondo|oposondo)\b/i,
+        /\bamar\s+(?:opochondo|oposondo)\s+(?:holo|hocche|hoilo)?\s*([^.!?\n।]{2,100})/i,
+        // Banglish: ami X pochondo kori na / khai na / dekhi na / shuni na
+        /\bami\s+([^.!?\n।]{2,90}?)\s+(?:ekdomi?|ekdom)?\s*(?:pochondo\s*kori\s*na|posondo\s*kori\s*na|bhalobashi\s*na|valobasi\s*na|khai\s*na|khete\s*pochondo\s*kori\s*na|opochondo\s*kori)\b/i,
+        // Bangla: আমার X পছন্দ না / ভালো লাগে না / অপছন্দ
+        /আমার\s+(.{2,80}?)\s+(?:একদমই?|তেমন)?\s*(?:পছন্দ\s*নয়|পছন্দ\s*না|ভালো\s*লাগে\s*না|ভাল\s*লাগে\s*না|ভালোলাগে\s*না|অপছন্দ)/,
+        // Bangla: আমি X পছন্দ করি না / খাই না / অপছন্দ করি / ঘৃণা করি
+        /আমি\s+(.{2,80}?)\s+(?:একদমই?)?\s*(?:পছন্দ\s*করি\s*না|ভালোবাসি\s*না|ভালবাসি\s*না|খাই\s*না|অপছন্দ\s*করি|ঘৃণা\s*করি)/,
+      ];
 
-    // --- LIKES / FAVORITES / HOBBIES ---
-    const likePatterns: RegExp[] = [
-      // "my favorite food is X" / "my fav color is X"
-      /\bmy\s+(?:all[- ]time\s+)?favou?rite\s+(?:[a-z]+\s+){0,2}(?:is|are)\s+([^.!?\n।]{2,120})/i,
-      /\bmy\s+hobb(?:y|ies)\s+(?:is|are)\s+([^.!?\n।]{2,120})/i,
-      // "i really love/like/prefer/enjoy X" (exclude "like a/this/that/to do..." verbs when trivial)
-      /\bi\s+(?:really\s+|also\s+|always\s+|usually\s+|kinda\s+)?(?:prefer|love|enjoy|adore|like)\s+(?!this\b|that\b|how\b|what\b|when\b|it\b|you\b|doing\s+this\b)([^.!?\n।]{2,120})/i,
-      /\bi(?:'m|\s+am)\s+(?:a\s+big\s+fan\s+of|really\s+into|into|fond\s+of|crazy\s+about)\s+([^.!?\n।]{2,120})/i,
-      // Banglish: "amar favorite/priyo [category] holo X" or "amar X khub bhalo lage / pochondo"
-      /\bamar\s+(?:priyo|prio|favou?rite|pochonder|posonder)\s+(?:khabar|food|drink|rong|colou?r|gaan|song|music|movie|cinema|anime|game|boi|book|hobby|subject|animal|season|jaga|place)?\s*(?:holo|hocche|hoilo|hochhe|is|are)?\s*[:=-]?\s*([^.!?\n।]{2,110})/i,
-      /\bamar\s+(?:kache\s+)?([^.!?\n।]{2,90}?)\s+(?:khub|onek|beshi|ektu|boro|sobcheye\s+beshi)?\s*(?:pochondo|posondo|posondho|bhalo\s*lage|valo\s*lage|bhalolage|valolage|priyo|favorite|favourite)\b/i,
-      // Banglish: "ami X khub pochondo kori / bhalobashi / khete/dekhte/shunte bhalobashi"
-      /\bami\s+([^.!?\n।]{2,95}?)\s+(?:khub|onek|beshi|always)?\s*(?:pochondo\s*kori|posondo\s*kori|bhalobashi|valobashi|khete\s+(?:bhalobashi|valobashi|pochondo\s*kori|posondo\s*kori)|dekhte\s+(?:bhalobashi|pochondo\s*kori|posondo\s*kori)|shunte\s+(?:bhalobashi|pochondo\s*kori|posondo\s*kori))\b/i,
-      // Bangla: "আমার প্রিয় [শ্রেণি] হলো X" / "আমার X খুব পছন্দ / ভালো লাগে"
-      /আমার\s+(?:সবচেয়ে\s+)?(?:প্রিয়|প্রিয়|পছন্দের|ফেভারিট)\s*(?:খাবার|পানীয়|রঙ|রং|গান|সিনেমা|মুভি|অ্যানিমে|বই|গেম|খেলা|শখ|জায়গা)?\s*(?:হলো|হল|হচ্ছে)?\s*[:=-]?\s*(.{2,95})/,
-      /আমার\s+(.{2,80}?)\s+(?:খুব|অনেক|বেশ|খুবই|সবচেয়ে\s+বেশি)?\s*(?:পছন্দ|পছন্দের|ভালো\s*লাগে|ভাল\s*লাগে|ভালোলাগে|প্রিয়|প্রিয়)/,
-      // Bangla: "আমি X পছন্দ করি / ভালোবাসি / খেতে ভালো লাগে"
-      /আমি\s+(.{2,80}?)\s+(?:খুব|অনেক)?\s*(?:পছন্দ\s*করি|ভালোবাসি|ভালবাসি|খেতে\s*(?:পছন্দ\s*করি|ভালোবাসি)|দেখতে\s*(?:পছন্দ\s*করি|ভালোবাসি)|শুনতে\s*(?:পছন্দ\s*করি|ভালোবাসি))/,
-    ];
-
-    for (const rx of likePatterns) {
-      const m = rx.exec(clause);
-      if (m?.[1]) {
-        const val = m[1].trim();
-        // Skip generic assistant action requests like "i prefer to wait" / "i like to ask"
-        if (!/^to\s+(?:ask|check|know|tell|create|delete|run|open|close|help)\b/i.test(val)) {
-          addPreferenceBucket(val, false);
+      let remainingClause = subClause;
+      for (const rx of dislikePatterns) {
+        const m = rx.exec(remainingClause);
+        if (m?.[1]) {
+          addPreferenceBucket(m[1], true);
+          // Strip only the matched dislike span so remaining likes in the same clause aren't lost
+          remainingClause = remainingClause.replace(m[0], ' ').trim();
           break;
+        }
+      }
+
+      if (!remainingClause) continue;
+
+      // --- COMMUNICATION / REPLY STYLE PREFERENCES ---
+      const styleMatch =
+        /(?:please\s+always\s+reply|reply\s+in|respond\s+in|talk\s+(?:to\s+me\s+)?in|ami\s+(?:chai|cahi)\s+(?:tumi|reply)|bangla(?:y|te)?\s+(?:reply|kotha)\s+bol(?:o|be)|banglish\s+e\s+(?:reply|kotha)|বাংলা(?:য়|য়|তে)\s*(?:কথা|রিপ্লাই|উত্তর)|সংক্ষেপে\s*উত্তর)\s*([^.!?\n।]{0,100})/i.exec(
+          remainingClause
+        );
+      if (styleMatch) {
+        addPreferenceBucket(remainingClause, false, 'Reply Style');
+      }
+
+      // --- LIKES / FAVORITES / HOBBIES ---
+      const likePatterns: RegExp[] = [
+        // "my favorite food is X" / "my fav color is X"
+        /\bmy\s+(?:all[- ]time\s+)?favou?rite\s+(?:[a-z]+\s+){0,2}(?:is|are)\s+([^.!?\n।]{2,120})/i,
+        /\bmy\s+hobb(?:y|ies)\s+(?:is|are)\s+([^.!?\n।]{2,120})/i,
+        // "i really love/like/prefer/enjoy X" (exclude "like a/this/that/to do..." verbs when trivial)
+        /\bi\s+(?:really\s+|also\s+|always\s+|usually\s+|kinda\s+)?(?:prefer|love|enjoy|adore|like)\s+(?!this\b|that\b|how\b|what\b|when\b|it\b|you\b|doing\s+this\b)([^.!?\n।]{2,120})/i,
+        /\bi(?:'m|\s+am)\s+(?:a\s+big\s+fan\s+of|really\s+into|into|fond\s+of|crazy\s+about)\s+([^.!?\n।]{2,120})/i,
+        // Banglish: "amar favorite/priyo [category] holo X" or "amar X khub bhalo lage / pochondo"
+        /\bamar\s+(?:priyo|prio|favou?rite|pochonder|posonder)\s+(?:khabar|food|drink|rong|colou?r|gaan|song|music|movie|cinema|anime|game|boi|book|hobby|subject|animal|season|jaga|place)?\s*(?:holo|hocche|hoilo|hochhe|is|are)?\s*[:=-]?\s*([^.!?\n।]{2,110})/i,
+        /\bamar\s+(?:kache\s+)?([^.!?\n।]{2,90}?)\s+(?:khub|onek|beshi|ektu|boro|sobcheye\s+beshi)?\s*(?:pochondo|posondo|posondho|bhalo\s*lage|valo\s*lage|bhalolage|valolage|priyo|favorite|favourite)\b/i,
+        // Banglish: "ami X khub pochondo kori / bhalobashi / khete/dekhte/shunte bhalobashi"
+        /\bami\s+([^.!?\n।]{2,95}?)\s+(?:khub|onek|beshi|always)?\s*(?:pochondo\s*kori|posondo\s*kori|bhalobashi|valobashi|khete\s+(?:bhalobashi|valobashi|pochondo\s*kori|posondo\s*kori)|dekhte\s+(?:bhalobashi|pochondo\s*kori|posondo\s*kori)|shunte\s+(?:bhalobashi|pochondo\s*kori|posondo\s*kori))\b/i,
+        // Bangla: "আমার প্রিয় [শ্রেণি] হলো X" / "আমার X খুব পছন্দ / ভালো লাগে"
+        /আমার\s+(?:সবচেয়ে\s+)?(?:প্রিয়|প্রিয়|পছন্দের|ফেভারিট)\s*(?:খাবার|পানীয়|রঙ|রং|গান|সিনেমা|মুভি|অ্যানিমে|বই|গেম|খেলা|শখ|জায়গা)?\s*(?:হলো|হল|হচ্ছে)?\s*[:=-]?\s*(.{2,95})/,
+        /আমার\s+(.{2,80}?)\s+(?:খুব|অনেক|বেশ|খুবই|সবচেয়ে\s+বেশি)?\s*(?:পছন্দ|পছন্দের|ভালো\s*লাগে|ভাল\s*লাগে|ভালোলাগে|প্রিয়|প্রিয়)/,
+        // Bangla: "আমি X পছন্দ করি / ভালোবাসি / খেতে ভালো লাগে"
+        /আমি\s+(.{2,80}?)\s+(?:খুব|অনেক)?\s*(?:পছন্দ\s*করি|ভালোবাসি|ভালবাসি|খেতে\s*(?:পছন্দ\s*করি|ভালোবাসি)|দেখতে\s*(?:পছন্দ\s*করি|ভালোবাসি)|শুনতে\s*(?:পছন্দ\s*করি|ভালোবাসি))/,
+      ];
+
+      for (const rx of likePatterns) {
+        const m = rx.exec(remainingClause);
+        if (m?.[1]) {
+          const val = m[1].trim();
+          if (!/^to\s+(?:ask|check|know|tell|create|delete|run|open|close|help)\b/i.test(val)) {
+            addPreferenceBucket(val, false);
+            break;
+          }
         }
       }
     }
@@ -512,25 +553,27 @@ export function extractDeterministicCandidates(
 function reconcileOppositeSlots(items: string[], addedToDislikes: boolean): void {
   const db = getDb();
   if (items.length === 0) return;
+  const nowIso = new Date().toISOString();
 
   if (addedToDislikes) {
     const likeRows = db
       .prepare(
-        `SELECT id, content FROM memories
+        `SELECT id, content, topic FROM memories
          WHERE memory_type = 'personal' AND category = 'user_preferences'
            AND title != 'Dislikes & Avoid' AND is_archived = 0`
       )
-      .all() as Array<{ id: string; content: string }>;
+      .all() as Array<{ id: string; content: string; topic: string }>;
 
     for (const row of likeRows) {
       const cleaned = removeItemsFromString(row.content, items);
       if (cleaned !== null) {
         if (cleaned.length === 0) {
           db.prepare('UPDATE memories SET is_archived = 1, updated_at = ? WHERE id = ?').run(
-            new Date().toISOString(),
+            nowIso,
             row.id
           );
           db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(row.id);
+          upsertMemoryTopicCount(db, row.topic || 'preferences', nowIso);
           bumpMemoryRevision();
         } else {
           updateMemory(row.id, { content: cleaned });
@@ -540,20 +583,21 @@ function reconcileOppositeSlots(items: string[], addedToDislikes: boolean): void
   } else {
     const dislikeRow = db
       .prepare(
-        `SELECT id, content FROM memories
+        `SELECT id, content, topic FROM memories
          WHERE title = 'Dislikes & Avoid' AND memory_type = 'personal' AND is_archived = 0 LIMIT 1`
       )
-      .get() as { id: string; content: string } | undefined;
+      .get() as { id: string; content: string; topic: string } | undefined;
 
     if (dislikeRow) {
       const cleaned = removeItemsFromString(dislikeRow.content, items);
       if (cleaned !== null) {
         if (cleaned.length === 0) {
           db.prepare('UPDATE memories SET is_archived = 1, updated_at = ? WHERE id = ?').run(
-            new Date().toISOString(),
+            nowIso,
             dislikeRow.id
           );
           db.prepare('DELETE FROM memories_fts WHERE memory_id = ?').run(dislikeRow.id);
+          upsertMemoryTopicCount(db, dislikeRow.topic || 'preferences', nowIso);
           bumpMemoryRevision();
         } else {
           updateMemory(dislikeRow.id, { content: cleaned });
@@ -586,9 +630,16 @@ export function saveOrMergeCandidate(
   let isSensitive = false;
   if (sens.hasSensitivePii) {
     const piiPerm = isMemoryScopeAllowed('sensitive_pii');
-    if (!piiPerm.allowed || piiPerm.requiresConfirmation) {
+    if (!piiPerm.allowed && !piiPerm.requiresConfirmation) {
+      recordMemoryAudit({
+        operation: 'privacy_block',
+        details: { reason: sens.piiReason, scope: 'sensitive_pii' },
+      });
+      return { action: 'blocked_scope' };
+    }
+    isSensitive = true;
+    if (piiPerm.requiresConfirmation || !piiPerm.allowed) {
       consentStatus = 'pending';
-      isSensitive = true;
     }
   }
 
@@ -598,13 +649,13 @@ export function saveOrMergeCandidate(
   if (candidate.mergeSlot || PREFERENCE_SLOT_TITLES.has(candidate.title)) {
     const existingSlot = db
       .prepare(
-        `SELECT id, content, confidence, importance
+        `SELECT id, content, tags, confidence, importance
          FROM memories
          WHERE title = ? AND memory_type = ? AND is_archived = 0
          ORDER BY updated_at DESC LIMIT 1`
       )
       .get(candidate.title, candidate.memoryType) as
-      | { id: string; content: string; confidence: number; importance: number }
+      | { id: string; content: string; tags: string; confidence: number; importance: number }
       | undefined;
 
     if (candidate.itemsToMerge && candidate.itemsToMerge.length > 0 && consentStatus === 'approved') {
@@ -619,12 +670,19 @@ export function saveOrMergeCandidate(
         incomingParts.length > 0
           ? mergeCommaList(existingSlot.content, incomingParts)
           : candidate.content;
+      const mergedTags = Array.from(
+        new Set(
+          [...(existingSlot.tags || '').split(','), ...(candidate.tags || '').split(',')]
+            .map((t) => t.trim())
+            .filter(Boolean)
+        )
+      ).join(',');
 
       const updated = updateMemory(existingSlot.id, {
         content: mergedContent,
         confidence: Math.min(1, Math.max(existingSlot.confidence || 0.85, candidate.confidence) + 0.03),
         importance: Math.max(existingSlot.importance || 6, candidate.importance),
-        tags: candidate.tags,
+        tags: mergedTags || candidate.tags,
       });
       return { action: 'updated', memory: updated ?? undefined };
     }
@@ -873,7 +931,7 @@ export function runLocalMemoryPipeline(params: {
     }
   }
 
-  // Also absorb AI inline suggested_memory (0 extra API calls) when auto-save is enabled and it adds a non-overlapping slot/fact
+  // Also absorb AI inline suggested_memory (0 extra API calls) when auto-save is enabled and it adds new info
   if (params.autoSaveSuggested && params.assistantSuggestedMemory) {
     const sug = params.assistantSuggestedMemory;
     const isPref = sug.category === 'user_preferences';
@@ -883,8 +941,20 @@ export function runLocalMemoryPipeline(params: {
     const sugSlotTitle = isPref
       ? classifyPreferenceSlot(`${sug.title} ${sug.content}`, sugIsDislike).title
       : sug.title;
-    const alreadyHandledLocally = candidates.some((c) => c.title === sugSlotTitle);
-    if (!alreadyHandledLocally) {
+    const matchingLocal = candidates.filter((c) => c.title === sugSlotTitle);
+    const sugItems = isPref
+      ? splitPreferenceItems(
+          sug.content.replace(/^(?:User\s+(?:likes?|prefers?|dislikes?|loves?|hates?)|Preference|Likes?|Dislikes?)\s*[:-]?\s*/i, '')
+        )
+      : [];
+    const localContentCombined = matchingLocal.map((c) => c.content.toLowerCase()).join(' ');
+    const fullyCoveredLocally =
+      matchingLocal.length > 0 &&
+      (!isPref ||
+        sugItems.length === 0 ||
+        sugItems.every((it) => localContentCombined.includes(it.toLowerCase())));
+
+    if (!fullyCoveredLocally) {
       const aiRes = ingestAiSuggestedMemory({
         suggested: sug,
         conversationId: params.conversationId,
@@ -1025,6 +1095,7 @@ ${items.map((it) => `${it.index}: ${it.text}`).join('\n')}`;
     let saved = 0;
     for (const ex of extracted) {
       if (!ex?.title || !ex?.content) continue;
+      if (typeof ex.i !== 'number' || ex.i < 0 || ex.i >= items.length) continue;
       const sourceItem = items[ex.i];
       const memType: MemoryLayerType =
         ex.type === 'personal' || ex.type === 'episodic' ? ex.type : 'long_term';

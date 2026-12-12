@@ -66,7 +66,7 @@ function tokenize(text: string): Set<string> {
   const tokens = text
     .toLowerCase()
     .split(/\s+/)
-    .map((t) => t.replace(/[^\p{L}\p{N}_-]/gu, ''))
+    .map((t) => t.replace(/[^\p{L}\p{M}\p{N}_-]/gu, ''))
     .filter((t) => t.length >= 2);
   return new Set(tokens);
 }
@@ -189,6 +189,8 @@ export class MemoryContextBuilder {
     const db = getDb();
     const permissions = listMemoryPermissions();
     const allowedScopes = new Set(permissions.filter((p) => p.allowed === 1).map((p) => p.scope));
+    const piiPerm = permissions.find((p) => p.scope === 'sensitive_pii');
+    const piiHardBlocked = piiPerm ? piiPerm.allowed === 0 && piiPerm.requires_confirmation === 0 : true;
     const nowIso = new Date().toISOString();
 
     // 1. Local FTS5 search + bilingual keyword hints
@@ -205,6 +207,8 @@ export class MemoryContextBuilder {
     );
 
     // 2. Always consider standing rules, active working focus, and core personal preferences
+    const personalMinImp = isDeepMemoryQuery ? 4 : 6;
+    const longTermMinImp = isDeepMemoryQuery ? 5 : 7;
     const coreCandidates = db
       .prepare(
         `SELECT id, category, memory_type, title, content, tags,
@@ -220,20 +224,27 @@ export class MemoryContextBuilder {
            AND (
              category = 'important_instructions'
              OR (memory_type = 'working' AND source_conversation_id = ?)
-             OR (memory_type = 'personal' AND importance >= 6)
-             OR (memory_type = 'long_term' AND importance >= 7)
+             OR (memory_type = 'personal' AND importance >= ?)
+             OR (memory_type = 'long_term' AND importance >= ?)
+             OR (? = 1 AND memory_type = 'episodic' AND importance >= 5)
            )
          ORDER BY importance DESC, updated_at DESC
-         LIMIT 20`
+         LIMIT 24`
       )
-      .all(nowIso, params.conversationId || '') as unknown as MemoryItem[];
+      .all(
+        nowIso,
+        params.conversationId || '',
+        personalMinImp,
+        longTermMinImp,
+        isDeepMemoryQuery ? 1 : 0
+      ) as unknown as MemoryItem[];
 
     const candidateMap = new Map<string, { item: MemoryItem; ftsBoost: number; linkBoost: number }>();
 
     ftsCandidates.forEach((m, idx) => {
       const scope = m.memory_type || 'long_term';
       if (!allowedScopes.has(scope)) return;
-      if (m.is_sensitive === 1 && !allowedScopes.has('sensitive_pii')) return;
+      if (m.is_sensitive === 1 && piiHardBlocked) return;
       if (m.expires_at && m.expires_at <= nowIso) return;
       const rankBoost = Math.max(2, 12 - idx * 0.7);
       candidateMap.set(m.id, { item: m, ftsBoost: rankBoost, linkBoost: 0 });
@@ -242,7 +253,7 @@ export class MemoryContextBuilder {
     for (const m of coreCandidates) {
       const scope = m.memory_type || 'long_term';
       if (!allowedScopes.has(scope)) continue;
-      if (m.is_sensitive === 1 && !allowedScopes.has('sensitive_pii')) continue;
+      if (m.is_sensitive === 1 && piiHardBlocked) continue;
       if (!candidateMap.has(m.id)) {
         candidateMap.set(m.id, { item: m, ftsBoost: 0, linkBoost: 0 });
       }
@@ -285,7 +296,7 @@ export class MemoryContextBuilder {
         for (const lm of linkedRows) {
           const scope = lm.memory_type || 'long_term';
           if (!allowedScopes.has(scope)) continue;
-          if (lm.is_sensitive === 1 && !allowedScopes.has('sensitive_pii')) continue;
+          if (lm.is_sensitive === 1 && piiHardBlocked) continue;
           if (lm.expires_at && lm.expires_at <= nowIso) continue;
           candidateMap.set(lm.id, { item: lm, ftsBoost: 0, linkBoost: 4.5 });
         }
@@ -348,12 +359,20 @@ export class MemoryContextBuilder {
     // 5. Deduplicate & pack strictly inside compact token budget (no verbose [ref:...] noise)
     const selected: MemoryItem[] = [];
     const seenTokens: Array<Set<string>> = [];
-    let usedTokens = 0;
 
     const prefSegments: string[] = [];
     const dislikeSegments: string[] = [];
     const projectSegments: string[] = [];
     const otherSegments: string[] = [];
+
+    const renderContextLines = (): string => {
+      const out: string[] = [];
+      if (prefSegments.length > 0) out.push(`PREFS: ${prefSegments.join(' | ')}`);
+      if (dislikeSegments.length > 0) out.push(`AVOID: ${dislikeSegments.join(', ')}`);
+      if (projectSegments.length > 0) out.push(`PROJECTS: ${projectSegments.join(' | ')}`);
+      if (otherSegments.length > 0) out.push(`CONTEXT: ${otherSegments.join(' | ')}`);
+      return out.join('\n');
+    };
 
     const maxItems = isDeepMemoryQuery || isPreferenceQuery ? 10 : 5;
     const prefTokenCap =
@@ -376,7 +395,7 @@ export class MemoryContextBuilder {
         .trim()
         .slice(0, entry.isPrefOrProfile ? 130 : 120);
 
-      const segment =
+      let segment =
         m.title === 'User Name'
           ? `Name: ${compactVal}`
           : entry.isPrefOrProfile && !isDislike
@@ -390,68 +409,83 @@ export class MemoryContextBuilder {
       if (entry.isPrefOrProfile && prefTokensUsed + segTokens > prefTokenCap && prefSegments.length > 0) {
         continue;
       }
-      if (usedTokens + segTokens > effectiveBudget && selected.length > 0) {
-        continue;
-      }
-      if (usedTokens + segTokens > effectiveBudget + 16) {
-        break;
+
+      const targetBucket = isDislike
+        ? dislikeSegments
+        : entry.isPrefOrProfile
+          ? prefSegments
+          : m.category === 'ongoing_projects' || m.topic === 'project'
+            ? projectSegments
+            : otherSegments;
+
+      // Test exact rendered token footprint before committing
+      targetBucket.push(segment);
+      let nextEst = estimateTokens(renderContextLines());
+      if (nextEst > effectiveBudget) {
+        targetBucket.pop();
+        if (selected.length === 0) {
+          // Fit the single highest-priority memory cleanly within effectiveBudget
+          const maxChars = Math.max(40, effectiveBudget * 4 - 20);
+          segment = segment.slice(0, maxChars);
+          targetBucket.push(segment);
+          nextEst = estimateTokens(renderContextLines());
+          if (nextEst > effectiveBudget) {
+            targetBucket.pop();
+            continue;
+          }
+        } else {
+          if (effectiveBudget - estimateTokens(renderContextLines()) < 8) {
+            break;
+          }
+          continue;
+        }
       }
 
       selected.push(m);
       seenTokens.push(mTokens);
-      usedTokens += segTokens;
       if (entry.isPrefOrProfile) {
         prefTokensUsed += segTokens;
-      }
-
-      if (isDislike) {
-        dislikeSegments.push(segment);
-      } else if (entry.isPrefOrProfile) {
-        prefSegments.push(segment);
-      } else if (m.category === 'ongoing_projects' || m.topic === 'project') {
-        projectSegments.push(segment);
-      } else {
-        otherSegments.push(segment);
       }
 
       if (selected.length >= maxItems) break;
     }
 
-    // Only append compact conversation summary when explicitly recalling past context and budget allows
-    if (isDeepMemoryQuery && usedTokens + 28 <= effectiveBudget) {
-      const convSummary = db
-        .prepare(
-          `SELECT summary_text FROM memory_summaries
-           WHERE level = 'conversation' AND scope_key = ? AND length(summary_text) > 0
-           ORDER BY updated_at DESC LIMIT 1`
-        )
-        .get(params.conversationId || '') as Pick<MemorySummary, 'summary_text'> | undefined;
+    // Only append compact summary when explicitly recalling past context and budget allows
+    const currentTokens = estimateTokens(renderContextLines());
+    if (isDeepMemoryQuery && currentTokens + 24 <= effectiveBudget) {
+      let summaryText: string | undefined;
+      if (params.conversationId) {
+        const convSummary = db
+          .prepare(
+            `SELECT summary_text FROM memory_summaries
+             WHERE level = 'conversation' AND scope_key = ? AND length(summary_text) > 0
+             ORDER BY updated_at DESC LIMIT 1`
+          )
+          .get(params.conversationId) as Pick<MemorySummary, 'summary_text'> | undefined;
+        summaryText = convSummary?.summary_text;
+      }
+      if (!summaryText) {
+        const recentConvSummary = db
+          .prepare(
+            `SELECT summary_text FROM memory_summaries
+             WHERE level IN ('conversation', 'long_term') AND length(summary_text) > 0
+             ORDER BY CASE level WHEN 'conversation' THEN 0 ELSE 1 END, updated_at DESC
+             LIMIT 1`
+          )
+          .get() as Pick<MemorySummary, 'summary_text'> | undefined;
+        summaryText = recentConvSummary?.summary_text;
+      }
 
-      if (convSummary?.summary_text) {
-        const sumLine = convSummary.summary_text.slice(0, 130);
-        const sumTok = estimateTokens(sumLine) + 3;
-        if (usedTokens + sumTok <= effectiveBudget) {
-          otherSegments.push(`Recent: ${sumLine}`);
-          usedTokens += sumTok;
+      if (summaryText) {
+        const sumLine = summaryText.slice(0, 130);
+        otherSegments.push(`Recent: ${sumLine}`);
+        if (estimateTokens(renderContextLines()) > effectiveBudget) {
+          otherSegments.pop();
         }
       }
     }
 
-    const lines: string[] = [];
-    if (prefSegments.length > 0) {
-      lines.push(`PREFS: ${prefSegments.join(' | ')}`);
-    }
-    if (dislikeSegments.length > 0) {
-      lines.push(`AVOID: ${dislikeSegments.join(', ')}`);
-    }
-    if (projectSegments.length > 0) {
-      lines.push(`PROJECTS: ${projectSegments.join(' | ')}`);
-    }
-    if (otherSegments.length > 0) {
-      lines.push(`CONTEXT: ${otherSegments.join(' | ')}`);
-    }
-
-    const contextText = lines.join('\n');
+    const contextText = renderContextLines();
     const estimatedTokens = estimateTokens(contextText);
 
     if (selected.length > 0) {

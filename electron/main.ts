@@ -1,8 +1,18 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { app, BrowserWindow, desktopCapturer, dialog, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  globalShortcut,
+  screen,
+  session,
+} from 'electron';
 import type { Tray } from 'electron';
+import { classifyClipboardText } from '../src/utils/clipboardClassifier';
 import { registerIpcHandlers } from './ipc/handlers';
 import { createSystemTray, resolveAppIconImage } from './tray';
 import {
@@ -10,6 +20,7 @@ import {
   createCompanionWindow,
   moveCompanionWindow,
   resizeCompanionWindow,
+  setCompanionCardExpanded,
 } from './windows/companionWindow';
 import { createMainWindow } from './windows/mainWindow';
 
@@ -34,7 +45,45 @@ let companionWindow: BrowserWindow | null = null;
 let appTray: Tray | null = null;
 let embeddedServer: EmbeddedServerHandle | null = null;
 let isQuitting = false;
+let serverClosed = false;
 let minimizeToTray = true;
+let reopenMainWindow: (() => void) | null = null;
+
+function loadPackagedEnvFiles(): void {
+  const candidates = [
+    path.join(app.getPath('userData'), '.env'),
+    process.env.PORTABLE_EXECUTABLE_DIR
+      ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, '.env')
+      : '',
+    path.join(path.dirname(app.getPath('exe')), '.env'),
+  ].filter(Boolean);
+
+  for (const envPath of candidates) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const raw = fs.readFileSync(envPath, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eqIdx = trimmed.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = trimmed.slice(0, eqIdx).trim();
+        let val = trimmed.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (key && !(key in process.env)) {
+          process.env[key] = val;
+        }
+      }
+    } catch {
+      // ignore unreadable .env files
+    }
+  }
+}
 
 function resolveDistDir(): string {
   const candidates = [
@@ -71,6 +120,8 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
   floating_y: number;
   floating_size: number;
   minimize_to_tray: boolean;
+  smart_clipboard_enabled: boolean;
+  screen_hotkey_enabled: boolean;
 }> {
   try {
     const [charRes, setRes] = await Promise.all([
@@ -86,7 +137,11 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
       };
     };
     const setJson = (await setRes.json()) as {
-      settings?: { minimize_to_tray: boolean };
+      settings?: {
+        minimize_to_tray: boolean;
+        smart_clipboard_enabled?: boolean;
+        screen_hotkey_enabled?: boolean;
+      };
     };
     return {
       floating_enabled: charJson.preferences?.floating_enabled ?? 1,
@@ -94,6 +149,8 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
       floating_y: charJson.preferences?.floating_y ?? 40,
       floating_size: charJson.preferences?.floating_size ?? 180,
       minimize_to_tray: setJson.settings?.minimize_to_tray ?? true,
+      smart_clipboard_enabled: setJson.settings?.smart_clipboard_enabled ?? true,
+      screen_hotkey_enabled: setJson.settings?.screen_hotkey_enabled ?? true,
     };
   } catch {
     return {
@@ -102,6 +159,8 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
       floating_y: 40,
       floating_size: 180,
       minimize_to_tray: true,
+      smart_clipboard_enabled: true,
+      screen_hotkey_enabled: true,
     };
   }
 }
@@ -127,6 +186,8 @@ async function startEmbeddedBackend(): Promise<string> {
     return externalUrl;
   }
 
+  loadPackagedEnvFiles();
+
   const dataDir = path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
 
@@ -147,7 +208,18 @@ async function startEmbeddedBackend(): Promise<string> {
   return localUrl;
 }
 
+process.on('uncaughtException', (err) => {
+  writeStartupErrorLog(err);
+});
+process.on('unhandledRejection', (err) => {
+  writeStartupErrorLog(err);
+});
+
 app.on('second-instance', () => {
+  if (reopenMainWindow) {
+    reopenMainWindow();
+    return;
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
@@ -161,14 +233,22 @@ void app.whenReady().then(async () => {
     process.env.KITSU_SERVER_URL = activeServerUrl;
 
     const trustedOrigin = new URL(activeServerUrl).origin;
-    const mediaPerms = new Set(['media', 'audioCapture', 'microphone', 'display-capture']);
+    const mediaPerms = new Set([
+      'media',
+      'audioCapture',
+      'microphone',
+      'display-capture',
+      'notifications',
+      'speaker-selection',
+      'clipboard-sanitized-write',
+    ]);
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
       const url = webContents.getURL();
       const isLocalOrigin = url.startsWith(trustedOrigin);
       callback(isLocalOrigin && mediaPerms.has(permission));
     });
     session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-      return requestingOrigin === trustedOrigin && mediaPerms.has(permission);
+      return requestingOrigin.startsWith(trustedOrigin) && mediaPerms.has(permission);
     });
     session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
       const url = request.frame?.url || '';
@@ -192,11 +272,28 @@ void app.whenReady().then(async () => {
     const preloadPath = path.join(__dirname, 'preload.cjs');
     const appIcon = resolveAppIconImage();
     minimizeToTray = prefs.minimize_to_tray;
+    let smartClipboardEnabled = prefs.smart_clipboard_enabled;
+    let screenHotkeyEnabled = prefs.screen_hotkey_enabled;
+    let floatingEnabledPref = prefs.floating_enabled === 1;
+    let companionCardExpanded = false;
     let alwaysOnTop = true;
     let latestX = prefs.floating_x;
     let latestY = prefs.floating_y;
     let latestSize = clampCompanionSize(prefs.floating_size);
     let savePosTimer: ReturnType<typeof setTimeout> | null = null;
+    const readClipboardTextSafe = async (): Promise<string> => {
+      try {
+        const val = await Promise.resolve(clipboard.readText());
+        return typeof val === 'string' ? val : '';
+      } catch {
+        return '';
+      }
+    };
+
+    let ignoredClipboardText: string | null = null;
+    let lastClipboardText = await readClipboardTextSafe();
+    let clipboardPollTimer: ReturnType<typeof setInterval> | null = null;
+    let screenHotkeyBusy = false;
 
     const patchCharacterPrefs = (body: Record<string, number>) => {
       void fetch(`${activeServerUrl}/api/character`, {
@@ -238,6 +335,9 @@ void app.whenReady().then(async () => {
     };
 
     const spawnCompanionWindow = () => {
+      if (companionWindow && !companionWindow.isDestroyed()) {
+        return companionWindow;
+      }
       const win = createCompanionWindow({
         appUrl: activeServerUrl,
         preloadPath,
@@ -289,6 +389,15 @@ void app.whenReady().then(async () => {
       return win;
     };
 
+    reopenMainWindow = () => {
+      const win = ensureMainWindow();
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      }
+    };
+
     ensureMainWindow();
 
     if (prefs.floating_enabled === 1) {
@@ -315,10 +424,13 @@ void app.whenReady().then(async () => {
       }
 
       const show = typeof forceShow === 'boolean' ? forceShow : !companionWindow.isVisible();
+      floatingEnabledPref = show;
       if (show) {
         companionWindow.show();
         companionWindow.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal');
       } else {
+        companionCardExpanded = false;
+        setCompanionCardExpanded(companionWindow, false, latestSize);
         companionWindow.hide();
       }
       broadcastVisibility(show);
@@ -327,6 +439,127 @@ void app.whenReady().then(async () => {
         broadcastPrefsToWindows({ floating_enabled: show ? 1 : 0 });
       }
     };
+
+    const sendWhenReady = (win: BrowserWindow, channel: string, payload: unknown) => {
+      if (win.isDestroyed()) return;
+      if (win.webContents.isLoading()) {
+        win.webContents.once('did-finish-load', () => {
+          if (!win.isDestroyed()) {
+            win.webContents.send(channel, payload);
+          }
+        });
+      } else {
+        win.webContents.send(channel, payload);
+      }
+    };
+
+    const dispatchToActiveAssistantTarget = (channel: string, payload: unknown, opts?: { showCompanionIfHidden?: boolean }) => {
+      const compVisible = Boolean(companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible());
+      if (compVisible && companionWindow) {
+        setCompanionCardExpanded(companionWindow, true, latestSize);
+        companionCardExpanded = true;
+        sendWhenReady(companionWindow, channel, payload);
+        return;
+      }
+
+      if (opts?.showCompanionIfHidden && floatingEnabledPref) {
+        const comp = spawnCompanionWindow();
+        floatingEnabledPref = true;
+        setCompanionCardExpanded(comp, true, latestSize);
+        companionCardExpanded = true;
+        comp.showInactive();
+        comp.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal');
+        broadcastVisibility(true);
+        sendWhenReady(comp, channel, payload);
+        return;
+      }
+
+      const mainWin = ensureMainWindow();
+      if (mainWin && !mainWin.isDestroyed()) {
+        if (opts?.showCompanionIfHidden) {
+          if (mainWin.isMinimized()) mainWin.restore();
+          mainWin.show();
+          mainWin.focus();
+        }
+        sendWhenReady(mainWin, channel, payload);
+      }
+    };
+
+    const handleGlobalScreenHotkey = async () => {
+      if (screenHotkeyBusy) return;
+      screenHotkeyBusy = true;
+      try {
+        const cursorPoint = screen.getCursorScreenPoint();
+        const cursorDisplay = screen.getDisplayNearestPoint(cursorPoint);
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 1440, height: 900 },
+        });
+        if (!sources || sources.length === 0) return;
+
+        const targetSource =
+          sources.find((s) => String(s.display_id) === String(cursorDisplay.id)) || sources[0];
+        const jpegBuffer = targetSource.thumbnail.toJPEG(85);
+        if (!jpegBuffer || jpegBuffer.length === 0) return;
+
+        const payload = {
+          imageBase64: jpegBuffer.toString('base64'),
+          mimeType: 'image/jpeg',
+          capturedAt: Date.now(),
+        };
+        dispatchToActiveAssistantTarget('kitsu:global-screen-hotkey', payload, {
+          showCompanionIfHidden: true,
+        });
+      } catch {
+        // ignore transient capture failure
+      } finally {
+        screenHotkeyBusy = false;
+      }
+    };
+
+    const syncScreenHotkeyRegistration = () => {
+      try {
+        globalShortcut.unregister('CommandOrControl+Shift+K');
+      } catch {
+        // ignore if not registered
+      }
+      if (!screenHotkeyEnabled) return;
+      try {
+        globalShortcut.register('CommandOrControl+Shift+K', () => {
+          void handleGlobalScreenHotkey();
+        });
+      } catch {
+        // ignore shortcut conflicts with OS/other apps
+      }
+    };
+
+    syncScreenHotkeyRegistration();
+
+    clipboardPollTimer = setInterval(() => {
+      if (!smartClipboardEnabled) return;
+      void (async () => {
+        const current = await readClipboardTextSafe();
+        if (!current || current === lastClipboardText) return;
+        lastClipboardText = current;
+
+        if (ignoredClipboardText && current.trim() === ignoredClipboardText.trim()) {
+          ignoredClipboardText = null;
+          return;
+        }
+        ignoredClipboardText = null;
+
+        const check = classifyClipboardText(current);
+        if (!check.eligible) return;
+
+        dispatchToActiveAssistantTarget('kitsu:clipboard-copied', {
+          id: `clip-${Date.now()}`,
+          text: check.normalizedText,
+          preview: check.preview,
+          kind: check.kind,
+          copiedAt: Date.now(),
+        });
+      })();
+    }, 850);
 
     registerIpcHandlers({
       serverUrl: activeServerUrl,
@@ -347,6 +580,31 @@ void app.whenReady().then(async () => {
       setMinimizeToTray: (enabled: boolean) => {
         minimizeToTray = Boolean(enabled);
       },
+      setCompanionCardOpen: (open: boolean) => {
+        companionCardExpanded = Boolean(open);
+        if (companionWindow && !companionWindow.isDestroyed()) {
+          setCompanionCardExpanded(companionWindow, companionCardExpanded, latestSize);
+        }
+      },
+      ignoreNextClipboard: (text: string) => {
+        ignoredClipboardText = text;
+        lastClipboardText = text;
+      },
+      setSmartClipboardEnabled: (enabled: boolean) => {
+        smartClipboardEnabled = Boolean(enabled);
+        if (smartClipboardEnabled) {
+          void readClipboardTextSafe().then((txt) => {
+            lastClipboardText = txt;
+          });
+        }
+      },
+      setScreenHotkeyEnabled: (enabled: boolean) => {
+        screenHotkeyEnabled = Boolean(enabled);
+        syncScreenHotkeyRegistration();
+      },
+      triggerScreenHotkeyNow: () => {
+        void handleGlobalScreenHotkey();
+      },
       toggleCompanion,
       moveCompanion: (x: number, y: number) => {
         if (!companionWindow || companionWindow.isDestroyed()) return;
@@ -360,7 +618,7 @@ void app.whenReady().then(async () => {
         const safe = clampCompanionSize(size);
         latestSize = safe;
         if (companionWindow && !companionWindow.isDestroyed()) {
-          const resized = resizeCompanionWindow(companionWindow, safe);
+          const resized = resizeCompanionWindow(companionWindow, safe, companionCardExpanded);
           if (resized) {
             latestX = resized.x;
             latestY = resized.y;
@@ -389,6 +647,10 @@ void app.whenReady().then(async () => {
         }
       },
       quitApp: () => {
+        if (clipboardPollTimer) {
+          clearInterval(clipboardPollTimer);
+          clipboardPollTimer = null;
+        }
         isQuitting = true;
         app.quit();
       },
@@ -405,6 +667,10 @@ void app.whenReady().then(async () => {
       },
       onToggleCompanion: () => toggleCompanion(),
       onQuit: () => {
+        if (clipboardPollTimer) {
+          clearInterval(clipboardPollTimer);
+          clipboardPollTimer = null;
+        }
         isQuitting = true;
         app.quit();
       },
@@ -417,16 +683,27 @@ void app.whenReady().then(async () => {
   }
 });
 
-app.on('before-quit', () => {
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on('before-quit', (event) => {
   isQuitting = true;
   if (appTray && !appTray.isDestroyed()) {
     appTray.destroy();
     appTray = null;
   }
-  if (embeddedServer) {
+  if (embeddedServer && !serverClosed) {
+    event.preventDefault();
     const serverToClose = embeddedServer;
     embeddedServer = null;
-    void serverToClose.close().catch(() => {});
+    serverClosed = true;
+    void serverToClose
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        app.quit();
+      });
   }
 });
 

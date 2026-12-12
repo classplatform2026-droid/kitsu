@@ -48,6 +48,7 @@ import {
   unlockTimerAudio,
 } from '../utils/alertSound';
 import { setClientWorkbenchSnapshot } from '../utils/clientTime';
+import { classifyClipboardText } from '../utils/clipboardClassifier';
 import { captureBrowserScreenFrame } from '../utils/screenCaptureClient';
 import type {
   AIProviderConfig,
@@ -56,6 +57,9 @@ import type {
   CharacterHubTab,
   CharacterPreferences,
   ChatsHubTab,
+  ClipboardAssistMode,
+  ClipboardAssistResponse,
+  ClipboardPromptPayload,
   CompanionContextSnapshot,
   Conversation,
   CountdownTimerState,
@@ -120,6 +124,20 @@ interface KitsuElectronBridge {
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
   setMinimizeToTray?: (enabled: boolean) => void;
+  setCompanionCardOpen?: (open: boolean) => void;
+  copyText?: (text: string) => void;
+  ignoreNextClipboard?: (text: string) => void;
+  setSmartClipboardEnabled?: (enabled: boolean) => void;
+  setScreenHotkeyEnabled?: (enabled: boolean) => void;
+  triggerScreenHotkey?: () => void;
+  onClipboardCopied?: (cb: (payload: ClipboardPromptPayload) => void) => () => void;
+  onGlobalScreenHotkey?: (
+    cb: (payload: {
+      imageBase64: string;
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+      capturedAt: number;
+    }) => void
+  ) => () => void;
   memory?: {
     getDiagnostics: () => Promise<unknown>;
     search: (query: string) => Promise<unknown>;
@@ -164,6 +182,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: 'graphite-blue',
   start_with_windows: false,
   minimize_to_tray: true,
+  smart_clipboard_enabled: true,
+  screen_hotkey_enabled: true,
   memory_enabled: true,
   auto_suggest_memory: true,
   memory_context_budget: 240,
@@ -398,8 +418,25 @@ interface KitsuContextValue {
   handleProactiveAction: (action: ProactiveCheckInAction) => void;
   isScreenAssisting: boolean;
   lastScreenAssist: ScreenAssistResponse | null;
+  lastHotkeyScreenFrame: {
+    imageBase64: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+    capturedAt: number;
+  } | null;
   clearLastScreenAssist: () => void;
   runScreenAssist: (options?: ScreenAssistRequest) => Promise<ScreenAssistResponse>;
+  triggerScreenHotkeyAction: () => void;
+  // Smart Clipboard Assistant
+  clipboardPrompt: ClipboardPromptPayload | null;
+  clipboardAssistResult: ClipboardAssistResponse | null;
+  isClipboardAssisting: boolean;
+  runClipboardAssist: (
+    mode: ClipboardAssistMode,
+    overrideText?: string
+  ) => Promise<ClipboardAssistResponse>;
+  dismissClipboardAssist: () => void;
+  copyClipboardResult: (text: string) => Promise<void>;
+  triggerManualClipboardText: (rawText: string) => boolean;
 }
 
 const KitsuContext = createContext<KitsuContextValue | null>(null);
@@ -536,6 +573,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [proactiveCheckIn, setProactiveCheckIn] = useState<ProactiveCheckInPayload | null>(null);
   const [isScreenAssisting, setIsScreenAssisting] = useState(false);
   const [lastScreenAssist, setLastScreenAssist] = useState<ScreenAssistResponse | null>(null);
+  const [lastHotkeyScreenFrame, setLastHotkeyScreenFrame] = useState<{
+    imageBase64: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+    capturedAt: number;
+  } | null>(null);
+
+  // Smart Clipboard Assistant State
+  const [clipboardPrompt, setClipboardPrompt] = useState<ClipboardPromptPayload | null>(null);
+  const [clipboardAssistResult, setClipboardAssistResult] =
+    useState<ClipboardAssistResponse | null>(null);
+  const [isClipboardAssisting, setIsClipboardAssisting] = useState(false);
 
   const emotionResetTimer = useRef<number | null>(null);
   const gameReactionResetTimer = useRef<number | null>(null);
@@ -547,6 +595,11 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const proactiveAutoDismissTimer = useRef<number | null>(null);
   const proactiveCheckInRef = useRef(proactiveCheckIn);
   proactiveCheckInRef.current = proactiveCheckIn;
+  const ignoreBrowserCopyRef = useRef<string | null>(null);
+  const clipboardPromptRef = useRef(clipboardPrompt);
+  const clipboardAssistResultRef = useRef(clipboardAssistResult);
+  clipboardPromptRef.current = clipboardPrompt;
+  clipboardAssistResultRef.current = clipboardAssistResult;
   const gameVoiceHandlerRef = useRef<
     | ((transcript: string) => Promise<{
         handled: boolean;
@@ -930,6 +983,16 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
       if (typeof updates.minimize_to_tray === 'boolean') {
         window.kitsuDesktop?.setMinimizeToTray?.(updates.minimize_to_tray);
+      }
+      if (typeof updates.smart_clipboard_enabled === 'boolean') {
+        window.kitsuDesktop?.setSmartClipboardEnabled?.(updates.smart_clipboard_enabled);
+        if (!updates.smart_clipboard_enabled) {
+          setClipboardPrompt(null);
+          setClipboardAssistResult(null);
+        }
+      }
+      if (typeof updates.screen_hotkey_enabled === 'boolean') {
+        window.kitsuDesktop?.setScreenHotkeyEnabled?.(updates.screen_hotkey_enabled);
       }
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -1635,7 +1698,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           if (window.kitsuDesktop?.isElectron) {
             window.kitsuDesktop.toggleCompanion?.(desired);
           } else {
-            setFloatingOverlayOpen((prev) => (typeof desired === 'boolean' ? desired : !prev));
+            return 'Desktop floating character শুধু Desktop অ্যাপে ব্যবহার করা যায়।';
           }
           break;
         }
@@ -2332,7 +2395,131 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const clearLastScreenAssist = useCallback(() => {
     setLastScreenAssist(null);
+    setLastHotkeyScreenFrame(null);
   }, []);
+
+  const dismissClipboardAssist = useCallback(() => {
+    setClipboardPrompt(null);
+    setClipboardAssistResult(null);
+  }, []);
+
+  const copyClipboardResult = useCallback(async (text: string) => {
+    const value = text.trim();
+    if (!value) return;
+    ignoreBrowserCopyRef.current = value;
+    if (window.kitsuDesktop?.copyText) {
+      window.kitsuDesktop.copyText(value);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // ignore browser clipboard permission error
+    }
+  }, []);
+
+  const triggerManualClipboardText = useCallback(
+    (rawText: string): boolean => {
+      const check = classifyClipboardText(rawText);
+      if (!check.eligible) {
+        setClipboardPrompt(null);
+        setClipboardAssistResult({
+          ok: false,
+          mode: 'translate',
+          sourceText: rawText,
+          resultText: '',
+          emotion: 'sad',
+          error:
+            check.reason === 'sensitive_secret'
+              ? 'কপি করা টেক্সটে API key বা গোপন তথ্য থাকায় নিরাপত্তার জন্য এটি প্রসেস করা হয়নি।'
+              : 'অনুবাদ বা ঠিক করার মতো পর্যাপ্ত টেক্সট পাওয়া যায়নি (কমপক্ষে ৬ অক্ষর দিন)।',
+        });
+        return false;
+      }
+      setClipboardAssistResult(null);
+      setClipboardPrompt({
+        id: `clip-manual-${Date.now()}`,
+        text: check.normalizedText,
+        preview: check.preview,
+        kind: check.kind,
+        copiedAt: Date.now(),
+      });
+      setEmotion('happy', { durationMs: 2500 });
+      return true;
+    },
+    [setEmotion]
+  );
+
+  const runClipboardAssist = useCallback(
+    async (mode: ClipboardAssistMode, overrideText?: string): Promise<ClipboardAssistResponse> => {
+      const sourceText = (
+        overrideText ??
+        clipboardPromptRef.current?.text ??
+        clipboardAssistResultRef.current?.sourceText ??
+        ''
+      ).trim();
+
+      if (!sourceText) {
+        const emptyRes: ClipboardAssistResponse = {
+          ok: false,
+          mode,
+          sourceText: '',
+          resultText: '',
+          emotion: 'sad',
+          error: 'প্রসেস করার মতো কপি করা টেক্সট পাওয়া যায়নি।',
+        };
+        setClipboardAssistResult(emptyRes);
+        return emptyRes;
+      }
+
+      activityControllerRef.current?.interruptForUserInteraction();
+      setIsClipboardAssisting(true);
+      setEmotion('thinking', { persistent: true });
+
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          const offlineRes: ClipboardAssistResponse = {
+            ok: false,
+            mode,
+            sourceText,
+            resultText: '',
+            emotion: 'sad',
+            error: 'স্মার্ট ক্লিপবোর্ড ব্যবহার করতে ইন্টারনেট সংযোগ প্রয়োজন।',
+          };
+          setClipboardAssistResult(offlineRes);
+          setIsClipboardAssisting(false);
+          setEmotion('sad', { durationMs: 3200 });
+          return offlineRes;
+        }
+
+        const res = await api.assistClipboard({ text: sourceText, mode });
+        setClipboardAssistResult(res);
+        setIsClipboardAssisting(false);
+        if (res.ok) {
+          setEmotion(res.emotion || 'happy', { durationMs: 6000 });
+          recordInteraction();
+          void refreshUsage();
+        } else {
+          setEmotion('sad', { durationMs: 3400 });
+        }
+        return res;
+      } catch (err) {
+        const failRes: ClipboardAssistResponse = {
+          ok: false,
+          mode,
+          sourceText,
+          resultText: '',
+          emotion: 'sad',
+          error: err instanceof Error ? err.message : 'ক্লিপবোর্ড টেক্সট প্রসেস করা যায়নি।',
+        };
+        setClipboardAssistResult(failRes);
+        setIsClipboardAssisting(false);
+        setEmotion('sad', { durationMs: 3400 });
+        return failRes;
+      }
+    },
+    [recordInteraction, refreshUsage, setEmotion]
+  );
 
   const runScreenAssist = useCallback(
     async (options?: ScreenAssistRequest): Promise<ScreenAssistResponse> => {
@@ -2425,6 +2612,102 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     },
     [setEmotion]
   );
+
+  const runScreenAssistRef = useRef(runScreenAssist);
+  runScreenAssistRef.current = runScreenAssist;
+
+  const triggerScreenHotkeyAction = useCallback(() => {
+    if (window.kitsuDesktop?.isElectron && window.kitsuDesktop.triggerScreenHotkey) {
+      window.kitsuDesktop.triggerScreenHotkey();
+      return;
+    }
+    void runScreenAssistRef.current({ mode: 'explain' });
+  }, []);
+
+  // Subscribe to Electron Smart Clipboard, Electron Ctrl+Shift+K Global Hotkey, and Browser Copy / Hotkey Fallbacks
+  useEffect(() => {
+    const cleanups: Array<() => void> = [];
+    const bridge = window.kitsuDesktop;
+
+    if (bridge?.onClipboardCopied) {
+      cleanups.push(
+        bridge.onClipboardCopied((payload) => {
+          if (settingsRef.current.smart_clipboard_enabled === false) return;
+          activityControllerRef.current?.interruptForUserInteraction();
+          setClipboardAssistResult(null);
+          setClipboardPrompt(payload);
+          setEmotion('happy', { durationMs: 3600 });
+        })
+      );
+    }
+
+    if (bridge?.onGlobalScreenHotkey) {
+      cleanups.push(
+        bridge.onGlobalScreenHotkey((payload) => {
+          if (settingsRef.current.screen_hotkey_enabled === false) return;
+          setLastHotkeyScreenFrame(payload);
+          void runScreenAssistRef.current({
+            mode: 'explain',
+            source: 'browser',
+            imageBase64: payload.imageBase64,
+            mimeType: payload.mimeType,
+          });
+        })
+      );
+    }
+
+    // In Web / PWA mode (outside Electron), listen directly for document copy events and Ctrl+Shift+K
+    if (!isCompanionWindow && !bridge?.isElectron) {
+      const handleBrowserCopy = (e: ClipboardEvent) => {
+        if (settingsRef.current.smart_clipboard_enabled === false) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-kitsu-ignore-copy="true"]')) return;
+
+        window.setTimeout(() => {
+          const selected = window.getSelection()?.toString() || '';
+          if (!selected.trim()) return;
+          if (ignoreBrowserCopyRef.current && selected.trim() === ignoreBrowserCopyRef.current.trim()) {
+            ignoreBrowserCopyRef.current = null;
+            return;
+          }
+          ignoreBrowserCopyRef.current = null;
+
+          const check = classifyClipboardText(selected);
+          if (!check.eligible) return;
+
+          activityControllerRef.current?.interruptForUserInteraction();
+          setClipboardAssistResult(null);
+          setClipboardPrompt({
+            id: `clip-web-${Date.now()}`,
+            text: check.normalizedText,
+            preview: check.preview,
+            kind: check.kind,
+            copiedAt: Date.now(),
+          });
+          setEmotion('happy', { durationMs: 3600 });
+        }, 20);
+      };
+
+      const handleBrowserHotkey = (e: KeyboardEvent) => {
+        if (settingsRef.current.screen_hotkey_enabled === false) return;
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          void runScreenAssistRef.current({ mode: 'explain' });
+        }
+      };
+
+      document.addEventListener('copy', handleBrowserCopy);
+      window.addEventListener('keydown', handleBrowserHotkey);
+      cleanups.push(() => {
+        document.removeEventListener('copy', handleBrowserCopy);
+        window.removeEventListener('keydown', handleBrowserHotkey);
+      });
+    }
+
+    return () => {
+      for (const fn of cleanups) fn();
+    };
+  }, [isCompanionWindow, setEmotion]);
 
   startBreakTimerRef.current = (secs: number) => {
     selectTimerPreset('break', secs, 'Cozy Break');
@@ -2712,8 +2995,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         handleProactiveAction,
         isScreenAssisting,
         lastScreenAssist,
+        lastHotkeyScreenFrame,
         clearLastScreenAssist,
         runScreenAssist,
+        triggerScreenHotkeyAction,
+        clipboardPrompt,
+        clipboardAssistResult,
+        isClipboardAssisting,
+        runClipboardAssist,
+        dismissClipboardAssist,
+        copyClipboardResult,
+        triggerManualClipboardText,
       }}
     >
       {children}

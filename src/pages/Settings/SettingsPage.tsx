@@ -304,16 +304,74 @@ export function SettingsPage() {
 
           <button
             type="button"
-            onClick={() =>
+            disabled={typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron}
+            onClick={() => {
+              if (!window.kitsuDesktop?.isElectron) return;
               void updateCharacterPrefs({
                 floating_enabled: characterPrefs.floating_enabled === 1 ? 0 : 1,
+              });
+            }}
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            <span className="text-[#E8F0FF]">Desktop Floating Companion</span>
+            <span
+              className={
+                typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron
+                  ? 'text-[#8F9BAD]'
+                  : characterPrefs.floating_enabled
+                    ? 'text-[#42C98A] font-medium'
+                    : 'text-[#8F9BAD]'
+              }
+            >
+              {typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron
+                ? 'Desktop App Only'
+                : characterPrefs.floating_enabled
+                  ? 'Enabled'
+                  : 'Hidden'}
+            </span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-[#2C3340]">
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({
+                smart_clipboard_enabled: settings.smart_clipboard_enabled === false,
               })
             }
             className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
           >
-            <span className="text-[#E8F0FF]">Floating Companion</span>
-            <span className={characterPrefs.floating_enabled ? 'text-[#42C98A] font-medium' : 'text-[#8F9BAD]'}>
-              {characterPrefs.floating_enabled ? 'Enabled' : 'Hidden'}
+            <span className="text-[#E8F0FF]">Smart Clipboard Helper</span>
+            <span
+              className={
+                settings.smart_clipboard_enabled !== false
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
+              }
+            >
+              {settings.smart_clipboard_enabled !== false ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({
+                screen_hotkey_enabled: settings.screen_hotkey_enabled === false,
+              })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Screen-Reading Hotkey (Ctrl+Shift+K)</span>
+            <span
+              className={
+                settings.screen_hotkey_enabled !== false
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
+              }
+            >
+              {settings.screen_hotkey_enabled !== false ? 'On' : 'Off'}
             </span>
           </button>
         </div>
