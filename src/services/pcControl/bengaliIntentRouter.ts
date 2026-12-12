@@ -2,10 +2,14 @@ import { GoogleGenAI } from '@google/genai';
 import { getGeminiKeyPool, getSettings } from '../../../database/db.ts';
 import type { PcControlCommandResponse, PcRiskLevel } from '../../types/kitsu.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
-import { triggerEmergencyStop } from './securityEngine.ts';
+import {
+  getLatestPendingConfirmation,
+  triggerEmergencyStop,
+} from './securityEngine.ts';
 import {
   getRegisteredPcTool,
   listRegisteredPcTools,
+  resolvePendingPcConfirmation,
   runPcToolWithSecurity,
 } from './toolRegistry.ts';
 import type { ParsedIntentDecision } from './types.ts';
@@ -85,6 +89,28 @@ const NON_APP_WORDS = new Set([
   'voice',
   'learning',
   'coding',
+  'minimal',
+  'minimize',
+  'maximize',
+  'full',
+  'fullscreen',
+  'soto',
+  'choto',
+  'chhoto',
+  'small',
+  'boro',
+  'tabs',
+  'song',
+  'gan',
+  'gaan',
+  'video',
+  'audio',
+  'mp3',
+  'mp4',
+  'download',
+  'youtube',
+  'google',
+  'facebook',
 ]);
 
 function extractAppName(text: string): string | null {
@@ -115,9 +141,88 @@ function extractFolderAlias(text: string): string | null {
 }
 
 function isEducationalOrCodingQuestion(text: string): boolean {
-  return /\b(?:how\s+to|what\s+is|explain|example|tutorial|complexity|algorithm|write\s+(?:a|an|me)?\s*(?:code|script|function)|javascript|typescript|python|react|css|html|sql)\b|কীভাবে|কিভাবে|কাকে\s*বলে|উদাহরণ|কোড\s*লিখে/i.test(
+  return /\b(?:how\s+to|what\s+is|explain|complexity|algorithm|write\s+(?:a|an|me)?\s*(?:code|script|function)|javascript|typescript|react|css|html|sql)\b|কীভাবে|কিভাবে|কাকে\s*বলে|উদাহরণ|কোড\s*লিখে/i.test(
     text
   );
+}
+
+const KNOWN_SITES: Array<{ rx: RegExp; site: string }> = [
+  { rx: /\b(?:youtube\s*music|yt\s*music)\b|ইউটিউব\s*মিউজিক/i, site: 'youtube music' },
+  { rx: /\b(?:youtube|yt)\b|ইউটিউব/i, site: 'youtube' },
+  { rx: /\bfacebook\b|\bfb\b|ফেসবুক/i, site: 'facebook' },
+  { rx: /\binstagram\b|\binsta\b|ইনস্টাগ্রাম/i, site: 'instagram' },
+  { rx: /\b(?:twitter|x\.com)\b|টুইটার/i, site: 'twitter' },
+  { rx: /\bwhatsapp\s*web\b|হোয়াটসঅ্যাপ\s*ওয়েব|হোয়াটসঅ্যাপ\s*ওয়েব/i, site: 'whatsapp web' },
+  { rx: /\bgmail\b|জিমেইল/i, site: 'gmail' },
+  { rx: /\bgoogle\s*drive\b|ড্রাইভ/i, site: 'google drive' },
+  { rx: /\bgoogle\s*maps\b|গুগল\s*ম্যাপ/i, site: 'google maps' },
+  { rx: /\bgoogle\b|গুগল/i, site: 'google' },
+  { rx: /\bchatgpt\b|চ্যাটজিপিটি/i, site: 'chatgpt' },
+  { rx: /\bgithub\b|গিটহাব/i, site: 'github' },
+  { rx: /\bnetflix\b|নেটফ্লিক্স/i, site: 'netflix' },
+  { rx: /\bwikipedia\b|\bwiki\b|উইকিপিডিয়া|উইকিপিডিয়া/i, site: 'wikipedia' },
+  { rx: /\bdaraz\b|দারাজ/i, site: 'daraz' },
+  { rx: /\breddit\b|রেডিট/i, site: 'reddit' },
+  { rx: /\blinkedin\b|লিঙ্কডইন/i, site: 'linkedin' },
+  { rx: /\bspotify\b|স্পটিফাই/i, site: 'spotify' },
+];
+
+function extractBrowserPreference(text: string): string {
+  if (/\bchrome\b|ক্রোম/i.test(text)) return 'chrome';
+  if (/\bedge\b|\bmsedge\b|এজ/i.test(text)) return 'edge';
+  if (/\bfirefox\b|ফায়ারফক্স|ফায়ারফক্স/i.test(text)) return 'firefox';
+  return '';
+}
+
+function extractMediaDownloadQuery(text: string, urlMatch: string): string {
+  let q = text;
+  if (urlMatch) q = q.replace(urlMatch, ' ');
+  q = q
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(
+      /\b(?:please|plz|ekta|akta|kono|amar|jonno|theke|kore|koro|kor|dao|daw|na|song|songs|music|audio|video|videos|mp3|mp4|download|save|youtube|yt|in|on|from|a|the|this|that)\b/gi,
+      ' '
+    )
+    .replace(
+      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|থেকে|একটা|আমার|জন্য|করে|করো|দাও|প্লিজ/g,
+      ' '
+    )
+    .replace(/[.,!?"'|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return q;
+}
+
+function extractMediaPlayQuery(text: string): string {
+  return text
+    .replace(
+      /\b(?:please|plz|ekta|akta|kono|amar|amr|jonno|theke|kore|koro|kor|dao|daw|na|te|e|on|in|from|a|the|song|songs|gan|gaan|music|audio|video|videos|track|play|chalao|chala|sunao|shunao|shuna|bajao|pc|computer|laptop|offline|local|online|youtube|yt|spotify|chrome|edge|firefox)\b/gi,
+      ' '
+    )
+    .replace(
+      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|স্পটিফাই|থেকে|একটা|কোনো|আমার|জন্য|করে|করো|দাও|প্লে|চালাও|শোনাও|বাজাও|প্লিজ|পিসি|কম্পিউটার|অফলাইন|অনলাইন/g,
+      ' '
+    )
+    .replace(/\b(?:er|r)\b/gi, ' ')
+    .replace(/[.,!?"'|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractWebsiteSearchQuery(text: string, site: string): string {
+  let q = text;
+  q = q
+    .replace(new RegExp(`\\b${site.replace(/\s+/g, '\\s*')}\\b`, 'gi'), ' ')
+    .replace(/\b(?:youtube|yt|google|facebook|fb|github|wikipedia|daraz|chrome|edge|firefox)\b/gi, ' ')
+    .replace(/ইউটিউব|গুগল|ফেসবুক|ক্রোম/g, ' ')
+    .replace(
+      /\b(?:browser|duke|dhuke|dhuko|duko|diye|te|e|on|in|open|launch|start|go|to|visit|search|play|watch|dekho|chalao|chala|koro|khulo|kholo|jao|jaw)\b/gi,
+      ' '
+    )
+    .replace(/ব্রাউজার|ঢুকে|গিয়ে|খোলো|খুলো|চালু|করো|সার্চ|দেখো|চালাও/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return q;
 }
 
 /**
@@ -533,6 +638,40 @@ export function parseLocalBengaliIntent(
     };
   }
 
+  // 6. Tab & Keyboard shortcuts
+  if (
+    /(?:\btab\s*(?:close|bondho|bandho|kat|kato)|(?:close|bondho|bandho|kat|kato)\s*(?:the\s+|this\s+|ei\s+)?tab\b|ট্যাব\s*(?:বন্ধ|ক্লোজ|কাটো)|(?:এই\s+)?ট্যাব(?:টা|টি)?\s*(?:বন্ধ\s*করো|কাটো))/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      kind: 'tool',
+      toolName: 'KEYBOARD_ACTION',
+      intent: 'KEYBOARD_ACTION',
+      parameters: { shortcut: 'close_tab' },
+      riskLevel: 'medium',
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'thinking',
+    };
+  }
+  if (
+    /(?:\b(?:new|notun)\s*tab\b|\btab\s*(?:khulo|kholo|open)\b|নতুন\s*ট্যাব|ট্যাব\s*খোলো)/i.test(
+      cleaned
+    )
+  ) {
+    return {
+      kind: 'tool',
+      toolName: 'KEYBOARD_ACTION',
+      intent: 'KEYBOARD_ACTION',
+      parameters: { shortcut: 'new_tab' },
+      riskLevel: 'medium',
+      confidence: 0.95,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+
   // 7. Folder open / organize / create / search
   const folder = extractFolderAlias(cleaned);
   if (folder && /গুছিয়ে|সাজাও|অর্গানাইজ|gujhiye|guchiye|sajao|shajao|\borganize\b/i.test(cleaned)) {
@@ -629,32 +768,190 @@ export function parseLocalBengaliIntent(
     };
   }
 
-  // 9. Window control
-  if (/মিনিমাইজ|\bminimize\b/i.test(cleaned)) {
-    const app = extractAppName(cleaned);
-    if (app) {
+  // 8.5. Safe Song / Video Media Download
+  if (
+    /(?:\bdownload\b|ডাউনলোড|\bnamaw\b|\bnamao\b)/i.test(cleaned) &&
+    (/(?:https?:\/\/|youtube|yt|song|gan|gaan|music|audio|video|mp3|mp4|track|clip)/i.test(
+      cleaned
+    ) ||
+      /গান|ভিডিও|অডিও|মিউজিক/.test(cleaned))
+  ) {
+    const urlMatch = /(https?:\/\/[^\s]+)/i.exec(cleaned)?.[1] || '';
+    const isAudio =
+      /\b(?:song|gan|gaan|music|audio|mp3|m4a)\b|গান|অডিও|মিউজিক/i.test(cleaned) &&
+      !/\b(?:video|mp4)\b|ভিডিও/i.test(cleaned);
+    const query = extractMediaDownloadQuery(cleaned, urlMatch);
+    if (!urlMatch && !query) {
+      if (!chatMode) {
+        return {
+          kind: 'clarification',
+          intent: 'DOWNLOAD_MEDIA',
+          parameters: {},
+          riskLevel: 'medium',
+          confidence: 0.85,
+          usedAiRouter: false,
+          clarificationBangla: 'কোন গান বা ভিডিও ডাউনলোড করতে চাচ্ছো? নাম বা লিংকটা বলো।',
+          emotion: 'thinking',
+        };
+      }
+    } else {
       return {
         kind: 'tool',
-        toolName: 'MANAGE_WINDOW',
-        intent: 'MANAGE_WINDOW',
-        parameters: { action: 'minimize', application: app },
-        riskLevel: 'low',
-        confidence: 0.92,
+        toolName: 'DOWNLOAD_MEDIA',
+        intent: 'DOWNLOAD_MEDIA',
+        parameters: {
+          url: urlMatch,
+          query,
+          mediaType: isAudio ? 'audio' : 'video',
+        },
+        riskLevel: 'medium',
+        confidence: 0.94,
         usedAiRouter: false,
         emotion: 'happy',
       };
     }
   }
+
+  // 8.6. Play Song / Music / Video (local Music/Downloads or automatic YouTube/Spotify fallback)
+  if (
+    (/(?:\b(?:play|sunao|shunao|shuna|chalao|chala|bajao)\b|প্লে|শোনাও|বাজাও|চালাও)/i.test(
+      cleaned
+    ) &&
+      /(?:\b(?:song|songs|gan|gaan|music|audio|track)\b|গান|অডিও|মিউজিক)/i.test(cleaned)) ||
+    (/(?:\b(?:video|videos)\b|ভিডিও)/i.test(cleaned) &&
+      /(?:\b(?:play|chalao|dekho)\b|প্লে|চালাও|দেখো)/i.test(cleaned))
+  ) {
+    const isVideo = /\b(?:video|videos)\b|ভিডিও/i.test(cleaned);
+    const preferredSource: 'auto' | 'local' | 'youtube' | 'spotify' = /\bspotify\b|স্পটিফাই/i.test(
+      cleaned
+    )
+      ? 'spotify'
+      : /\b(?:youtube|yt|online)\b|ইউটিউব|অনলাইন/i.test(cleaned)
+        ? 'youtube'
+        : /\b(?:offline|local|pc|computer|downloads?|music\s*folder)\b|পিসি|অফলাইন|ফোল্ডার/i.test(
+              cleaned
+            )
+          ? 'local'
+          : 'auto';
+
+    return {
+      kind: 'tool',
+      toolName: 'PLAY_MEDIA',
+      intent: 'PLAY_MEDIA',
+      parameters: {
+        query: extractMediaPlayQuery(cleaned),
+        mediaType: isVideo ? 'video' : 'audio',
+        preferredSource,
+        preferredBrowser: extractBrowserPreference(cleaned),
+      },
+      riskLevel: 'low',
+      confidence: 0.95,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+
+  // 9. Window controls (supports named app OR active window, plus fullscreen & small screen)
+  if (
+    /(?:\bfull\s*screen\b|\bfullscreen\b|ফুল\s*স্ক্রিন|বড়\s*স্ক্রিন|\bboro\s*screen\b)/i.test(
+      cleaned
+    )
+  ) {
+    const app = extractAppName(cleaned) || 'active';
+    return {
+      kind: 'tool',
+      toolName: 'MANAGE_WINDOW',
+      intent: 'MANAGE_WINDOW',
+      parameters: { action: 'fullscreen', application: app },
+      riskLevel: 'low',
+      confidence: 0.95,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+  if (
+    /(?:\b(?:soto|choto|chhoto|small)\s*screen\b|\brestore\s*(?:window|screen)?\b|ছোট\s*স্ক্রিন|উইন্ডো\s*ছোট)/i.test(
+      cleaned
+    )
+  ) {
+    const app = extractAppName(cleaned) || 'active';
+    return {
+      kind: 'tool',
+      toolName: 'MANAGE_WINDOW',
+      intent: 'MANAGE_WINDOW',
+      parameters: { action: 'small_screen', application: app },
+      riskLevel: 'low',
+      confidence: 0.95,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+  if (/মিনিমাইজ|\bminimize\b|\bminimal\b/i.test(cleaned)) {
+    const app = extractAppName(cleaned) || 'active';
+    return {
+      kind: 'tool',
+      toolName: 'MANAGE_WINDOW',
+      intent: 'MANAGE_WINDOW',
+      parameters: { action: 'minimize', application: app },
+      riskLevel: 'low',
+      confidence: 0.94,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
   if (/ম্যাক্সিমাইজ|\bmaximize\b/i.test(cleaned)) {
-    const app = extractAppName(cleaned);
-    if (app) {
+    const app = extractAppName(cleaned) || 'active';
+    return {
+      kind: 'tool',
+      toolName: 'MANAGE_WINDOW',
+      intent: 'MANAGE_WINDOW',
+      parameters: { action: 'maximize', application: app },
+      riskLevel: 'low',
+      confidence: 0.94,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+
+  // 9.5. Browser / Website Launching (e.g. YouTube, Google, Facebook, URLs, search in browser)
+  const matchedSite = KNOWN_SITES.find((s) => s.rx.test(cleaned));
+  const explicitUrlMatch = /(https?:\/\/[^\s]+|\b[a-z0-9-]{2,}\.(?:com|org|net|io|bd|dev|tv|ai)(?:\/[^\s]*)?)/i.exec(
+    cleaned
+  );
+  const hasOpenOrBrowseVerb =
+    /চালু\s*করো|খোলো|খুলো|ওপেন|ঢোকো|ঢুকো|যাও|দেখো|সার্চ|চালাও|\bchalu(?:\s*koro)?\b|\bkhulo\b|\bkholo\b|\bopen\b|\blaunch\b|\bvisit\b|\bgo\s+to\b|\bsearch\b|\bdhuko\b|\bduko\b|\bjao\b|\bjaw\b|\bdekho\b|\bchalao\b/i.test(
+      cleaned
+    );
+  if ((matchedSite || explicitUrlMatch) && hasOpenOrBrowseVerb) {
+    const preferredBrowser = extractBrowserPreference(cleaned);
+    if (explicitUrlMatch) {
       return {
         kind: 'tool',
-        toolName: 'MANAGE_WINDOW',
-        intent: 'MANAGE_WINDOW',
-        parameters: { action: 'maximize', application: app },
+        toolName: 'OPEN_WEBSITE',
+        intent: 'OPEN_WEBSITE',
+        parameters: {
+          urlOrSite: explicitUrlMatch[1],
+          preferredBrowser,
+        },
         riskLevel: 'low',
-        confidence: 0.92,
+        confidence: 0.96,
+        usedAiRouter: false,
+        emotion: 'happy',
+      };
+    }
+    if (matchedSite) {
+      const searchQuery = extractWebsiteSearchQuery(cleaned, matchedSite.site);
+      return {
+        kind: 'tool',
+        toolName: 'OPEN_WEBSITE',
+        intent: 'OPEN_WEBSITE',
+        parameters: {
+          urlOrSite: matchedSite.site,
+          searchQuery,
+          preferredBrowser,
+        },
+        riskLevel: 'low',
+        confidence: 0.97,
         usedAiRouter: false,
         emotion: 'happy',
       };
@@ -826,14 +1123,34 @@ function shouldTryChatPcFallback(rawText: string): boolean {
     return false;
   }
   const hasPcCue =
-    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি/i.test(
+    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|edge|firefox|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk|youtube|yt|google|facebook|browser|website|tab|window|screen|fullscreen|minimal|minimize|maximize|soto|choto|small|song|songs|gan|gaan|music|video|audio|mp3|mp4)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|স্ক্রিন|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি|ইউটিউব|গুগল|ফেসবুক|ব্রাউজার|ওয়েবসাইট|ট্যাব|উইন্ডো|মিনিমাইজ|ফুল\s*স্ক্রিন|ছোট\s*স্ক্রিন|গান|ভিডিও|মিউজিক/i.test(
       cleaned
     );
   const hasActionVerb =
-    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজাও/i.test(
+    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take|download|namaw|namao|minimize|minimal|maximize|fullscreen|dhuko|duko|jao|jaw|chalao|chala|search|watch|play|sunao|shunao|shuna|bajao)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজাও|ডাউনলোড|মিনিমাইজ|ম্যাক্সিমাইজ|ঢুকো|যাও|চালাও|প্লে|শোনাও|বাজাও/i.test(
       cleaned
     );
   return hasPcCue && hasActionVerb;
+}
+
+function tryMatchPendingConfirmationReply(text: string): boolean | null {
+  const clean = stripWakeWord(text).replace(/[.!?।,\s]+$/g, '').trim();
+  if (!clean) return null;
+  if (
+    /^(?:হ্যাঁ|হাঁ|জি|অবশ্যই|ঠিক\s*আছে|হয়ে\s*যাক|করো|দাও|haan|ha|haa|ji|yes|yep|yeah|ok|okay|sure|approve|confirm|koro|dao)$/i.test(
+      clean
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:না|নাহ|না\s*থাক|বাতিল|বাদ\s*দাও|বন্ধ\s*করো|no|nah|na|cancel|reject|abort|thak)$/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return null;
 }
 
 /**
@@ -843,6 +1160,17 @@ function shouldTryChatPcFallback(rawText: string): boolean {
 export async function tryProcessChatPcCommand(
   text: string
 ): Promise<PcControlCommandResponse | null> {
+  const pendingLatest = getLatestPendingConfirmation();
+  if (pendingLatest) {
+    const decisionReply = tryMatchPendingConfirmationReply(text);
+    if (decisionReply !== null) {
+      return resolvePendingPcConfirmation({
+        confirmationId: pendingLatest.id,
+        approved: decisionReply,
+      });
+    }
+  }
+
   const localDecision = parseLocalBengaliIntent(text, { chatMode: true });
   let decision: ParsedIntentDecision | null = localDecision;
 

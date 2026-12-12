@@ -14,7 +14,8 @@ export type AllowedShortcut =
   | 'save'
   | 'find'
   | 'new_tab'
-  | 'close_tab';
+  | 'close_tab'
+  | 'fullscreen';
 
 const SHORTCUT_SENDKEYS: Record<AllowedShortcut, string> = {
   copy: '^c',
@@ -26,6 +27,7 @@ const SHORTCUT_SENDKEYS: Record<AllowedShortcut, string> = {
   find: '^f',
   new_tab: '^t',
   close_tab: '^w',
+  fullscreen: '{F11}',
 };
 
 export async function performMouseAction(params: {

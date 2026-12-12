@@ -695,6 +695,11 @@ export class KitsuLiveVoiceSession {
         return;
       }
 
+      if (msg.type === 'pc_action' && msg.pcAction) {
+        this.callbacks.onPcAction?.(msg.pcAction);
+        return;
+      }
+
       if (msg.type === 'interrupted') {
         this.handleBargeInStop(false);
         return;

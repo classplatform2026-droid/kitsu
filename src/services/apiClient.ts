@@ -8,6 +8,9 @@ import type {
   ClientTimeContext,
   Conversation,
   KitsuEmotion,
+  LiveInfoPayload,
+  LiveNewsResult,
+  LiveWeatherResult,
   MemoryCategory,
   MemoryConsentStatus,
   MemoryDiagnostics,
@@ -490,6 +493,46 @@ export const api = {
       `/api/companion/context${force ? '?force=1' : ''}`
     ),
 
+  getCompanionPersonality: () =>
+    requestJson<{
+      moodState: import('../types/kitsu').KitsuMoodState;
+      lore: import('../types/kitsu').KitsuSelfLore;
+    }>('/api/companion/personality'),
+
+  updateCompanionLore: (
+    updates: Partial<{
+      bioBangla: string;
+      signatureTea: string;
+      favoriteWeather: string;
+      favoriteMusic: string;
+      favoriteActivity: string;
+      togglePreferenceId: string;
+      addPreference: {
+        label: string;
+        category?: import('../types/kitsu').KitsuLorePreference['category'];
+        note?: string;
+      };
+      removePreferenceId: string;
+    }>
+  ) =>
+    requestJson<{ lore: import('../types/kitsu').KitsuSelfLore }>('/api/companion/lore', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  recordCompanionInteraction: (input: {
+    type: import('../types/kitsu').CompanionInteractionType;
+    text?: string;
+    intensity?: number;
+  }) =>
+    requestJson<{
+      moodState: import('../types/kitsu').KitsuMoodState;
+      reaction: import('../types/kitsu').CompanionInteractionReaction | null;
+    }>('/api/companion/interact', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   getProactiveCheckIn: (params: {
     sessionMinutes: number;
     timerJustCompleted?: boolean;
@@ -512,6 +555,28 @@ export const api = {
 
   assistClipboard: (payload: import('../types/kitsu').ClipboardAssistRequest) =>
     requestJson<import('../types/kitsu').ClipboardAssistResponse>('/api/clipboard/assist', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  stepStoryRpg: (payload: {
+    genre: import('./games/gameTypes').StoryGenreId;
+    customPremise?: string;
+    chapter: number;
+    maxChapters: number;
+    stats: import('./games/gameTypes').StoryRpgStats;
+    currentSceneTitle: string;
+    currentNarrative: string;
+    userAction: string;
+    historySummary?: string;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      fallback?: boolean;
+      step?: import('./games/gameTypes').StoryRpgStepOutcome;
+      model?: string;
+      error?: string;
+    }>('/api/games/story/step', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -622,12 +687,29 @@ export const api = {
         clientTime: options?.clientTime,
       }),
     }),
+
+  getLiveWeather: (location?: string) =>
+    requestJson<LiveWeatherResult>(
+      `/api/live/weather${location ? `?location=${encodeURIComponent(location)}` : ''}`
+    ),
+
+  getLiveNews: (params?: { query?: string; topic?: string; lang?: 'bn' | 'en' | 'auto'; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.query) qs.set('query', params.query);
+    if (params?.topic) qs.set('topic', params.topic);
+    if (params?.lang) qs.set('lang', params.lang);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const q = qs.toString();
+    return requestJson<LiveNewsResult>(`/api/live/news${q ? `?${q}` : ''}`);
+  },
 };
 
 export interface StreamChatCallbacks {
   onUserMessage?: (msg: ChatMessage) => void;
   onMemoriesUsed?: (memories: MemoryItem[]) => void;
   onEmotion?: (emotion: KitsuEmotion) => void;
+  onLiveToolStatus?: (statusText: string) => void;
+  onLiveInfo?: (info: LiveInfoPayload) => void;
   onProviderFailover?: (info: {
     fromProvider: string;
     toProvider: string;
@@ -645,6 +727,7 @@ export interface StreamChatCallbacks {
     pc_action?: PcControlCommandResponse;
     quick_action?: QuickActionCommandResult;
     quick_actions?: QuickActionCommandResult[];
+    live_infos?: LiveInfoPayload[];
     suggested_memory?: {
       title: string;
       category: MemoryCategory;
@@ -695,6 +778,8 @@ export async function streamChatEndpoint(
       if (eventName === 'user_message') callbacks.onUserMessage?.(parsed.message);
       else if (eventName === 'memories_used') callbacks.onMemoriesUsed?.(parsed.memories);
       else if (eventName === 'emotion') callbacks.onEmotion?.(parsed.emotion);
+      else if (eventName === 'live_tool_status') callbacks.onLiveToolStatus?.(parsed.statusText || '');
+      else if (eventName === 'live_info' && parsed.info) callbacks.onLiveInfo?.(parsed.info);
       else if (eventName === 'provider_failover') callbacks.onProviderFailover?.(parsed);
       else if (eventName === 'delta') callbacks.onDelta(parsed.text || '');
       else if (eventName === 'done') callbacks.onDone(parsed);

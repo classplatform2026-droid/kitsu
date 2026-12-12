@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { RotateCcw, Volume2 } from 'lucide-react';
-import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import {
+  CloudRain,
+  Coffee,
+  Heart,
+  Music,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import { KitsuCharacter, type KitsuParticleBurst } from '../../components/character/KitsuCharacter';
 import type { IdleMicroAction } from '../../components/character/KitsuTail';
 import type {
   ActiveMiniActivityId,
@@ -74,19 +84,63 @@ export function CharacterStudioPage() {
     autonomousEnabled,
     setAutonomousEnabled,
     triggerAutonomousActivityPreview,
+    companionMood,
+    kitsuLore,
+    companionContext,
+    recordMoodInteraction,
+    updateKitsuLore,
   } = useKitsu();
 
   const [studioAction, setStudioAction] = useState<IdleMicroAction>('none');
   const [previewActivity, setPreviewActivity] = useState<AutonomousActivityId>('idle');
+  const [stageBubble, setStageBubble] = useState<string | null>(null);
+  const [stageBurst, setStageBurst] = useState<KitsuParticleBurst>('none');
+  const [stageBurstKey, setStageBurstKey] = useState(0);
+  const [customPrefInput, setCustomPrefInput] = useState('');
   const actionTimerRef = useRef<number | null>(null);
   const activityTimerRef = useRef<number | null>(null);
+  const bubbleTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (actionTimerRef.current) window.clearTimeout(actionTimerRef.current);
       if (activityTimerRef.current) window.clearTimeout(activityTimerRef.current);
+      if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
     };
   }, []);
+
+  const showStageFeedback = (text: string, burst: KitsuParticleBurst = 'hearts') => {
+    if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
+    setStageBubble(text);
+    setStageBurst(burst);
+    setStageBurstKey((k) => k + 1);
+    bubbleTimerRef.current = window.setTimeout(() => {
+      setStageBubble(null);
+      setStageBurst('none');
+    }, 3600);
+  };
+
+  const triggerMoodAction = async (type: 'praise' | 'pet' | 'cheer') => {
+    const res = await recordMoodInteraction(type);
+    if (res?.reaction) {
+      showStageFeedback(res.reaction.bubbleText, res.reaction.burst);
+    }
+  };
+
+  const handleAddCustomLore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = customPrefInput.trim();
+    if (!clean) return;
+    setCustomPrefInput('');
+    await updateKitsuLore({
+      addPreference: {
+        label: clean,
+        category: 'favorite',
+        note: clean,
+      },
+    });
+    showStageFeedback(`নতুন পছন্দ মনে রাখলাম: "${clean}"~`, 'sparkles');
+  };
 
   const triggerSpecialAction = (action: Exclude<IdleMicroAction, 'none'>) => {
     if (actionTimerRef.current) window.clearTimeout(actionTimerRef.current);
@@ -126,7 +180,12 @@ export function CharacterStudioPage() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
       {/* Stage */}
       <div className="lg:col-span-5 lg:sticky lg:top-4 flex flex-col justify-between rounded-xl border border-[#2C3340] bg-[#161A22] p-5">
-        <div className="flex min-h-[280px] items-center justify-center py-4">
+        <div className="relative flex min-h-[280px] items-center justify-center py-4">
+          {stageBubble && (
+            <div className="pointer-events-none absolute top-1 left-1/2 z-10 -translate-x-1/2 max-w-[260px] rounded-xl border border-[#368BFF]/55 bg-[#1D222B]/95 px-3 py-1.5 text-center text-xs font-medium text-[#E8F0FF] shadow-lg">
+              {stageBubble}
+            </div>
+          )}
           <KitsuCharacter
             emotion={emotion}
             preferences={characterPrefs}
@@ -134,7 +193,10 @@ export function CharacterStudioPage() {
             mouthLevel={mouthLevel}
             externalAction={studioAction}
             autonomousActivity={previewActivity}
+            particleBurst={stageBurst}
+            particleBurstKey={stageBurstKey}
             onInteractClick={() => setEmotion('excited', { persistent: true })}
+            onPetZone={() => void triggerMoodAction('pet')}
           />
         </div>
 
@@ -337,6 +399,168 @@ export function CharacterStudioPage() {
               );
             })}
           </div>
+        </section>
+
+        {/* Bond, Mood Memory & Personal Lore */}
+        <section className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold text-[#E8F0FF]">
+                Bond, Mood Memory &amp; Personality
+              </h2>
+              <p className="mt-0.5 text-[11px] text-[#8F9BAD]">
+                কথা বলা, প্রশংসা বা আদরে বন্ড বাড়ে; অনেকক্ষণ দূরে থাকলে মিষ্টি অভিমান করে।
+              </p>
+            </div>
+            {companionMood && (
+              <span
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                  companionMood.isSulky
+                    ? 'border-[#F06D78]/50 bg-[#F06D78]/10 text-[#F06D78]'
+                    : 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF]'
+                }`}
+              >
+                {companionMood.moodLabelBangla}
+              </span>
+            )}
+          </div>
+
+          {companionMood && (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                <div className="text-[10px] text-[#8F9BAD]">Bond Tier</div>
+                <div className="mt-0.5 text-xs font-semibold text-[#E8F0FF] truncate">
+                  Lv.{companionMood.bondLevel} · {companionMood.bondTierBangla}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                <div className="text-[10px] text-[#8F9BAD]">Affection</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-[#5BA2FF] tabular-nums">
+                  {companionMood.affectionPoints} pts
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                <div className="text-[10px] text-[#8F9BAD]">Streak &amp; Praise</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-[#E8F0FF] tabular-nums">
+                  {companionMood.streakDays}d · {companionMood.praiseCount} প্রশংসা
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                <div className="text-[10px] text-[#8F9BAD]">Live Context</div>
+                <div className="mt-0.5 text-xs font-medium text-[#42C98A] truncate">
+                  {companionContext?.mediaHint ||
+                    companionContext?.appName ||
+                    companionContext?.vibeLabel ||
+                    'Cozy Idle'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void triggerMoodAction('praise')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#2B4368] cursor-pointer"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#5BA2FF]" />
+              <span>প্রশংসা করো</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void triggerMoodAction('pet')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+            >
+              <Heart className="h-3.5 w-3.5 text-[#F06D78]" />
+              <span>মাথায় আদর</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void triggerMoodAction('cheer')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+            >
+              <Coffee className="h-3.5 w-3.5 text-[#42C98A]" />
+              <span>{companionMood?.isSulky ? 'অভিমান ভাঙাও' : 'মন ভালো করো'}</span>
+            </button>
+          </div>
+
+          {kitsuLore && (
+            <div className="space-y-3 rounded-lg border border-[#2C3340] bg-[#161A22] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#E8F0FF]">
+                  Kitsu&apos;s Personal Likes &amp; Quirks
+                </span>
+                <div className="flex items-center gap-3 text-[11px] text-[#8F9BAD]">
+                  <span className="inline-flex items-center gap-1">
+                    <CloudRain className="h-3 w-3 text-[#5BA2FF]" />
+                    বৃষ্টি
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Coffee className="h-3 w-3 text-[#42C98A]" />
+                    চা
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Music className="h-3 w-3 text-[#5BA2FF]" />
+                    গান
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-[#929DAD]">{kitsuLore.bioBangla}</p>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {kitsuLore.preferences.map((pref) => (
+                  <div
+                    key={pref.id}
+                    className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                      pref.enabled
+                        ? 'border-[#368BFF]/40 bg-[#1D222B] text-[#E8F0FF]'
+                        : 'border-[#2C3340] bg-[#14171F] text-[#8F9BAD] opacity-75'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void updateKitsuLore({ togglePreferenceId: pref.id })}
+                      className="text-left flex-1 min-w-0 cursor-pointer"
+                    >
+                      <div className="font-medium truncate">{pref.label}</div>
+                      <div className="mt-0.5 text-[11px] text-[#8F9BAD] line-clamp-2">
+                        {pref.note}
+                      </div>
+                    </button>
+                    {pref.id.startsWith('pref-custom-') && (
+                      <button
+                        type="button"
+                        onClick={() => void updateKitsuLore({ removePreferenceId: pref.id })}
+                        className="text-[#8F9BAD] hover:text-[#F06D78] cursor-pointer shrink-0 p-0.5"
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <form onSubmit={(e) => void handleAddCustomLore(e)} className="flex gap-2 pt-1">
+                <input
+                  type="text"
+                  value={customPrefInput}
+                  onChange={(e) => setCustomPrefInput(e.target.value)}
+                  placeholder="কিৎসুর নতুন কোনো পছন্দ যোগ করো (যেমন: কফি, রাতের তারা)..."
+                  className="flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-1.5 text-xs text-[#E8F0FF] placeholder:text-[#6F7B8F] focus:border-[#368BFF] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!customPrefInput.trim()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add</span>
+                </button>
+              </form>
+            </div>
+          )}
         </section>
       </div>
     </div>

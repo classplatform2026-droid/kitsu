@@ -35,6 +35,7 @@ export function createInitialGameMemory(): GameMemoryStore {
       rps: createEmptyGameStats(),
       puzzle: createEmptyGameStats(),
       tictactoe: createEmptyGameStats(),
+      story_rpg: createEmptyGameStats(),
     },
     recentHistory: [],
     invitationCooldownUntil: 0,
@@ -62,6 +63,7 @@ export function loadGameMemory(): GameMemoryStore {
         rps: { ...createEmptyGameStats(), ...(parsed.byGame?.rps || {}) },
         puzzle: { ...createEmptyGameStats(), ...(parsed.byGame?.puzzle || {}) },
         tictactoe: { ...createEmptyGameStats(), ...(parsed.byGame?.tictactoe || {}) },
+        story_rpg: { ...createEmptyGameStats(), ...(parsed.byGame?.story_rpg || {}) },
       },
       recentHistory: Array.isArray(parsed.recentHistory)
         ? parsed.recentHistory.slice(0, 20)
@@ -94,6 +96,7 @@ const GAME_NAMES_BN: Record<MiniGameId, string> = {
   rps: 'পাথর-কাগজ-কাঁচি',
   puzzle: 'Mini Puzzle',
   tictactoe: 'Tic-Tac-Toe',
+  story_rpg: 'গল্প ও RPG',
 };
 
 export function buildMemoryCommentForOutcome(

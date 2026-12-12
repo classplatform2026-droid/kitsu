@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Backpack,
+  BookOpen,
   Brain,
+  Coins,
   Gamepad2,
   Grid3X3,
   Hand,
+  Heart,
   HelpCircle,
   Mic,
   MicOff,
@@ -18,8 +22,10 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import { api } from '../../services/apiClient';
 import { getGreetingWithGameMemory } from '../../services/games/gameMemoryStore';
 import {
   evaluateRps,
@@ -30,12 +36,21 @@ import {
   RPS_LABELS_BN,
   type MiniPuzzleItem,
 } from '../../services/games/miniGameLogic';
+import {
+  advanceOfflineStorySession,
+  applyStoryStepToStats,
+  createNewStorySession,
+  formatDeltaSummary,
+  STORY_GENRES,
+} from '../../services/games/storyRpgLogic';
 import { parseVoiceGameCommand } from '../../services/games/voiceGameCommandParser';
 import type {
   GameDifficulty,
   GameOutcome,
   MiniGameId,
   RpsMove,
+  StoryGenreId,
+  StoryRpgSession,
   TttCell,
 } from '../../services/games/gameTypes';
 import { unlockAudioContext } from '../../services/voice/voiceEngine';
@@ -48,6 +63,7 @@ const GAME_TABS: Array<{
   subLabelBn: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'story_rpg', label: 'Story RPG', subLabelBn: 'গল্প ও অ্যাডভেঞ্চার', icon: BookOpen },
   { id: 'rps', label: 'Rock Paper Scissors', subLabelBn: 'পাথর-কাগজ-কাঁচি', icon: Hand },
   { id: 'puzzle', label: 'Mini Puzzle', subLabelBn: 'ধাঁধা ও বুদ্ধি', icon: Brain },
   { id: 'tictactoe', label: 'Tic-Tac-Toe', subLabelBn: 'কাটাকুটি (X-O)', icon: Grid3X3 },
@@ -108,6 +124,7 @@ export function GamesPage() {
     endLiveConversation,
     toggleLiveMute,
     notifyUserInteraction,
+    recordMoodInteraction,
   } = useKitsu();
 
   // Stage speech & voice controls
@@ -143,6 +160,16 @@ export function GamesPage() {
   const [tttOutcome, setTttOutcome] = useState<GameOutcome | null>(null);
   const [tttWinLine, setTttWinLine] = useState<[number, number, number] | null>(null);
 
+  // 4. Interactive Story & Text RPG state
+  const [storyGenre, setStoryGenre] = useState<StoryGenreId>('mystery');
+  const [storyUseAi, setStoryUseAi] = useState(true);
+  const [storyPremiseInput, setStoryPremiseInput] = useState('');
+  const [storyCustomActionInput, setStoryCustomActionInput] = useState('');
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storySession, setStorySession] = useState<StoryRpgSession>(() =>
+    createNewStorySession({ genre: 'mystery', mode: 'ai' })
+  );
+
   const speakIfManual = useCallback(
     (text: string, targetEmotion: KitsuEmotion) => {
       if (!isLiveVoiceActive && voiceRepliesEnabled && settings.voice.ttsEnabled) {
@@ -163,12 +190,232 @@ export function GamesPage() {
         setKitsuLine('পাথর, কাগজ নাকি কাঁচি? বলো বা বাটন চাপো—দেখি কে জেতে!');
       } else if (gameId === 'puzzle') {
         setKitsuLine('ধাঁধা মোড রেডি! উত্তর বলো অথবা সাহায্য লাগলে বলো "Hint দাও"!');
+      } else if (gameId === 'story_rpg') {
+        setKitsuLine('চলো দুজনে মিলে গল্পের ভেতর অ্যাডভেঞ্চার করি! অপশন বেছে নাও বা নিজের সিদ্ধান্ত বলো~');
       } else {
         setKitsuLine('Tic-Tac-Toe শুরু! ঘর ১-৯ বা "মাঝখানে" বলো, অথবা "আমি O নেব" বলতে পারো!');
       }
       setEmotion('happy', { durationMs: 2200 });
     },
     [notifyUserInteraction, setSelectedMiniGame, setGameReactionState, setEmotion]
+  );
+
+  /* ------------------------- Interactive Story RPG ------------------------ */
+  const startNewStoryRpg = useCallback(
+    async (
+      nextGenre: StoryGenreId = storyGenre,
+      nextUseAi: boolean = storyUseAi,
+      premiseOverride?: string,
+      fromLiveVoice = false
+    ): Promise<{ replyText: string; emotion: KitsuEmotion }> => {
+      notifyUserInteraction();
+      const cleanPremise = (premiseOverride ?? storyPremiseInput).trim();
+      const base = createNewStorySession({
+        genre: nextGenre,
+        mode: nextUseAi ? 'ai' : 'offline',
+        customPremise: cleanPremise || undefined,
+      });
+
+      setStoryGenre(nextGenre);
+      setStoryUseAi(nextUseAi);
+      setStorySession(base);
+      setGameReactionState('thinking', 0);
+      setEmotion('excited', { durationMs: 2200 });
+
+      if (nextUseAi && (typeof navigator === 'undefined' || navigator.onLine)) {
+        setStoryBusy(true);
+        setKitsuLine('নতুন গল্প সাজাচ্ছি... একটু অপেক্ষা করো~');
+        try {
+          const aiRes = await api.stepStoryRpg({
+            genre: nextGenre,
+            customPremise: cleanPremise || undefined,
+            chapter: 1,
+            maxChapters: base.maxChapters,
+            stats: base.stats,
+            currentSceneTitle: '',
+            currentNarrative: '',
+            userAction: '__START__',
+          });
+          if (aiRes.ok && aiRes.step) {
+            const aiStep = aiRes.step;
+            setStorySession((prev) => ({
+              ...prev,
+              currentStep: aiStep,
+              mode: 'ai',
+            }));
+            setStoryBusy(false);
+            setGameReactionState('idle', 0);
+            setKitsuLine(aiStep.kitsuAside);
+            setEmotion(aiStep.emotion, { durationMs: 3600 });
+            const spoken = `${aiStep.sceneTitle}। ${aiStep.narrative} ${aiStep.kitsuAside}`;
+            if (!fromLiveVoice) speakIfManual(aiStep.kitsuAside, aiStep.emotion);
+            return { replyText: spoken, emotion: aiStep.emotion };
+          }
+        } catch {
+          // Graceful silent fallback to built-in offline story
+        } finally {
+          setStoryBusy(false);
+        }
+      }
+
+      setGameReactionState('idle', 0);
+      setKitsuLine(base.currentStep.kitsuAside);
+      if (!fromLiveVoice) speakIfManual(base.currentStep.kitsuAside, base.currentStep.emotion);
+      return {
+        replyText: `${base.currentStep.sceneTitle}। ${base.currentStep.narrative}`,
+        emotion: base.currentStep.emotion,
+      };
+    },
+    [
+      notifyUserInteraction,
+      setEmotion,
+      setGameReactionState,
+      speakIfManual,
+      storyGenre,
+      storyPremiseInput,
+      storyUseAi,
+    ]
+  );
+
+  const playStoryStep = useCallback(
+    async (
+      action: { choiceId?: string; customActionText?: string },
+      fromLiveVoice = false
+    ): Promise<{ replyText: string; emotion: KitsuEmotion }> => {
+      if (storyBusy) {
+        return { replyText: 'একটু দাঁড়াও, পরের দৃশ্য তৈরি হচ্ছে!', emotion: 'thinking' };
+      }
+      if (storySession.currentStep.status !== 'ongoing') {
+        const line = 'এই গল্পটা শেষ হয়েছে! নতুন অ্যাডভেঞ্চার শুরু করতে "নতুন গল্প" বাটনে চাপো।';
+        setKitsuLine(line);
+        return { replyText: line, emotion: 'happy' };
+      }
+
+      notifyUserInteraction();
+      const chosenObj = action.choiceId
+        ? storySession.currentStep.choices.find((c) => c.id === action.choiceId)
+        : undefined;
+      const actionLabel =
+        action.customActionText?.trim() || chosenObj?.label || 'এগিয়ে যাও';
+
+      setStoryBusy(true);
+      setGameReactionState('thinking', 0);
+      setEmotion('thinking', { durationMs: 1400 });
+
+      const finishTurn = (
+        nextSess: StoryRpgSession,
+        aside: string,
+        nextEmotion: KitsuEmotion,
+        narrative: string
+      ): { replyText: string; emotion: KitsuEmotion } => {
+        setStorySession(nextSess);
+        setStoryBusy(false);
+        setKitsuLine(aside);
+        setEmotion(nextEmotion, { durationMs: 4200 });
+
+        if (nextSess.currentStep.status === 'victory') {
+          const scoreEarned = Math.max(
+            25,
+            Math.round(nextSess.stats.gold + nextSess.stats.hp * 0.4)
+          );
+          recordMiniGameResult(
+            'story_rpg',
+            'win',
+            scoreEarned,
+            `${nextSess.title} · জয় (+${scoreEarned})`
+          );
+          void recordMoodInteraction('game', { applyEmotion: false });
+          setGameReactionState('celebrating', 3800);
+        } else if (nextSess.currentStep.status === 'defeat') {
+          recordMiniGameResult(
+            'story_rpg',
+            'loss',
+            10,
+            `${nextSess.title} · পরাজয়`
+          );
+          setGameReactionState('losing', 3200);
+        } else {
+          setGameReactionState('idle', 0);
+        }
+
+        const spoken = `${narrative} ${aside}`;
+        if (!fromLiveVoice) speakIfManual(aside, nextEmotion);
+        return { replyText: spoken, emotion: nextEmotion };
+      };
+
+      // Try AI Dynamic Step if enabled & online
+      if (storyUseAi && storySession.mode === 'ai' && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+          const nextChapter = storySession.chapter + 1;
+          const historySummary = storySession.history
+            .slice(-3)
+            .map((h) => `Ch${h.chapter} (${h.userAction || ''}): ${h.sceneTitle}`)
+            .join(' -> ');
+
+          const aiRes = await api.stepStoryRpg({
+            genre: storySession.genre,
+            customPremise: storySession.customPremise,
+            chapter: nextChapter,
+            maxChapters: storySession.maxChapters,
+            stats: storySession.stats,
+            currentSceneTitle: storySession.currentStep.sceneTitle,
+            currentNarrative: storySession.currentStep.narrative,
+            userAction: actionLabel,
+            historySummary,
+          });
+
+          if (aiRes.ok && aiRes.step) {
+            const step = aiRes.step;
+            const nextStats = applyStoryStepToStats(storySession.stats, step);
+            if (nextStats.hp <= 0) {
+              step.status = 'defeat';
+              step.choices = [];
+            }
+            const nextSess: StoryRpgSession = {
+              ...storySession,
+              chapter: Math.min(storySession.maxChapters, nextChapter),
+              stats: nextStats,
+              currentStep: step,
+              history: [
+                ...storySession.history,
+                {
+                  id: `turn-${storySession.chapter}-${Date.now()}`,
+                  chapter: storySession.chapter,
+                  userAction: actionLabel,
+                  sceneTitle: storySession.currentStep.sceneTitle,
+                  narrative: storySession.currentStep.narrative,
+                  kitsuAside: storySession.currentStep.kitsuAside,
+                  deltaSummary: formatDeltaSummary(step),
+                },
+              ],
+            };
+            return finishTurn(nextSess, step.kitsuAside, step.emotion, step.narrative);
+          }
+        } catch {
+          // Graceful offline branch fallback below
+        }
+      }
+
+      // Offline curated story graph fallback
+      const offline = advanceOfflineStorySession(storySession, action);
+      return finishTurn(
+        offline.nextSession,
+        offline.stepOutcome.kitsuAside,
+        offline.stepOutcome.emotion,
+        offline.stepOutcome.narrative
+      );
+    },
+    [
+      notifyUserInteraction,
+      recordMiniGameResult,
+      recordMoodInteraction,
+      setEmotion,
+      setGameReactionState,
+      speakIfManual,
+      storyBusy,
+      storySession,
+      storyUseAi,
+    ]
   );
 
   /* ------------------------- Rock Paper Scissors -------------------------- */
@@ -531,6 +778,7 @@ export function GamesPage() {
             rps: 'চলো পাথর-কাগজ-কাঁচি খেলি! বলো—পাথর, কাগজ নাকি কাঁচি?',
             puzzle: 'Mini Puzzle খুলে দিয়েছি! উত্তর বলো বা "Hint দাও" বলো।',
             tictactoe: 'Tic-Tac-Toe চালু! ঘর ১ থেকে ৯ অথবা "আমি X নেব" বলো।',
+            story_rpg: 'চলো ইন্টারেক্টিভ গল্প ও অ্যাডভেঞ্চার খেলি! ১, ২, ৩ বলো বা নিজের সিদ্ধান্ত বলো।',
           };
           return { handled: true, replyText: labels[parsed.gameId], emotion: 'excited' };
         }
@@ -572,7 +820,23 @@ export function GamesPage() {
           return { handled: true, ...res };
         }
 
+        case 'story_choice': {
+          if (selectedMiniGame !== 'story_rpg') setSelectedMiniGame('story_rpg');
+          const targetChoice = storySession.currentStep.choices[parsed.index];
+          if (!targetChoice) {
+            const line = 'এই মুহূর্তে এতগুলো অপশন নেই—১ থেকে ৩ এর মধ্যে বলো বা নিজের সিদ্ধান্ত বলো!';
+            setKitsuLine(line);
+            return { handled: true, replyText: line, emotion: 'thinking' };
+          }
+          const res = await playStoryStep({ choiceId: targetChoice.id }, fromLiveVoice);
+          return { handled: true, ...res };
+        }
+
         case 'raw_answer': {
+          if (selectedMiniGame === 'story_rpg') {
+            const res = await playStoryStep({ customActionText: parsed.text }, fromLiveVoice);
+            return { handled: true, ...res };
+          }
           if (selectedMiniGame !== 'puzzle') return null;
           const matched = tryMatchPuzzleTextAnswer(parsed.text, fromLiveVoice);
           if (matched.handled) return matched;
@@ -583,6 +847,10 @@ export function GamesPage() {
         }
 
         case 'play_again': {
+          if (selectedMiniGame === 'story_rpg') {
+            const res = await startNewStoryRpg(storyGenre, storyUseAi, undefined, fromLiveVoice);
+            return { handled: true, ...res };
+          }
           if (selectedMiniGame === 'tictactoe') {
             const res = await startNewTttGame(tttPlayerSymbol, tttDifficulty, fromLiveVoice);
             return { handled: true, ...res };
@@ -616,6 +884,11 @@ export function GamesPage() {
       answerPuzzleOption,
       tryMatchPuzzleTextAnswer,
       speakIfManual,
+      storySession.currentStep.choices,
+      playStoryStep,
+      startNewStoryRpg,
+      storyGenre,
+      storyUseAi,
     ]
   );
 
@@ -655,6 +928,9 @@ export function GamesPage() {
   const activeStats = gameMemory.byGame[selectedMiniGame];
 
   const voiceHintText = useMemo(() => {
+    if (selectedMiniGame === 'story_rpg') {
+      return 'ভয়েস কমান্ড: "১ / ২ / ৩", অথবা নিজের যেকোনো সিদ্ধান্ত বলো (যেমন: "দরজা খুলি")';
+    }
     if (selectedMiniGame === 'rps') {
       return 'ভয়েস কমান্ড: "পাথর", "কাগজ", "কাঁচি"';
     }
@@ -1129,6 +1405,273 @@ export function GamesPage() {
                     className="font-medium text-[#5BA2FF] hover:text-[#E8F0FF] cursor-pointer"
                   >
                     নতুন রাউন্ড শুরু করো →
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 4. INTERACTIVE STORY & TEXT RPG */}
+          {selectedMiniGame === 'story_rpg' && (
+            <section className="rounded-xl border border-[#343B48] bg-[#222630] p-5 space-y-4">
+              {/* Header & Mode Switch */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+                    {storySession.title}
+                  </h2>
+                  <p className="text-xs text-[#929DAD] mt-0.5">
+                    অপশন বেছে নাও অথবা নিজের মতো যেকোনো সিদ্ধান্ত লিখে বা ভয়েসে বলো!
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={storyBusy}
+                    onClick={() => void startNewStoryRpg(storyGenre, !storyUseAi)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      storyUseAi
+                        ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                        : 'border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF]'
+                    }`}
+                    title="AI Dynamic Story uses Gemini; Offline Classic uses instant local story paths"
+                  >
+                    {storyUseAi ? 'AI Dynamic Mode' : 'Classic Offline Mode'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={storyBusy}
+                    onClick={() => void startNewStoryRpg(storyGenre, storyUseAi)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>নতুন গল্প</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Genre Picker + Optional Custom Premise */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {STORY_GENRES.map((g) => {
+                  const active = storyGenre === g.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      disabled={storyBusy}
+                      onClick={() => void startNewStoryRpg(g.id, storyUseAi)}
+                      className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                          : 'border-[#343B48] bg-[#191D25] text-[#929DAD] hover:text-[#E8F0FF]'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold truncate">{g.titleBn}</div>
+                      <div className="text-[10px] opacity-75 truncate mt-0.5">{g.subtitleBn}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void startNewStoryRpg(storyGenre, true, storyPremiseInput);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={storyPremiseInput}
+                  onChange={(e) => setStoryPremiseInput(e.target.value)}
+                  placeholder='নিজের গল্পের থিম দিতে পারো (যেমন: "ভুতুড়ে ট্রেনে মধ্যরাত")...'
+                  className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#161A22] px-3 py-1.5 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/60 focus:border-[#368BFF] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={storyBusy || !storyPremiseInput.trim()}
+                  className="rounded-lg border border-[#343B48] bg-[#191D25] px-3 py-1.5 text-xs font-medium text-[#5BA2FF] hover:border-[#368BFF] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+                >
+                  থিম দিয়ে শুরু
+                </button>
+              </form>
+
+              {/* RPG HUD Stats Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-[#343B48] bg-[#191D25] p-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <Heart className="h-4 w-4 text-[#F06D78] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#929DAD]">স্বাস্থ্য (HP)</div>
+                    <div className="font-mono font-semibold text-[#E8F0FF] tabular-nums">
+                      {storySession.stats.hp}/{storySession.stats.maxHp}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Zap className="h-4 w-4 text-[#FBBF24] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#929DAD]">এনার্জি</div>
+                    <div className="font-mono font-semibold text-[#E8F0FF] tabular-nums">
+                      {storySession.stats.energy}%
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Coins className="h-4 w-4 text-[#42C98A] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#929DAD]">কয়েন / সূত্র</div>
+                    <div className="font-mono font-semibold text-[#E8F0FF] tabular-nums">
+                      {storySession.stats.gold}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Backpack className="h-4 w-4 text-[#5BA2FF] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[#929DAD]">ব্যাগ ({storySession.stats.items.length})</div>
+                    <div className="truncate font-medium text-[#E8F0FF]" title={storySession.stats.items.join(', ')}>
+                      {storySession.stats.items.length > 0
+                        ? storySession.stats.items.join(', ')
+                        : 'খালি'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Previous Chapters Log */}
+              {storySession.history.length > 0 && (
+                <div className="max-h-40 overflow-y-auto space-y-2 rounded-xl border border-[#343B48]/80 bg-[#161A22]/85 p-3 text-xs">
+                  {storySession.history.map((h) => (
+                    <div key={h.id} className="border-b border-[#2C3340] last:border-b-0 pb-2 last:pb-0 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-[#8F9BAD]">
+                        <span className="font-semibold text-[#5BA2FF]">{h.sceneTitle}</span>
+                        {h.deltaSummary && (
+                          <span className="font-mono text-[10px] text-[#42C98A]">{h.deltaSummary}</span>
+                        )}
+                      </div>
+                      {h.userAction && (
+                        <div className="text-[11px] text-[#E8F0FF]/85">
+                          ▸ তোমার পদক্ষেপ: {h.userAction}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Active Scene Narrative Card */}
+              <div className="rounded-xl border border-[#368BFF]/40 bg-[#191D25] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-[#5BA2FF]">
+                    {storySession.currentStep.sceneTitle}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#929DAD]">
+                    Chapter {storySession.chapter}/{storySession.maxChapters} ·{' '}
+                    {storySession.currentStep.usedAi ? 'AI' : 'Classic'}
+                  </span>
+                </div>
+
+                {storyBusy ? (
+                  <div className="flex items-center gap-2 py-4 text-xs text-[#929DAD]">
+                    <Sparkles className="h-4 w-4 text-[#5BA2FF] animate-pulse" />
+                    <span>পরের অধ্যায় তৈরি হচ্ছে... কিৎসু পরিস্থিতি দেখছে~</span>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-sm leading-relaxed text-[#E8F0FF]">
+                      {storySession.currentStep.narrative}
+                    </p>
+                    <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-xs text-[#A9C7F5]">
+                      <span className="font-semibold text-[#5BA2FF]">কিৎসু: </span>
+                      {storySession.currentStep.kitsuAside}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Choices or Ending Banner */}
+              {storySession.currentStep.status === 'ongoing' ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-2">
+                    {storySession.currentStep.choices.map((choice, idx) => (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        disabled={storyBusy}
+                        onClick={() => void playStoryStep({ choiceId: choice.id }, false)}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[#343B48] bg-[#191D25] px-3.5 py-2.5 text-left text-xs md:text-sm font-medium text-[#E8F0FF] hover:border-[#368BFF] hover:bg-[#223552]/65 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[#343B48] bg-[#222630] font-mono text-xs text-[#5BA2FF]">
+                            {idx + 1}
+                          </span>
+                          <span className="leading-snug">{choice.label}</span>
+                        </span>
+                        {choice.hint && (
+                          <span className="shrink-0 text-[11px] text-[#8F9BAD] hidden sm:inline">
+                            {choice.hint}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Custom Player Action Form */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = storyCustomActionInput.trim();
+                      if (!clean || storyBusy) return;
+                      setStoryCustomActionInput('');
+                      void playStoryStep({ customActionText: clean }, false);
+                    }}
+                    className="flex items-center gap-2 pt-1"
+                  >
+                    <input
+                      type="text"
+                      value={storyCustomActionInput}
+                      onChange={(e) => setStoryCustomActionInput(e.target.value)}
+                      disabled={storyBusy}
+                      placeholder='বা নিজের সিদ্ধান্ত লিখো (যেমন: "লণ্ঠন জ্বালিয়ে ভেতরে ঢুকি")...'
+                      className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#161A22] px-3 py-2 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/60 focus:border-[#368BFF] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={storyBusy || !storyCustomActionInput.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-45 cursor-pointer shrink-0"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>করো</span>
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                    storySession.currentStep.status === 'victory'
+                      ? 'border-[#42C98A]/60 bg-[#42C98A]/10 text-[#E8F0FF]'
+                      : 'border-[#F06D78]/60 bg-[#F06D78]/10 text-[#F06D78]'
+                  }`}
+                >
+                  <div>
+                    <div className="font-semibold text-sm">
+                      {storySession.currentStep.status === 'victory'
+                        ? 'অ্যাডভেঞ্চার সফলভাবে সম্পন্ন!'
+                        : 'অ্যাডভেঞ্চার এখানেই থেমে গেল!'}
+                    </div>
+                    <div className="text-[11px] opacity-85 mt-0.5">
+                      মোট কয়েন/সূত্র: {storySession.stats.gold} · সংগ্রহ:{' '}
+                      {storySession.stats.items.join(', ') || 'কিছুই না'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void startNewStoryRpg(storyGenre, storyUseAi)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>আরেকটি গল্প খেলো</span>
                   </button>
                 </div>
               )}

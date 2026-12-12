@@ -1,4 +1,20 @@
-import { Loader2, Mic, MicOff, PhoneCall, PhoneOff, QrCode, Radio, Smartphone } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Check,
+  ExternalLink,
+  Loader2,
+  Mic,
+  MicOff,
+  Monitor,
+  PhoneCall,
+  PhoneOff,
+  QrCode,
+  Radio,
+  ShieldAlert,
+  Smartphone,
+  X,
+} from 'lucide-react';
+import { api } from '../../services/apiClient';
 import { useKitsu } from '../../store/KitsuContext';
 
 interface LiveVoicePanelProps {
@@ -36,7 +52,90 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
     setPhoneMicModalOpen,
     startPhoneMicPairing,
     disconnectPhoneMic,
+    lastPcAction,
+    notifyPcAction,
   } = useKitsu();
+
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const renderLivePcActionCard = () => {
+    if (!isLiveVoiceActive || !lastPcAction) return null;
+    const needsConfirm = Boolean(lastPcAction.requiresConfirmation && lastPcAction.confirmationId);
+    const rawUrl =
+      typeof lastPcAction.data?.url === 'string'
+        ? lastPcAction.data.url
+        : typeof lastPcAction.data?.searchUrl === 'string'
+          ? lastPcAction.data.searchUrl
+          : '';
+    const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+    const savedFilename =
+      typeof lastPcAction.data?.filename === 'string' ? lastPcAction.data.filename : '';
+    if (!needsConfirm && !safeUrl && !savedFilename) return null;
+
+    const handleConfirm = async (approved: boolean) => {
+      if (!lastPcAction.confirmationId || confirmBusy) return;
+      setConfirmBusy(true);
+      try {
+        const res = await api.confirmPcAction(lastPcAction.confirmationId, approved);
+        notifyPcAction({ ...res, requiresConfirmation: false });
+      } finally {
+        setConfirmBusy(false);
+      }
+    };
+
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#111318]/90 px-3 py-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 text-[#E8F0FF] min-w-0">
+          {needsConfirm ? (
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" />
+          ) : (
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-[#5BA2FF]" />
+          )}
+          <span className="truncate">{lastPcAction.bengaliResponse || lastPcAction.toolName}</span>
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {safeUrl && (
+            <a
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-md border border-[#368BFF]/50 bg-[#223552] px-2 py-0.5 text-[11px] font-medium text-[#E8F0FF] hover:bg-[#2A4266]"
+            >
+              <ExternalLink className="h-3 w-3" />
+              <span>Open</span>
+            </a>
+          )}
+          {savedFilename && (
+            <span className="rounded bg-[#42C98A]/15 px-2 py-0.5 text-[11px] text-[#42C98A]">
+              {savedFilename}
+            </span>
+          )}
+          {needsConfirm && (
+            <>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => void handleConfirm(true)}
+                className="inline-flex items-center gap-1 rounded-md bg-[#42C98A] px-2 py-0.5 text-[11px] font-semibold text-[#111318] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              >
+                <Check className="h-3 w-3" />
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => void handleConfirm(false)}
+                className="inline-flex items-center gap-1 rounded-md border border-[#F06D78]/50 bg-[#F06D78]/10 px-2 py-0.5 text-[11px] font-medium text-[#F06D78] hover:bg-[#F06D78]/20 disabled:opacity-50 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+                <span>Cancel</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const statusMeta = STATE_LABELS[liveVoiceState] || STATE_LABELS.off;
   const micStatusText = isPhoneMicConnected
@@ -118,6 +217,8 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
             </div>
           </div>
         )}
+
+        {renderLivePcActionCard()}
 
         {(liveVoiceError || liveVoiceNotice) && (
           <div className={`text-xs ${liveVoiceError ? 'text-[#F06D78]' : 'text-[#8F9BAD]'}`}>
@@ -239,6 +340,8 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
           )}
         </div>
       )}
+
+      {renderLivePcActionCard()}
 
       {liveVoiceNotice && !liveVoiceError && (
         <div className="text-xs text-[#8F9BAD]">{liveVoiceNotice}</div>

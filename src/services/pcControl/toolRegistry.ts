@@ -9,6 +9,7 @@ import {
   controlAppWindow,
   listRunningApps,
   openApplicationByName,
+  openWebsiteInBrowser,
   searchInstalledApps,
 } from './appController.ts';
 import {
@@ -17,6 +18,7 @@ import {
   performMouseAction,
   type AllowedShortcut,
 } from './automationController.ts';
+import { downloadMediaSafe, playMediaTrack } from './mediaController.ts';
 import {
   copyOrMoveSafeFile,
   createSafeFolder,
@@ -67,6 +69,19 @@ const TOOLS: PcToolDefinition[] = [
     execute: async (p) => {
       const appName = String(p.application);
       const res = await openApplicationByName(appName);
+      if (res.ok && res.openedWebsite) {
+        const site = res.openedWebsite;
+        return {
+          ok: true,
+          resultSummary: `Opened website ${site.siteName} (${site.url})`,
+          bengaliResponse:
+            site.openedLocally === false
+              ? `${site.siteName} লিংকটি প্রস্তুত করেছি—নিচের বাটনে ক্লিক করে ব্রাউজারে খুলে নাও!`
+              : `হয়ে গেছে! ব্রাউজারে ${site.siteName} খুলে দিয়েছি।`,
+          emotion: 'happy',
+          data: { website: site, url: site.url },
+        };
+      }
       if (!res.ok || !res.app) {
         return {
           ok: false,
@@ -82,6 +97,61 @@ const TOOLS: PcToolDefinition[] = [
         bengaliResponse: `হয়ে গেছে! ${res.app.name} খুলে দিয়েছি।`,
         emotion: 'happy',
         data: { app: res.app },
+      };
+    },
+  },
+  {
+    name: 'OPEN_WEBSITE',
+    intent: 'OPEN_WEBSITE',
+    description: 'Open a website or web service (such as YouTube, Google, Facebook, or a URL) in the browser',
+    riskLevel: 'low',
+    validate: (p) => {
+      const urlOrSite = String(p.urlOrSite || p.url || p.site || p.website || p.target || '').trim();
+      const searchQuery = String(p.searchQuery || p.query || '').trim();
+      const preferredBrowser = String(p.preferredBrowser || p.browser || '').trim().toLowerCase();
+      if (!urlOrSite && !searchQuery) {
+        return { valid: false, normalized: {}, errorBangla: 'কোন ওয়েবসাইট বা কী সার্চ করতে চাচ্ছো?' };
+      }
+      return {
+        valid: true,
+        normalized: {
+          urlOrSite: urlOrSite || 'google',
+          searchQuery,
+          preferredBrowser,
+        },
+      };
+    },
+    execute: async (p) => {
+      const res = await openWebsiteInBrowser({
+        urlOrSite: String(p.urlOrSite),
+        searchQuery: String(p.searchQuery || '') || undefined,
+        preferredBrowser: String(p.preferredBrowser || '') || undefined,
+      });
+      if (!res.ok || !res.url) {
+        return {
+          ok: false,
+          resultSummary: `Website open failed: ${p.urlOrSite}`,
+          bengaliResponse: res.error || 'ওয়েবসাইটটি ব্রাউজারে খোলা যায়নি।',
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      const siteLabel = res.siteName || String(p.urlOrSite);
+      const queryNote = p.searchQuery ? ` ("${p.searchQuery}")` : '';
+      return {
+        ok: true,
+        resultSummary: `Opened ${siteLabel}${queryNote} (${res.url})`,
+        bengaliResponse:
+          res.openedLocally === false
+            ? `${siteLabel}${queryNote} লিংকটি তৈরি করেছি—নিচের বাটনে ক্লিক করে ব্রাউজারে খুলে নাও!`
+            : `হয়ে গেছে! ${res.browserName ? `${res.browserName}-এ ` : 'ব্রাউজারে '}${siteLabel}${queryNote} খুলে দিয়েছি।`,
+        emotion: 'happy',
+        data: {
+          siteName: siteLabel,
+          url: res.url,
+          browserName: res.browserName,
+          openedLocally: res.openedLocally,
+        },
       };
     },
   },
@@ -162,24 +232,25 @@ const TOOLS: PcToolDefinition[] = [
   {
     name: 'MANAGE_WINDOW',
     intent: 'MANAGE_WINDOW',
-    description: 'Minimize, maximize, restore, or switch to a running application window',
+    description: 'Minimize, maximize, fullscreen, small screen, restore, or switch active or named windows',
     riskLevel: 'low',
     validate: (p) => {
       const action = String(p.action || 'switch').toLowerCase();
-      const app = String(p.application || '').trim();
-      if (!['minimize', 'maximize', 'restore', 'switch'].includes(action)) {
+      const app = String(p.application || 'active').trim() || 'active';
+      if (!['minimize', 'maximize', 'restore', 'switch', 'fullscreen', 'small_screen'].includes(action)) {
         return { valid: false, normalized: {}, errorBangla: 'উইন্ডো অ্যাকশনটি সঠিক নয়।' };
-      }
-      if (!app) {
-        return { valid: false, normalized: {}, errorBangla: 'কোন অ্যাপের উইন্ডো নিয়ন্ত্রণ করতে চাচ্ছো?' };
       }
       return { valid: true, normalized: { action, application: app } };
     },
     execute: async (p) => {
-      const res = await controlAppWindow(
-        p.action as 'minimize' | 'maximize' | 'restore' | 'switch',
-        String(p.application)
-      );
+      const action = p.action as
+        | 'minimize'
+        | 'maximize'
+        | 'restore'
+        | 'switch'
+        | 'fullscreen'
+        | 'small_screen';
+      const res = await controlAppWindow(action, String(p.application || 'active'));
       if (!res.ok) {
         return {
           ok: false,
@@ -189,11 +260,21 @@ const TOOLS: PcToolDefinition[] = [
           error: res.error,
         };
       }
+      const winName = res.windowTitle || 'অ্যাক্টিভ উইন্ডো';
+      const msgByAction: Record<typeof action, string> = {
+        minimize: `হয়ে গেছে! ${winName} মিনিমাইজ করে দিয়েছি।`,
+        maximize: `হয়ে গেছে! ${winName} ম্যাক্সিমাইজ করে বড় করেছি।`,
+        fullscreen: `হয়ে গেছে! ${winName} ফুল স্ক্রিন (F11) করে দিয়েছি।`,
+        small_screen: `হয়ে গেছে! ${winName} ছোট স্ক্রিনে রিসাইজ করে দিয়েছি।`,
+        restore: `হয়ে গেছে! ${winName} রিস্টোর করেছি।`,
+        switch: `হয়ে গেছে! ${winName} সামনে নিয়ে এসেছি।`,
+      };
       return {
         ok: true,
-        resultSummary: `Window ${p.action} on ${res.windowTitle}`,
-        bengaliResponse: `হয়ে গেছে! ${res.windowTitle} উইন্ডোটি ঠিক করে দিয়েছি।`,
+        resultSummary: `Window ${action} on ${winName}`,
+        bengaliResponse: msgByAction[action],
         emotion: 'happy',
+        data: { action, windowTitle: winName },
       };
     },
   },
@@ -926,16 +1007,33 @@ const TOOLS: PcToolDefinition[] = [
   {
     name: 'KEYBOARD_ACTION',
     intent: 'KEYBOARD_ACTION',
-    description: 'Type safe text or execute an allowlisted keyboard shortcut (copy, paste, select_all, switch_app, undo, save, find)',
+    description: 'Type safe text or execute an allowlisted keyboard shortcut (copy, paste, select_all, switch_app, undo, save, find, new_tab, close_tab, fullscreen)',
     riskLevel: 'medium',
-    confirmPromptBangla: (p) =>
-      p.shortcut
+    confirmPromptBangla: (p) => {
+      if (p.shortcut === 'close_tab') {
+        return 'সক্রিয় ব্রাউজার ট্যাবটি (Ctrl+W) বন্ধ করবো কি?';
+      }
+      return p.shortcut
         ? `কীবোর্ড শর্টকাট (${p.shortcut}) চালানোর অনুমতি দেবে কি?`
-        : 'কীবোর্ডে লেখা টাইপ করার অনুমতি দেবে কি?',
+        : 'কীবোর্ডে লেখা টাইপ করার অনুমতি দেবে কি?';
+    },
     validate: (p) => {
       if (p.shortcut) {
         const sc = String(p.shortcut).toLowerCase() as AllowedShortcut;
-        if (!['copy', 'paste', 'select_all', 'switch_app', 'undo', 'save', 'find', 'new_tab', 'close_tab'].includes(sc)) {
+        if (
+          ![
+            'copy',
+            'paste',
+            'select_all',
+            'switch_app',
+            'undo',
+            'save',
+            'find',
+            'new_tab',
+            'close_tab',
+            'fullscreen',
+          ].includes(sc)
+        ) {
           return { valid: false, normalized: {}, errorBangla: 'এই কীবোর্ড শর্টকাটটি অনুমোদিত নয়।' };
         }
         return { valid: true, normalized: { shortcut: sc } };
@@ -957,11 +1055,157 @@ const TOOLS: PcToolDefinition[] = [
           error: res.errorBangla,
         };
       }
+      const msg =
+        p.shortcut === 'close_tab'
+          ? 'হয়ে গেছে! বর্তমান ট্যাবটি বন্ধ করে দিয়েছি।'
+          : p.shortcut === 'new_tab'
+            ? 'হয়ে গেছে! নতুন ট্যাব খুলে দিয়েছি।'
+            : p.shortcut === 'fullscreen'
+              ? 'হয়ে গেছে! ফুল স্ক্রিন টগল করেছি।'
+              : 'হয়ে গেছে! কীবোর্ড কমান্ড সম্পন্ন করেছি।';
       return {
         ok: true,
         resultSummary: p.shortcut ? `Shortcut ${p.shortcut}` : 'Typed safe text',
-        bengaliResponse: 'হয়ে গেছে! কীবোর্ড কমান্ড সম্পন্ন করেছি।',
+        bengaliResponse: msg,
         emotion: 'happy',
+      };
+    },
+  },
+  {
+    name: 'DOWNLOAD_MEDIA',
+    intent: 'DOWNLOAD_MEDIA',
+    description: 'Safely download a song (audio) or video to the user Downloads folder by URL or title query',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => {
+      const targetLabel = String(p.query || p.url || 'মিডিয়া ফাইল');
+      const kindLabel = p.mediaType === 'audio' ? 'অডিও/গান' : 'ভিডিও';
+      return `"${targetLabel}" (${kindLabel}) তোমার Downloads ফোল্ডারে ডাউনলোড করবো কি?`;
+    },
+    validate: (p) => {
+      const url = String(p.url || '').trim();
+      const query = String(p.query || p.title || '').trim();
+      const rawType = String(p.mediaType || p.type || 'video').toLowerCase();
+      const mediaType: 'audio' | 'video' =
+        rawType === 'audio' || rawType === 'song' || rawType === 'mp3' ? 'audio' : 'video';
+      if (!url && !query) {
+        return {
+          valid: false,
+          normalized: {},
+          errorBangla: 'কোন গান বা ভিডিও ডাউনলোড করতে চাচ্ছো? নাম বা লিংকটা বলো।',
+        };
+      }
+      return { valid: true, normalized: { url, query, mediaType } };
+    },
+    execute: async (p, ctx) => {
+      const res = await downloadMediaSafe({
+        url: String(p.url || '') || undefined,
+        query: String(p.query || '') || undefined,
+        mediaType: p.mediaType === 'audio' ? 'audio' : 'video',
+        approvedFolders: ctx.approvedFolders,
+        signal: ctx.signal,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: res.needsYtDlp ? 'Media download requires yt-dlp' : 'Media download failed',
+          bengaliResponse: res.errorBangla || 'গান বা ভিডিওটি ডাউনলোড করা যায়নি।',
+          emotion: res.needsYtDlp ? 'thinking' : 'sad',
+          error: res.errorBangla,
+          data: {
+            needsYtDlp: res.needsYtDlp,
+            installCommand: res.installCommand,
+            searchUrl: res.searchUrl,
+            url: res.searchUrl,
+          },
+        };
+      }
+      return {
+        ok: true,
+        resultSummary: `Downloaded ${res.filename} (${res.sizeMb ?? 0} MB)`,
+        bengaliResponse: `হয়ে গেছে! "${res.filename}" (${res.sizeMb ?? 0} MB) তোমার Downloads ফোল্ডারে সেভ করেছি।`,
+        emotion: 'happy',
+        data: {
+          filename: res.filename,
+          filePath: res.filePath,
+          sizeMb: res.sizeMb,
+          mediaType: res.mediaType,
+        },
+      };
+    },
+  },
+  {
+    name: 'PLAY_MEDIA',
+    intent: 'PLAY_MEDIA',
+    description:
+      'Play a local song/video from Music or Downloads, or play/search it in YouTube or Spotify in the browser',
+    riskLevel: 'low',
+    validate: (p) => {
+      const query = String(p.query || p.song || p.title || '').trim();
+      const mediaTypeRaw = String(p.mediaType || 'audio').toLowerCase();
+      const mediaType: 'audio' | 'video' = mediaTypeRaw === 'video' ? 'video' : 'audio';
+      const sourceRaw = String(p.preferredSource || 'auto').toLowerCase();
+      const preferredSource: 'auto' | 'local' | 'youtube' | 'spotify' =
+        sourceRaw === 'local' || sourceRaw === 'youtube' || sourceRaw === 'spotify'
+          ? sourceRaw
+          : 'auto';
+      const preferredBrowser = String(p.preferredBrowser || '').trim();
+      return {
+        valid: true,
+        normalized: { query, mediaType, preferredSource, preferredBrowser },
+      };
+    },
+    execute: async (p, ctx) => {
+      const res = await playMediaTrack({
+        query: String(p.query || ''),
+        mediaType: p.mediaType === 'video' ? 'video' : 'audio',
+        preferredSource:
+          (p.preferredSource as 'auto' | 'local' | 'youtube' | 'spotify') || 'auto',
+        preferredBrowser: String(p.preferredBrowser || ''),
+        approvedFolders: ctx.approvedFolders,
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Play media failed',
+          bengaliResponse: res.errorBangla || 'গান বা ভিডিওটি চালানো যায়নি।',
+          emotion: 'sad',
+          error: res.errorBangla,
+        };
+      }
+
+      if (res.source === 'local') {
+        return {
+          ok: true,
+          resultSummary: `Playing local file ${res.filename}`,
+          bengaliResponse: `তোমার পিসি থেকে "${res.filename}" গানটা প্লে করছি!`,
+          emotion: 'happy',
+          data: {
+            source: 'local',
+            filename: res.filename,
+            filePath: res.filePath,
+            mediaType: res.mediaType,
+          },
+        };
+      }
+
+      const queryText = String(p.query || '').trim();
+      const label = res.mediaType === 'video' ? 'ভিডিও' : 'গান';
+      return {
+        ok: true,
+        resultSummary: `Playing ${queryText || label} on ${res.siteName}`,
+        bengaliResponse: res.openedLocally
+          ? `লোকাল ${label} না পেয়ে ${res.browserName}-এ ${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} চালিয়ে দিয়েছি!`
+          : `${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} প্লে করার লিংক তৈরি করেছি—নিচের বাটনে ক্লিক করে চালিয়ে নাও!`,
+        emotion: 'happy',
+        data: {
+          source: res.source,
+          siteName: res.siteName,
+          url: res.url,
+          browserName: res.browserName,
+          openedLocally: res.openedLocally,
+          mediaType: res.mediaType,
+        },
       };
     },
   },

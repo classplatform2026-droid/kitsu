@@ -14,6 +14,7 @@ import {
   type KitsuPetZone,
 } from './KitsuCharacter';
 import { useKitsu } from '../../store/KitsuContext';
+import { buildLiveContextReaction } from '../../utils/liveReactionHelper';
 import type {
   ClipboardAssistMode,
   KitsuEmotion,
@@ -88,6 +89,10 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     dismissClipboardAssist,
     copyClipboardResult,
     launchChatWithPrompt,
+    companionContext,
+    companionMood,
+    kitsuLore,
+    recordMoodInteraction,
   } = useKitsu();
 
   const initialSize = clampSize(characterPrefs.floating_size || 180);
@@ -115,6 +120,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const wheelSaveTimerRef = useRef<number | null>(null);
   const suppressClickUntilRef = useRef(0);
   const clickTimestampsRef = useRef<number[]>([]);
+  const hasShownReunionRef = useRef(false);
+  const lastContextReactedKeyRef = useRef<string | null>(null);
+  const lastContextReactionAtRef = useRef<number>(0);
 
   const draggingRef = useRef<{
     active: boolean;
@@ -203,15 +211,81 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }
   }, [notifyUserInteraction, runScreenAssist, showBubble, triggerBurst]);
 
+  // Show cute absence reunion message once when user returns after >= 4 hours
+  useEffect(() => {
+    if (hasShownReunionRef.current) return;
+    if (!companionMood?.isSulky || companionMood.neglectHours < 4 || !companionMood.reunionGreetingBangla) {
+      return;
+    }
+    if (isDragging || isSpeaking || isLiveVoiceActive) return;
+
+    hasShownReunionRef.current = true;
+    const t = window.setTimeout(() => {
+      setEmotion('angry', { durationMs: 5200 });
+      showBubble(companionMood.reunionGreetingBangla || 'অনেকক্ষণ পরে দেখা হলো~', 5400);
+    }, 900);
+    return () => window.clearTimeout(t);
+  }, [companionMood, isDragging, isLiveVoiceActive, isSpeaking, setEmotion, showBubble]);
+
+  // Live Context Reactions when user listens to music, codes, games, or reads
+  useEffect(() => {
+    if (!companionContext || companionContext.category === 'idle') return;
+    if (isDragging || isSpeaking || isLiveVoiceActive || isScreenAssisting || isClipboardAssisting) return;
+    if (proactiveCheckIn || clipboardPrompt || clipboardAssistResult) return;
+
+    const liveReaction = buildLiveContextReaction({
+      context: companionContext,
+      moodState: companionMood,
+      lore: kitsuLore,
+    });
+    if (!liveReaction) return;
+
+    const now = Date.now();
+    const sameContext = lastContextReactedKeyRef.current === liveReaction.contextKey;
+    if (sameContext && now - lastContextReactionAtRef.current < 100_000) {
+      return;
+    }
+    if (!sameContext && now - lastContextReactionAtRef.current < 16_000) {
+      return;
+    }
+
+    lastContextReactedKeyRef.current = liveReaction.contextKey;
+    lastContextReactionAtRef.current = now;
+
+    setEmotion(liveReaction.emotion, { durationMs: 4400 });
+    if (liveReaction.burst !== 'none') {
+      triggerBurst(liveReaction.burst);
+    }
+    showBubble(liveReaction.bubbleText, 4400);
+  }, [
+    clipboardAssistResult,
+    clipboardPrompt,
+    companionContext,
+    companionMood,
+    isClipboardAssisting,
+    isDragging,
+    isLiveVoiceActive,
+    isScreenAssisting,
+    isSpeaking,
+    kitsuLore,
+    proactiveCheckIn,
+    setEmotion,
+    showBubble,
+    triggerBurst,
+  ]);
+
   // Listen to native Electron context-menu actions
   useEffect(() => {
     if (mode !== 'electron-window' || !window.kitsuDesktop?.onCompanionAction) return;
     return window.kitsuDesktop.onCompanionAction((action) => {
       notifyUserInteraction();
       if (action.type === 'cheer') {
-        setEmotion('happy', { durationMs: 3200 });
-        triggerBurst('hearts');
-        showBubble('হেহে, ধন্যবাদ! মুড ফুরফুরে হয়ে গেল~');
+        void recordMoodInteraction('cheer').then((res) => {
+          const rx = res?.reaction;
+          setEmotion(rx?.emotion || 'happy', { durationMs: 3600 });
+          triggerBurst(rx?.burst && rx.burst !== 'none' ? rx.burst : 'hearts');
+          showBubble(rx?.bubbleText || 'হেহে, ধন্যবাদ! মুড ফুরফুরে হয়ে গেল~', 3200);
+        });
       } else if (action.type === 'size' && typeof action.size === 'number') {
         const safe = clampSize(action.size);
         liveSizeRef.current = safe;
@@ -221,7 +295,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         void triggerFloatingScreenHelp();
       }
     });
-  }, [mode, notifyUserInteraction, setEmotion, showBubble, triggerBurst, triggerFloatingScreenHelp]);
+  }, [mode, notifyUserInteraction, recordMoodInteraction, setEmotion, showBubble, triggerBurst, triggerFloatingScreenHelp]);
 
   // Sync position from persisted prefs when floating_x / floating_y change externally (overlay mode only)
   useEffect(() => {
@@ -480,18 +554,27 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     (zone: KitsuPetZone) => {
       if (draggingRef.current.active) return;
       notifyUserInteraction();
-      setEmotion('caring', { durationMs: 3600 });
-      triggerBurst(zone === 'paws' ? 'sparkles' : 'hearts');
-      showBubble(
+      const instantBubble =
         zone === 'head'
           ? 'পারর~ মাথায় আদর খুব ভালো লাগছে!'
           : zone === 'cheek'
             ? 'হাহা~ স্কার্ফে সুড়সুড়ি লাগে তো!'
-            : 'থ্যাংক ইউ~ আমার থাবা ধরে আছো!',
-        2400
-      );
+            : 'থ্যাংক ইউ~ আমার থাবা ধরে আছো!';
+      setEmotion('caring', { durationMs: 3600 });
+      triggerBurst(zone === 'paws' ? 'sparkles' : 'hearts');
+      showBubble(instantBubble, 2600);
+
+      void recordMoodInteraction('pet').then((res) => {
+        if (res?.reaction?.bubbleText) {
+          setEmotion(res.reaction.emotion, { durationMs: 3800 });
+          if (res.reaction.burst !== 'none') {
+            triggerBurst(res.reaction.burst);
+          }
+          showBubble(res.reaction.bubbleText, 3000);
+        }
+      });
     },
-    [notifyUserInteraction, setEmotion, showBubble, triggerBurst]
+    [notifyUserInteraction, recordMoodInteraction, setEmotion, showBubble, triggerBurst]
   );
 
   const handleHoverWake = () => {
@@ -513,8 +596,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
     if (clickTimestampsRef.current.length >= 4) {
       clickTimestampsRef.current = [];
-      setEmotion('angry', { durationMs: 2800 });
-      showBubble('এই! এত খোঁচা দিচ্ছো কেন?');
+      setEmotion('angry', { durationMs: 3200 });
+      showBubble('এই! এত খোঁচা দিচ্ছো কেন? মিষ্টি অভিমান হলো কিন্তু!', 3200);
+      void recordMoodInteraction('poke', { intensity: 3 });
       return;
     }
 
@@ -524,6 +608,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setEmotion(picked.emotion, { durationMs: 3200 });
     triggerBurst(picked.burst);
     showBubble(picked.line);
+    void recordMoodInteraction(zone === 'cheek' ? 'praise' : 'pet', { applyEmotion: false });
   };
 
   const handleDoubleClick = () => {
@@ -921,7 +1006,11 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         {/* Lightweight Transient Speech Bubble */}
         {!showingScreenCard && !showingClipboardCard && !proactiveCheckIn && bubbleText && (
           <div
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${bubblePlacementClass}`}
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
+              bubbleText.length > 34
+                ? 'w-[228px] whitespace-normal text-center leading-snug'
+                : 'whitespace-nowrap'
+            } ${bubblePlacementClass}`}
           >
             {bubbleText}
           </div>
@@ -1017,9 +1106,12 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
             type="button"
             onClick={() => {
               setContextMenu(null);
-              setEmotion('happy', { durationMs: 3000 });
-              triggerBurst('hearts');
-              showBubble('হাহা, ধন্যবাদ~');
+              void recordMoodInteraction('cheer').then((res) => {
+                const rx = res?.reaction;
+                setEmotion(rx?.emotion || 'happy', { durationMs: 3400 });
+                triggerBurst(rx?.burst && rx.burst !== 'none' ? rx.burst : 'hearts');
+                showBubble(rx?.bubbleText || 'হাহা, ধন্যবাদ~', 3200);
+              });
             }}
             className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
           >

@@ -4,6 +4,7 @@ import type {
   CompanionContextSnapshot,
   ContextActivitySuggestion,
   KitsuEmotion,
+  KitsuMoodState,
   ProactiveCheckInPayload,
 } from '../../types/kitsu.ts';
 import { listRunningApps } from '../pcControl/appController.ts';
@@ -294,6 +295,7 @@ export function buildProactiveCheckIn(params: {
   timerJustCompleted?: boolean;
   context?: CompanionContextSnapshot;
   memoryRows?: Array<{ category: string; title: string; content: string }>;
+  moodState?: KitsuMoodState | null;
   hour?: number;
   lastCheckInReason?: string | null;
 }): ProactiveCheckInPayload | null {
@@ -320,10 +322,31 @@ export function buildProactiveCheckIn(params: {
     createdAt: nowIso,
   });
 
+  if (
+    params.moodState?.isSulky &&
+    params.moodState.neglectHours >= 4 &&
+    params.moodState.reunionGreetingBangla &&
+    params.lastCheckInReason !== 'reunion_miss_you'
+  ) {
+    return makePayload(
+      'reunion_miss_you',
+      'angry',
+      `${namePrefix}${params.moodState.reunionGreetingBangla}`,
+      [
+        {
+          label: 'সরি কিৎসু~',
+          kind: 'open_chat_prompt',
+          payload: 'সরি কিৎসু, অনেকক্ষণ পর এলাম! তোমার অভিমান ভাঙানোর জন্য একটু গল্প করি?',
+        },
+        { label: 'হুম~', kind: 'dismiss' },
+      ]
+    );
+  }
+
   if (params.timerJustCompleted) {
     const snackNote = favFood
       ? `এক কাপ ${favFood} নিয়ে ৫ মিনিট বিশ্রাম নাও!`
-      : 'একটু পানি খেয়ে ৫ মিনিট চোখ আর হাতটা বিশ্রাম দাও!';
+      : 'আমার মতো এক কাপ গরম চা বা একটু পানি খেয়ে ৫ মিনিট চোখটা বিশ্রাম দাও!';
     return makePayload(
       'timer_done',
       'excited',

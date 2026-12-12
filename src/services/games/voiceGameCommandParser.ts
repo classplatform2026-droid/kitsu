@@ -10,6 +10,7 @@ export type ParsedGameVoiceCommand =
   | { type: 'puzzle_hint' }
   | { type: 'puzzle_next' }
   | { type: 'puzzle_option'; index: number }
+  | { type: 'story_choice'; index: number }
   | { type: 'play_again' }
   | { type: 'raw_answer'; text: string };
 
@@ -93,6 +94,9 @@ export function parseVoiceGameCommand(
   if (/(কাটাকুটি|টিক\s*ট্যাক|tic\s*tac)/i.test(lower)) {
     return { type: 'select_game', gameId: 'tictactoe' };
   }
+  if (/(গল্প|অ্যাডভেঞ্চার|টেক্সট\s*আরপিজি|\brpg\b|\bstory\b|\badventure\b)/i.test(lower)) {
+    return { type: 'select_game', gameId: 'story_rpg' };
+  }
 
   // 6. Rematch / play again
   if (/(আবার\s*খেলি|নতুন\s*রাউন্ড|নতুন\s*গেম|\bplay\s*again\b|\brematch\b|\brestart\b)/i.test(lower)) {
@@ -122,6 +126,15 @@ export function parseVoiceGameCommand(
     const optNum = extractBengaliOrDigitNumber(lower);
     if (optNum !== null && optNum >= 1 && optNum <= 4 && raw.length <= 24) {
       return { type: 'puzzle_option', index: optNum - 1 };
+    }
+    return { type: 'raw_answer', text: raw };
+  }
+
+  // 9. Story RPG choice number (1-3) or free-form custom player action
+  if (context.activeGame === 'story_rpg') {
+    const choiceNum = extractBengaliOrDigitNumber(lower);
+    if (choiceNum !== null && choiceNum >= 1 && choiceNum <= 3 && raw.length <= 22) {
+      return { type: 'story_choice', index: choiceNum - 1 };
     }
     return { type: 'raw_answer', text: raw };
   }

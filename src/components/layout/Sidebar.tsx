@@ -45,6 +45,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
     characterPrefs,
     floatingOverlayOpen,
     relationship,
+    companionMood,
     conversations,
     memories,
     tasks,
@@ -228,6 +229,14 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
                   style={{ width: `${relationship.progressPct}%` }}
                 />
               </div>
+              {companionMood && (
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#8F9BAD]">
+                  <span className="truncate">{companionMood.bondTierBangla}</span>
+                  <span className={companionMood.isSulky ? 'text-[#F06D78]' : 'text-[#5BA2FF]'}>
+                    {companionMood.moodLabelBangla}
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             <div

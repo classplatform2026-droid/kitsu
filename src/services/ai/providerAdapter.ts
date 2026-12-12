@@ -1,13 +1,27 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  type FunctionCall,
+  type Part,
+} from '@google/genai';
 import type {
   AIProviderConfig,
   AiQuickActionPayload,
   ChatMessage,
   KitsuEmotion,
+  LiveInfoPayload,
   MemoryCategory,
   MemoryItem,
   StructuredAIResponse,
 } from '../../types/kitsu.ts';
+import {
+  GET_LIVE_NEWS_TOOL,
+  GET_LIVE_WEATHER_TOOL,
+  NON_GEMINI_LIVE_TOOL_DIRECTIVE,
+  executeLiveInfoToolCall,
+  isLiveInfoToolName,
+  parseTextLiveToolCall,
+} from '../info/liveInfoToolBridge.ts';
 
 const VALID_EMOTIONS: ReadonlySet<KitsuEmotion> = new Set([
   'neutral',
@@ -173,6 +187,9 @@ function extractFastStreamState(buffer: string): {
   if (emotionMatch) {
     emotion = sanitizeEmotion(emotionMatch[1].toLowerCase());
     working = working.slice(emotionMatch[0].length);
+  } else if (/^\[\[?tool\b/i.test(working)) {
+    // Model is emitting an internal [[tool:...]] call; keep hidden from user stream
+    return { emotion: null, visibleReply: '' };
   } else if (working.startsWith('[') && working.length < 24 && !working.includes(']]')) {
     // Still streaming the opening [[emotion]] tag; hold until ']]' arrives
     return { emotion: null, visibleReply: '' };
@@ -181,15 +198,16 @@ function extractFastStreamState(buffer: string): {
   // Strip complete hidden tags cleanly
   working = working
     .replace(/\[\[memory\s*:\s*\{[\s\S]*?\}\s*\]\]/gi, '')
-    .replace(/\[\[action\s*:\s*\{[\s\S]*?\}\s*\]\]/gi, '');
+    .replace(/\[\[action\s*:\s*\{[\s\S]*?\}\s*\]\]/gi, '')
+    .replace(/\[\[tool\s*:\s*[^\]]*\]\]/gi, '');
 
   // Hide incomplete trailing [[memory:... or [[action:... tag while streaming
-  const partialTagMatch = /\[\[(?:memory|action)\s*:[\s\S]*$/i.exec(working);
+  const partialTagMatch = /\[\[(?:memory|action|tool)\s*:[\s\S]*$/i.exec(working);
   if (partialTagMatch) {
     working = working.slice(0, partialTagMatch.index);
   } else {
     working = working.replace(
-      /\[\[?(?:m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?|a(?:c(?:t(?:i(?:o(?:n:?)?)?)?)?)?)?$/i,
+      /\[\[?(?:m(?:e(?:m(?:o(?:r(?:y:?)?)?)?)?)?|a(?:c(?:t(?:i(?:o(?:n:?)?)?)?)?)?|t(?:o(?:o(?:l:?)?)?)?)?$/i,
       ''
     );
   }
@@ -277,6 +295,8 @@ function extractPartialJsonReply(buffer: string): string | null {
 export interface StreamCallbacks {
   onDelta: (visibleTextSoFar: string) => void;
   onEmotion?: (emotion: KitsuEmotion) => void;
+  onLiveInfo?: (info: LiveInfoPayload) => void;
+  onLiveToolStatus?: (statusText: string) => void;
   signal?: AbortSignal;
 }
 
@@ -285,6 +305,7 @@ export interface AdapterResult {
   promptTokens: number;
   completionTokens: number;
   model?: string;
+  liveInfos?: LiveInfoPayload[];
 }
 
 function isGemini4Model(model: string): boolean {
@@ -381,6 +402,204 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function streamOpenAiCompatibleOnce(params: {
+  provider: AIProviderConfig;
+  apiKey: string;
+  baseUrl: string;
+  systemPrompt: string;
+  messages: Array<{ role: string; content: string }>;
+  callbacks: StreamCallbacks;
+  suppressToolTags?: boolean;
+}): Promise<{
+  rawBuffer: string;
+  promptTokens: number;
+  completionTokens: number;
+}> {
+  const { provider, apiKey, baseUrl, systemPrompt, messages, callbacks, suppressToolTags } = params;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const resp = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers,
+    signal: callbacks.signal,
+    body: JSON.stringify({
+      model: provider.model,
+      messages: [{ role: 'system', content: systemPrompt }, ...messages],
+      temperature: provider.temperature,
+      max_tokens: provider.max_tokens,
+      stream: true,
+    }),
+  });
+
+  if (!resp.ok) {
+    const errBody = await resp.text();
+    throw new Error(
+      `${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`
+    );
+  }
+
+  let rawBuffer = '';
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let emittedEmotion = false;
+
+  if (resp.body) {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let sseRemainder = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseRemainder += decoder.decode(value, { stream: true });
+      const lines = sseRemainder.split('\n');
+      sseRemainder = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(payload) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (delta) {
+            rawBuffer += delta;
+            if (suppressToolTags && /^\[\[?\s*tool\b/i.test(rawBuffer.trimStart())) {
+              // Hold streaming internal tool call tag
+            } else if (rawBuffer.trimStart().startsWith('{')) {
+              const partial = extractPartialJsonReply(rawBuffer);
+              if (partial !== null) callbacks.onDelta(partial);
+            } else {
+              const fast = extractFastStreamState(rawBuffer);
+              if (fast.emotion && !emittedEmotion) {
+                emittedEmotion = true;
+                callbacks.onEmotion?.(fast.emotion);
+              }
+              if (fast.visibleReply) {
+                callbacks.onDelta(fast.visibleReply);
+              }
+            }
+          }
+          if (parsed.usage) {
+            promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
+            completionTokens = parsed.usage.completion_tokens ?? completionTokens;
+          }
+        } catch {
+          // ignore partial SSE JSON
+        }
+      }
+    }
+  }
+
+  return { rawBuffer, promptTokens, completionTokens };
+}
+
+async function streamAnthropicOnce(params: {
+  provider: AIProviderConfig;
+  apiKey: string;
+  baseUrl: string;
+  systemPrompt: string;
+  messages: Array<{ role: string; content: string }>;
+  callbacks: StreamCallbacks;
+  suppressToolTags?: boolean;
+}): Promise<{
+  rawBuffer: string;
+  promptTokens: number;
+  completionTokens: number;
+}> {
+  const { provider, apiKey, baseUrl, systemPrompt, messages, callbacks, suppressToolTags } = params;
+  const resp = await fetch(`${baseUrl}/messages`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    signal: callbacks.signal,
+    body: JSON.stringify({
+      model: provider.model,
+      system: systemPrompt,
+      messages,
+      max_tokens: provider.max_tokens,
+      temperature: provider.temperature,
+      stream: true,
+    }),
+  });
+
+  if (!resp.ok) {
+    const errBody = await resp.text();
+    throw new Error(
+      `${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`
+    );
+  }
+
+  let rawBuffer = '';
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let emittedEmotion = false;
+
+  if (resp.body) {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let sseRemainder = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseRemainder += decoder.decode(value, { stream: true });
+      const lines = sseRemainder.split('\n');
+      sseRemainder = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        try {
+          const parsed = JSON.parse(payload) as {
+            type?: string;
+            delta?: { text?: string };
+            message?: { usage?: { input_tokens?: number } };
+            usage?: { output_tokens?: number };
+          };
+          if (parsed.type === 'message_start' && parsed.message?.usage?.input_tokens) {
+            promptTokens = parsed.message.usage.input_tokens;
+          }
+          if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
+            rawBuffer += parsed.delta.text;
+            if (suppressToolTags && /^\[\[?\s*tool\b/i.test(rawBuffer.trimStart())) {
+              // Hold streaming internal tool call tag
+            } else if (rawBuffer.trimStart().startsWith('{')) {
+              const partial = extractPartialJsonReply(rawBuffer);
+              if (partial !== null) callbacks.onDelta(partial);
+            } else {
+              const fast = extractFastStreamState(rawBuffer);
+              if (fast.emotion && !emittedEmotion) {
+                emittedEmotion = true;
+                callbacks.onEmotion?.(fast.emotion);
+              }
+              if (fast.visibleReply) {
+                callbacks.onDelta(fast.visibleReply);
+              }
+            }
+          }
+          if (parsed.type === 'message_delta' && parsed.usage?.output_tokens) {
+            completionTokens = parsed.usage.output_tokens;
+          }
+        } catch {
+          // ignore non-JSON events
+        }
+      }
+    }
+  }
+
+  return { rawBuffer, promptTokens, completionTokens };
+}
+
 export async function runAIChatStream(params: {
   provider: AIProviderConfig;
   apiKey: string;
@@ -388,10 +607,13 @@ export async function runAIChatStream(params: {
   history: ChatMessage[];
   userMessage: string;
   allowModelFallback?: boolean;
+  enableLiveInfoTools?: boolean;
   callbacks: StreamCallbacks;
 }): Promise<AdapterResult> {
   const { provider, apiKey, systemPrompt, history, userMessage, callbacks } = params;
   const allowModelFallback = params.allowModelFallback !== false;
+  const enableLiveInfoTools = params.enableLiveInfoTools === true;
+  const liveInfos: LiveInfoPayload[] = [];
 
   if (provider.type === 'gemini') {
     if (!apiKey) {
@@ -401,12 +623,12 @@ export async function runAIChatStream(params: {
     const primaryModel = resolveAutoGeminiModel(provider.model);
     const contents = [
       ...history.slice(-8).map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
+        role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+        parts: [{ text: m.content }] as Part[],
       })),
       {
-        role: 'user',
-        parts: [{ text: userMessage }],
+        role: 'user' as const,
+        parts: [{ text: userMessage }] as Part[],
       },
     ];
 
@@ -438,12 +660,17 @@ export async function runAIChatStream(params: {
       if (isGemini4Model(attempt.model)) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
+      if (enableLiveInfoTools) {
+        config.tools = [{ functionDeclarations: [GET_LIVE_WEATHER_TOOL, GET_LIVE_NEWS_TOOL] }];
+      }
 
       let rawBuffer = '';
       let promptTokens = 0;
       let completionTokens = 0;
       let emittedEmotion = false;
       let emittedVisibleDelta = false;
+      const modelTurnParts: Part[] = [];
+      const pendingCalls: FunctionCall[] = [];
 
       try {
         const stream = await ai.models.generateContentStream({
@@ -456,8 +683,23 @@ export async function runAIChatStream(params: {
           if (callbacks.signal?.aborted) {
             throw new Error('Request aborted by user');
           }
+
+          const candidateParts = chunk.candidates?.[0]?.content?.parts;
+          if (Array.isArray(candidateParts) && candidateParts.length > 0) {
+            for (const part of candidateParts) {
+              modelTurnParts.push(part);
+            }
+          }
+          if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
+            for (const fc of chunk.functionCalls) {
+              if (fc.name && isLiveInfoToolName(fc.name)) {
+                pendingCalls.push(fc);
+              }
+            }
+          }
+
           const chunkText = chunk.text ?? '';
-          if (chunkText) {
+          if (chunkText && pendingCalls.length === 0) {
             rawBuffer += chunkText;
             const fast = extractFastStreamState(rawBuffer);
             if (fast.emotion && !emittedEmotion) {
@@ -475,6 +717,79 @@ export async function runAIChatStream(params: {
           }
         }
 
+        // On-demand tool call execution (ONLY when Gemini decides weather or news is needed)
+        if (pendingCalls.length > 0) {
+          const toolNamesLabel = pendingCalls.some((c) => c.name?.includes('weather'))
+            ? 'Checking live weather...'
+            : 'Fetching live news...';
+          callbacks.onLiveToolStatus?.(toolNamesLabel);
+
+          const functionResponseParts: Part[] = [];
+          for (const fc of pendingCalls) {
+            const toolName = fc.name || 'get_live_news';
+            const exec = await executeLiveInfoToolCall(
+              toolName,
+              (fc.args as Record<string, unknown>) || {}
+            );
+            liveInfos.push(exec.payload);
+            callbacks.onLiveInfo?.(exec.payload);
+            functionResponseParts.push({
+              functionResponse: {
+                id: fc.id,
+                name: toolName,
+                response: { result: exec.toolResultForModel },
+              },
+            });
+          }
+
+          const followUpContents = [
+            ...contents,
+            {
+              role: 'model' as const,
+              parts:
+                modelTurnParts.length > 0
+                  ? modelTurnParts
+                  : (pendingCalls.map((fc) => ({ functionCall: fc })) as Part[]),
+            },
+            {
+              role: 'user' as const,
+              parts: functionResponseParts,
+            },
+          ];
+
+          rawBuffer = '';
+          emittedEmotion = false;
+
+          const stream2 = await ai.models.generateContentStream({
+            model: attempt.model,
+            contents: followUpContents,
+            config,
+          });
+
+          for await (const chunk of stream2) {
+            if (callbacks.signal?.aborted) {
+              throw new Error('Request aborted by user');
+            }
+            const chunkText = chunk.text ?? '';
+            if (chunkText) {
+              rawBuffer += chunkText;
+              const fast = extractFastStreamState(rawBuffer);
+              if (fast.emotion && !emittedEmotion) {
+                emittedEmotion = true;
+                callbacks.onEmotion?.(fast.emotion);
+              }
+              if (fast.visibleReply) {
+                emittedVisibleDelta = true;
+                callbacks.onDelta(fast.visibleReply);
+              }
+            }
+            if (chunk.usageMetadata) {
+              promptTokens += chunk.usageMetadata.promptTokenCount ?? 0;
+              completionTokens += chunk.usageMetadata.candidatesTokenCount ?? 0;
+            }
+          }
+        }
+
         const structured = parseFastTaggedResponse(rawBuffer);
         if (!structured.reply) {
           throw new Error('Empty response received from Gemini.');
@@ -485,6 +800,7 @@ export async function runAIChatStream(params: {
           promptTokens,
           completionTokens,
           model: attempt.model,
+          liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
         };
       } catch (err) {
         if (callbacks.signal?.aborted) {
@@ -517,7 +833,6 @@ export async function runAIChatStream(params: {
     validateProviderEndpoint(baseUrl, provider.type === 'ollama');
 
     const messages = [
-      { role: 'system', content: systemPrompt },
       ...history.slice(-8).map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
         content: m.content,
@@ -525,92 +840,71 @@ export async function runAIChatStream(params: {
       { role: 'user', content: userMessage },
     ];
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
+    const pass1System = enableLiveInfoTools
+      ? `${systemPrompt}\n\n${NON_GEMINI_LIVE_TOOL_DIRECTIVE}`
+      : systemPrompt;
 
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      signal: callbacks.signal,
-      body: JSON.stringify({
-        model: provider.model,
-        messages,
-        temperature: provider.temperature,
-        max_tokens: provider.max_tokens,
-        stream: true,
-      }),
+    const pass1 = await streamOpenAiCompatibleOnce({
+      provider,
+      apiKey,
+      baseUrl,
+      systemPrompt: pass1System,
+      messages,
+      callbacks,
+      suppressToolTags: enableLiveInfoTools,
     });
 
-    if (!resp.ok) {
-      const errBody = await resp.text();
-      throw new Error(`${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`);
+    let finalBuffer = pass1.rawBuffer;
+    let promptTokens = pass1.promptTokens;
+    let completionTokens = pass1.completionTokens;
+
+    const requestedTool = enableLiveInfoTools ? parseTextLiveToolCall(finalBuffer) : null;
+    if (requestedTool) {
+      callbacks.onLiveToolStatus?.(
+        requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
+      );
+      const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
+      liveInfos.push(exec.payload);
+      callbacks.onLiveInfo?.(exec.payload);
+
+      const pass2Messages = [
+        ...messages,
+        {
+          role: 'assistant',
+          content: `Fetched live data via ${requestedTool.name}.`,
+        },
+        {
+          role: 'user',
+          content: `[LIVE API RESULT - ${requestedTool.name}]: ${JSON.stringify(exec.toolResultForModel)}\nNow answer the user's request naturally in their language using ONLY these fresh live details.`,
+        },
+      ];
+
+      const pass2 = await streamOpenAiCompatibleOnce({
+        provider,
+        apiKey,
+        baseUrl,
+        systemPrompt,
+        messages: pass2Messages,
+        callbacks,
+        suppressToolTags: false,
+      });
+      finalBuffer = pass2.rawBuffer;
+      promptTokens += pass2.promptTokens;
+      completionTokens += pass2.completionTokens;
     }
 
-    let rawBuffer = '';
-    let promptTokens = 0;
-    let completionTokens = 0;
-    let emittedEmotion = false;
-
-    if (resp.body) {
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let sseRemainder = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sseRemainder += decoder.decode(value, { stream: true });
-        const lines = sseRemainder.split('\n');
-        sseRemainder = lines.pop() ?? '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          if (payload === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(payload) as {
-              choices?: Array<{ delta?: { content?: string } }>;
-              usage?: { prompt_tokens?: number; completion_tokens?: number };
-            };
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (delta) {
-              rawBuffer += delta;
-              if (rawBuffer.trimStart().startsWith('{')) {
-                const partial = extractPartialJsonReply(rawBuffer);
-                if (partial !== null) callbacks.onDelta(partial);
-              } else {
-                const fast = extractFastStreamState(rawBuffer);
-                if (fast.emotion && !emittedEmotion) {
-                  emittedEmotion = true;
-                  callbacks.onEmotion?.(fast.emotion);
-                }
-                if (fast.visibleReply) {
-                  callbacks.onDelta(fast.visibleReply);
-                }
-              }
-            }
-            if (parsed.usage) {
-              promptTokens = parsed.usage.prompt_tokens ?? promptTokens;
-              completionTokens = parsed.usage.completion_tokens ?? completionTokens;
-            }
-          } catch {
-            // ignore partial SSE JSON
-          }
-        }
-      }
-    }
-
-    const structured = parseStructuredResponse(rawBuffer);
+    const structured = parseStructuredResponse(finalBuffer);
     if (!structured.reply) {
       throw new Error(`${provider.name} returned an empty response.`);
     }
     callbacks.onDelta(structured.reply);
-    return { structured, promptTokens, completionTokens, model: provider.model };
+    return {
+      structured,
+      promptTokens,
+      completionTokens,
+      model: provider.model,
+      liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
+    };
   }
 
   if (provider.type === 'anthropic') {
@@ -628,92 +922,71 @@ export async function runAIChatStream(params: {
       { role: 'user', content: userMessage },
     ];
 
-    const resp = await fetch(`${baseUrl}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      signal: callbacks.signal,
-      body: JSON.stringify({
-        model: provider.model,
-        system: systemPrompt,
-        messages,
-        max_tokens: provider.max_tokens,
-        temperature: provider.temperature,
-        stream: true,
-      }),
+    const pass1System = enableLiveInfoTools
+      ? `${systemPrompt}\n\n${NON_GEMINI_LIVE_TOOL_DIRECTIVE}`
+      : systemPrompt;
+
+    const pass1 = await streamAnthropicOnce({
+      provider,
+      apiKey,
+      baseUrl,
+      systemPrompt: pass1System,
+      messages,
+      callbacks,
+      suppressToolTags: enableLiveInfoTools,
     });
 
-    if (!resp.ok) {
-      const errBody = await resp.text();
-      throw new Error(`${provider.name} (${resp.status}): ${extractNestedErrorMessage(errBody) || resp.statusText}`);
+    let finalBuffer = pass1.rawBuffer;
+    let promptTokens = pass1.promptTokens;
+    let completionTokens = pass1.completionTokens;
+
+    const requestedTool = enableLiveInfoTools ? parseTextLiveToolCall(finalBuffer) : null;
+    if (requestedTool) {
+      callbacks.onLiveToolStatus?.(
+        requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
+      );
+      const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
+      liveInfos.push(exec.payload);
+      callbacks.onLiveInfo?.(exec.payload);
+
+      const pass2Messages = [
+        ...messages,
+        {
+          role: 'assistant',
+          content: `Fetched live data via ${requestedTool.name}.`,
+        },
+        {
+          role: 'user',
+          content: `[LIVE API RESULT - ${requestedTool.name}]: ${JSON.stringify(exec.toolResultForModel)}\nNow answer the user's request naturally in their language using ONLY these fresh live details.`,
+        },
+      ];
+
+      const pass2 = await streamAnthropicOnce({
+        provider,
+        apiKey,
+        baseUrl,
+        systemPrompt,
+        messages: pass2Messages,
+        callbacks,
+        suppressToolTags: false,
+      });
+      finalBuffer = pass2.rawBuffer;
+      promptTokens += pass2.promptTokens;
+      completionTokens += pass2.completionTokens;
     }
 
-    let rawBuffer = '';
-    let promptTokens = 0;
-    let completionTokens = 0;
-    let emittedEmotion = false;
-
-    if (resp.body) {
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let sseRemainder = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sseRemainder += decoder.decode(value, { stream: true });
-        const lines = sseRemainder.split('\n');
-        sseRemainder = lines.pop() ?? '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payload = trimmed.slice(5).trim();
-          try {
-            const parsed = JSON.parse(payload) as {
-              type?: string;
-              delta?: { text?: string };
-              message?: { usage?: { input_tokens?: number } };
-              usage?: { output_tokens?: number };
-            };
-            if (parsed.type === 'message_start' && parsed.message?.usage?.input_tokens) {
-              promptTokens = parsed.message.usage.input_tokens;
-            }
-            if (parsed.type === 'content_block_delta' && parsed.delta?.text) {
-              rawBuffer += parsed.delta.text;
-              if (rawBuffer.trimStart().startsWith('{')) {
-                const partial = extractPartialJsonReply(rawBuffer);
-                if (partial !== null) callbacks.onDelta(partial);
-              } else {
-                const fast = extractFastStreamState(rawBuffer);
-                if (fast.emotion && !emittedEmotion) {
-                  emittedEmotion = true;
-                  callbacks.onEmotion?.(fast.emotion);
-                }
-                if (fast.visibleReply) {
-                  callbacks.onDelta(fast.visibleReply);
-                }
-              }
-            }
-            if (parsed.type === 'message_delta' && parsed.usage?.output_tokens) {
-              completionTokens = parsed.usage.output_tokens;
-            }
-          } catch {
-            // ignore non-JSON events
-          }
-        }
-      }
-    }
-
-    const structured = parseStructuredResponse(rawBuffer);
+    const structured = parseStructuredResponse(finalBuffer);
     if (!structured.reply) {
       throw new Error(`${provider.name} returned an empty response.`);
     }
     callbacks.onDelta(structured.reply);
-    return { structured, promptTokens, completionTokens, model: provider.model };
+    return {
+      structured,
+      promptTokens,
+      completionTokens,
+      model: provider.model,
+      liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
+    };
   }
 
   throw new Error(`Unsupported provider type: ${provider.type}`);

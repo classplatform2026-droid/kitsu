@@ -43,6 +43,7 @@ import {
 } from '../../services/pcControl/localBridgeClient';
 import {
   getSpeechCapabilities,
+  startSmartVoiceCapture,
   startSpeechRecognition,
   unlockAudioContext,
 } from '../../services/voice/voiceEngine';
@@ -423,12 +424,15 @@ export function PcControlPage() {
     setVoiceError(null);
     setIsListening(true);
 
-    const stopFn = startSpeechRecognition({
+    let submitted = false;
+    const stopFn = startSmartVoiceCapture({
       lang: settings.voice.recognitionLang || 'bn-BD',
+      transcribeAudio: (payload) => api.transcribeAudio(payload),
       onInterimOrFinal: (transcript, isFinal) => {
         lastTranscriptRef.current = transcript;
         setCommandInput(transcript);
-        if (isFinal && transcript.trim()) {
+        if (isFinal && transcript.trim() && !submitted) {
+          submitted = true;
           stopPttRef.current?.();
           stopPttRef.current = null;
           setIsListening(false);
@@ -442,6 +446,10 @@ export function PcControlPage() {
       onEnd: () => {
         setIsListening(false);
         stopPttRef.current = null;
+        if (lastTranscriptRef.current.trim() && !submitted) {
+          submitted = true;
+          void executeVoiceOrTextCommand(lastTranscriptRef.current.trim(), 'voice');
+        }
       },
     });
     stopPttRef.current = stopFn;
@@ -1164,6 +1172,30 @@ export function PcControlPage() {
                     <button
                       type="button"
                       onClick={() =>
+                        void runDirectTool('MANAGE_WINDOW', {
+                          action: 'small_screen',
+                          application: proc.name,
+                        })
+                      }
+                      className="rounded border border-[#343B48] bg-[#191D25] px-2 py-1 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                    >
+                      Small
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void runDirectTool('MANAGE_WINDOW', {
+                          action: 'fullscreen',
+                          application: proc.name,
+                        })
+                      }
+                      className="rounded border border-[#343B48] bg-[#191D25] px-2 py-1 text-[10px] text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                    >
+                      Full
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
                         void runDirectTool('CLOSE_APPLICATION', { application: proc.name })
                       }
                       className="rounded border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-2 py-1 text-[10px] text-[#F5B74F] hover:bg-[#F5B74F]/20 cursor-pointer"
@@ -1344,6 +1376,9 @@ export function PcControlPage() {
                   { id: 'select_all', label: 'Select All' },
                   { id: 'undo', label: 'Undo' },
                   { id: 'save', label: 'Save' },
+                  { id: 'new_tab', label: 'New Tab' },
+                  { id: 'close_tab', label: 'Close Tab' },
+                  { id: 'fullscreen', label: 'Full Screen (F11)' },
                   { id: 'switch_app', label: 'Switch App' },
                 ].map((sc) => (
                   <button

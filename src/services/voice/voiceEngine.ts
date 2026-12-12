@@ -39,9 +39,13 @@ export function getSpeechCapabilities(): SpeechCapability {
   const hasAudioCtx =
     typeof window !== 'undefined' &&
     ('AudioContext' in window || 'webkitAudioContext' in window);
+  const hasMicCapture =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
   return {
     ttsSupported: typeof window !== 'undefined' && 'speechSynthesis' in window,
-    sttSupported: typeof window !== 'undefined' && getSpeechRecognitionCtor() !== null,
+    sttSupported:
+      typeof window !== 'undefined' && (getSpeechRecognitionCtor() !== null || (hasAudioCtx && hasMicCapture)),
     neuralTtsSupported: hasAudioCtx || typeof Audio !== 'undefined',
   };
 }
@@ -687,5 +691,267 @@ export function startSpeechRecognition(params: {
   } catch (err) {
     params.onError(err instanceof Error ? err.message : 'Unable to start microphone.');
     return null;
+  }
+}
+
+function downsampleToInt16Pcm(input: Float32Array, inputSampleRate: number, targetSampleRate = 16000): Int16Array {
+  if (inputSampleRate === targetSampleRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+    }
+    return out;
+  }
+
+  const ratio = inputSampleRate / targetSampleRate;
+  const newLength = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(newLength);
+  for (let i = 0; i < newLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = input[Math.min(idx + 1, input.length - 1)] ?? s0;
+    const interpolated = s0 + (s1 - s0) * frac;
+    const clamped = Math.max(-1, Math.min(1, interpolated));
+    out[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+  }
+  return out;
+}
+
+function int16SamplesToBase64(chunks: Int16Array[]): string {
+  const totalSamples = chunks.reduce((sum, c) => sum + c.length, 0);
+  const merged = new Int16Array(totalSamples);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Starts browser Web Speech recognition and transparently falls back to 16kHz PCM
+ * recording + backend transcription when Web Speech is unsupported or hits network errors
+ * (e.g. inside Electron .exe builds).
+ */
+export function startSmartVoiceCapture(params: {
+  lang: string;
+  transcribeAudio?: (input: { audioBase64: string; mimeType?: string; language?: string }) => Promise<{ transcript: string }>;
+  onInterimOrFinal: (text: string, isFinal: boolean) => void;
+  onTranscribing?: (busy: boolean) => void;
+  onError: (err: string) => void;
+  onEnd: () => void;
+}): (() => void) | null {
+  let activeStop: (() => void) | null = null;
+  let stopped = false;
+  let fallbackActive = false;
+
+  const startPcmFallback = () => {
+    if (stopped || fallbackActive) return;
+    if (!params.transcribeAudio || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      params.onError('Speech recognition is unavailable in this environment.');
+      params.onEnd();
+      return;
+    }
+
+    fallbackActive = true;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      params.onError('AudioContext unavailable for microphone capture.');
+      params.onEnd();
+      return;
+    }
+
+    let stream: MediaStream | null = null;
+    let ctx: AudioContext | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    let maxDurationTimer: number | null = null;
+    let finalized = false;
+    const pcmChunks: Int16Array[] = [];
+    let speechDetected = false;
+    let lastVoiceAt = Date.now();
+
+    const finishRecording = async (shouldTranscribe: boolean) => {
+      if (finalized) return;
+      finalized = true;
+      if (maxDurationTimer !== null) {
+        window.clearTimeout(maxDurationTimer);
+        maxDurationTimer = null;
+      }
+      try {
+        processor?.disconnect();
+        sourceNode?.disconnect();
+      } catch {
+        // ignore audio node cleanup
+      }
+      if (stream) {
+        for (const track of stream.getTracks()) track.stop();
+      }
+      if (ctx) {
+        void ctx.close().catch(() => undefined);
+      }
+
+      if (!shouldTranscribe || pcmChunks.length === 0) {
+        params.onEnd();
+        return;
+      }
+
+      params.onTranscribing?.(true);
+      try {
+        const audioBase64 = int16SamplesToBase64(pcmChunks);
+        const res = await params.transcribeAudio!({
+          audioBase64,
+          mimeType: 'audio/pcm;rate=16000',
+          language: params.lang || 'bn-BD',
+        });
+        const text = (res.transcript || '').trim();
+        if (text) {
+          params.onInterimOrFinal(text, true);
+        } else {
+          params.onError('কোনো কথা শোনা যায়নি, আবার বলো।');
+        }
+      } catch (err) {
+        params.onError(err instanceof Error ? err.message : 'Microphone transcription failed.');
+      } finally {
+        params.onTranscribing?.(false);
+        params.onEnd();
+      }
+    };
+
+    activeStop = () => {
+      stopped = true;
+      void finishRecording(true);
+    };
+
+    void navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((mediaStream) => {
+        if (stopped || finalized) {
+          for (const track of mediaStream.getTracks()) track.stop();
+          return;
+        }
+        stream = mediaStream;
+        ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => undefined);
+        }
+        sourceNode = ctx.createMediaStreamSource(mediaStream);
+        processor = ctx.createScriptProcessor(4096, 1, 1);
+        const sampleRate = ctx.sampleRate || 48000;
+
+        processor.onaudioprocess = (ev) => {
+          if (finalized) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          let sumSq = 0;
+          for (let i = 0; i < input.length; i++) {
+            sumSq += input[i] * input[i];
+          }
+          const rms = input.length > 0 ? Math.sqrt(sumSq / input.length) : 0;
+          pcmChunks.push(downsampleToInt16Pcm(input, sampleRate, 16000));
+
+          const now = Date.now();
+          if (rms > 0.018) {
+            speechDetected = true;
+            lastVoiceAt = now;
+          } else if (speechDetected && now - lastVoiceAt > 1400) {
+            void finishRecording(true);
+          }
+        };
+
+        sourceNode.connect(processor);
+        processor.connect(ctx.destination);
+        maxDurationTimer = window.setTimeout(() => {
+          void finishRecording(true);
+        }, 12000);
+      })
+      .catch((err) => {
+        if (!finalized) {
+          params.onError(err instanceof Error ? err.message : 'Microphone permission denied.');
+          void finishRecording(false);
+        }
+      });
+  };
+
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) {
+    startPcmFallback();
+    return () => {
+      stopped = true;
+      activeStop?.();
+    };
+  }
+
+  let receivedSpeech = false;
+  let switchedToFallback = false;
+  const recognition = new Ctor();
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.lang = params.lang || 'bn-BD';
+
+  recognition.onresult = (event) => {
+    let transcript = '';
+    let hasFinal = false;
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+      if (event.results[i].isFinal) hasFinal = true;
+    }
+    const clean = transcript.trim();
+    if (clean) receivedSpeech = true;
+    params.onInterimOrFinal(clean, hasFinal);
+  };
+
+  recognition.onerror = (ev) => {
+    const code = ev.error || '';
+    if (
+      !receivedSpeech &&
+      params.transcribeAudio &&
+      (code === 'network' || code === 'service-not-allowed' || code === 'language-not-supported')
+    ) {
+      switchedToFallback = true;
+      try {
+        recognition.stop();
+      } catch {
+        // ignore stop errors
+      }
+      startPcmFallback();
+      return;
+    }
+    params.onError(code ? `Speech recognition error: ${code}` : 'Microphone error.');
+  };
+
+  recognition.onend = () => {
+    if (switchedToFallback || fallbackActive) return;
+    params.onEnd();
+  };
+
+  try {
+    recognition.start();
+    activeStop = () => {
+      try {
+        recognition.stop();
+      } catch {
+        // ignore stop errors
+      }
+    };
+    return () => {
+      stopped = true;
+      activeStop?.();
+    };
+  } catch {
+    startPcmFallback();
+    return () => {
+      stopped = true;
+      activeStop?.();
+    };
   }
 }

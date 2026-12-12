@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Brain,
   Check,
+  CloudSun,
   Copy,
+  Download,
+  ExternalLink,
   Monitor,
   Mic,
   MicOff,
+  Newspaper,
   PhoneCall,
   PhoneOff,
   Plus,
@@ -27,11 +31,13 @@ import {
   cacheConversationMessages,
   getCachedConversationMessages,
 } from '../../services/offline/indexedDbStore';
-import { startSpeechRecognition, unlockAudioContext } from '../../services/voice/voiceEngine';
+import { resolvePcBridgeTarget } from '../../services/pcControl/localBridgeClient';
+import { startSmartVoiceCapture, unlockAudioContext } from '../../services/voice/voiceEngine';
 import { getClientTimeContext } from '../../utils/clientTime';
 import { useKitsu } from '../../store/KitsuContext';
 import type {
   ChatMessage,
+  LiveInfoPayload,
   MemoryCategory,
   MemoryItem,
   PcControlCommandResponse,
@@ -92,11 +98,14 @@ export function ChatPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribingMic, setIsTranscribingMic] = useState(false);
   const [screenModeBarOpen, setScreenModeBarOpen] = useState(false);
   const [pcActionsByMsgId, setPcActionsByMsgId] = useState<Record<string, PcControlCommandResponse>>({});
   const [quickActionsByMsgId, setQuickActionsByMsgId] = useState<
     Record<string, QuickActionCommandResult>
   >({});
+  const [liveInfosByMsgId, setLiveInfosByMsgId] = useState<Record<string, LiveInfoPayload[]>>({});
+  const [liveToolNotice, setLiveToolNotice] = useState<string | null>(null);
   const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
 
   const autoSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
@@ -105,6 +114,7 @@ export function ChatPage() {
 
   const abortRef = useRef<AbortController | null>(null);
   const stopRecognitionRef = useRef<(() => void) | null>(null);
+  const micSubmittedRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -197,10 +207,66 @@ export function ChatPage() {
     if (!overrideText) setInput('');
 
     const convId = await ensureConversation();
+    const bridgeTarget = resolvePcBridgeTarget('/api/pc/command');
+    if (bridgeTarget.usingRemoteBridge && settings.pc_control?.enabled !== false) {
+      try {
+        const pcResult = await api.tryPcCommand(text, 'chat');
+        if (pcResult && pcResult.handled) {
+          const nowIso = new Date().toISOString();
+          const userMsg: ChatMessage = {
+            id: `local-user-${Date.now()}`,
+            conversation_id: convId,
+            role: 'user',
+            content: text,
+            emotion: 'neutral',
+            intent: null,
+            task_status: null,
+            provider_id: null,
+            model: null,
+            tokens_input: 0,
+            tokens_output: 0,
+            created_at: nowIso,
+          };
+          const assistantMsg: ChatMessage = {
+            id: `local-pc-${Date.now() + 1}`,
+            conversation_id: convId,
+            role: 'assistant',
+            content: pcResult.bengaliResponse || 'হয়ে গেছে!',
+            emotion: pcResult.emotion || 'happy',
+            intent: `pc:${pcResult.intent || 'PC_ACTION'}`,
+            task_status: pcResult.status,
+            provider_id: null,
+            model: 'kitsu-pc-bridge',
+            tokens_input: 0,
+            tokens_output: 0,
+            created_at: new Date().toISOString(),
+          };
+          setMessages((prev) => {
+            const next = [...prev, userMsg, assistantMsg];
+            void cacheConversationMessages(convId, next);
+            return next;
+          });
+          notifyPcAction(pcResult);
+          setPcActionsByMsgId((prev) => ({
+            ...prev,
+            [assistantMsg.id]: pcResult,
+          }));
+          setEmotion(pcResult.emotion || 'happy', { durationMs: 6000 });
+          if (autoSpeakRef.current && assistantMsg.content) {
+            void speakMessage(assistantMsg.content, assistantMsg.emotion);
+          }
+          return;
+        }
+      } catch {
+        // Fall through to standard chat stream when local bridge cannot process this turn
+      }
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
     setIsStreaming(true);
     setStreamingText('');
+    setLiveToolNotice(null);
     setEmotion('thinking', { persistent: true });
 
     try {
@@ -218,10 +284,14 @@ export function ChatPage() {
           onEmotion: (em) => {
             setEmotion(em, { persistent: true });
           },
+          onLiveToolStatus: (statusText) => {
+            if (statusText) setLiveToolNotice(statusText);
+          },
           onProviderFailover: (info) => {
             setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
           },
           onDelta: (visible) => {
+            setLiveToolNotice(null);
             setStreamingText(visible);
           },
           onDone: (payload) => {
@@ -230,6 +300,12 @@ export function ChatPage() {
               void cacheConversationMessages(convId, next);
               return next;
             });
+            if (Array.isArray(payload.live_infos) && payload.live_infos.length > 0) {
+              setLiveInfosByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.live_infos!,
+              }));
+            }
             if (payload.pc_action) {
               notifyPcAction(payload.pc_action);
               setPcActionsByMsgId((prev) => ({
@@ -286,6 +362,7 @@ export function ChatPage() {
       setIsStreaming(false);
       setStreamingText('');
       setFailoverNotice(null);
+      setLiveToolNotice(null);
       abortRef.current = null;
     }
   };
@@ -309,6 +386,7 @@ export function ChatPage() {
     abortRef.current = controller;
     setIsStreaming(true);
     setStreamingText('');
+    setLiveToolNotice(null);
     setEmotion('thinking', { persistent: true });
 
     setMessages((prev) => {
@@ -326,16 +404,28 @@ export function ChatPage() {
         {
           onMemoriesUsed: (mems) => setMemoriesUsed(mems),
           onEmotion: (em) => setEmotion(em, { persistent: true }),
+          onLiveToolStatus: (statusText) => {
+            if (statusText) setLiveToolNotice(statusText);
+          },
           onProviderFailover: (info) => {
             setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
           },
-          onDelta: (visible) => setStreamingText(visible),
+          onDelta: (visible) => {
+            setLiveToolNotice(null);
+            setStreamingText(visible);
+          },
           onDone: (payload) => {
             setMessages((prev) => {
               const next = [...prev, payload.message];
               void cacheConversationMessages(activeConversationId, next);
               return next;
             });
+            if (Array.isArray(payload.live_infos) && payload.live_infos.length > 0) {
+              setLiveInfosByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.live_infos!,
+              }));
+            }
             const actionsToApply =
               Array.isArray(payload.quick_actions) && payload.quick_actions.length > 0
                 ? payload.quick_actions
@@ -376,6 +466,7 @@ export function ChatPage() {
       setIsStreaming(false);
       setStreamingText('');
       setFailoverNotice(null);
+      setLiveToolNotice(null);
       abortRef.current = null;
     }
   };
@@ -491,26 +582,48 @@ export function ChatPage() {
       setIsRecording(false);
       return;
     }
+    if (autoSpeakRef.current) {
+      unlockAudioContext();
+    }
     setErrorMsg(null);
     setIsRecording(true);
+    micSubmittedRef.current = false;
     let latestTranscript = '';
-    const stop = startSpeechRecognition({
+
+    const submitRecognizedText = (raw: string) => {
+      const cleaned = raw.trim();
+      if (!cleaned || micSubmittedRef.current) return;
+      micSubmittedRef.current = true;
+      stopRecognitionRef.current?.();
+      stopRecognitionRef.current = null;
+      setIsRecording(false);
+      void handleSendRef.current(cleaned);
+    };
+
+    const stop = startSmartVoiceCapture({
       lang: settings.voice.recognitionLang || 'bn-BD',
+      transcribeAudio: (payload) => api.transcribeAudio(payload),
       onInterimOrFinal: (text, isFinal) => {
         latestTranscript = text;
         setInput(text);
-        if (isFinal && autoSpeakRef.current && text.trim()) {
-          void handleSend(text.trim());
+        if (isFinal && text.trim()) {
+          submitRecognizedText(text);
         }
+      },
+      onTranscribing: (busy) => {
+        setIsTranscribingMic(busy);
       },
       onError: (err) => {
         setErrorMsg(err);
         setIsRecording(false);
+        setIsTranscribingMic(false);
       },
       onEnd: () => {
         setIsRecording(false);
-        if (latestTranscript && !autoSpeakRef.current) {
-          setInput(latestTranscript);
+        setIsTranscribingMic(false);
+        stopRecognitionRef.current = null;
+        if (latestTranscript.trim()) {
+          submitRecognizedText(latestTranscript);
         }
       },
     });
@@ -717,6 +830,17 @@ export function ChatPage() {
                         const needsConfirm = Boolean(
                           pcAction?.requiresConfirmation && pcAction?.confirmationId
                         );
+                        const rawUrl =
+                          typeof pcAction?.data?.url === 'string'
+                            ? pcAction.data.url
+                            : typeof pcAction?.data?.searchUrl === 'string'
+                              ? pcAction.data.searchUrl
+                              : '';
+                        const safeActionUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+                        const savedFilename =
+                          typeof pcAction?.data?.filename === 'string'
+                            ? pcAction.data.filename
+                            : '';
                         return (
                           <div className="mt-2.5 rounded-lg border border-[#2C3340] bg-[#111318]/90 px-3 py-2 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -744,6 +868,27 @@ export function ChatPage() {
                               <p className="mt-1 text-[11px] text-[#929DAD]">
                                 {pcAction.bengaliResponse}
                               </p>
+                            )}
+                            {(safeActionUrl || savedFilename) && (
+                              <div className="mt-2 flex flex-wrap items-center gap-2">
+                                {safeActionUrl && (
+                                  <a
+                                    href={safeActionUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 rounded-md border border-[#368BFF]/50 bg-[#223552] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:bg-[#2A4266]"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    <span>Open in Browser</span>
+                                  </a>
+                                )}
+                                {savedFilename && (
+                                  <span className="inline-flex items-center gap-1 rounded-md border border-[#42C98A]/40 bg-[#42C98A]/10 px-2 py-0.5 text-[11px] text-[#42C98A]">
+                                    <Download className="h-3 w-3" />
+                                    <span>{savedFilename}</span>
+                                  </span>
+                                )}
+                              </div>
                             )}
                             {needsConfirm && pcAction?.confirmationId && (
                               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -782,6 +927,77 @@ export function ChatPage() {
                           </div>
                         );
                       })()}
+                      {Array.isArray(liveInfosByMsgId[msg.id]) &&
+                        liveInfosByMsgId[msg.id].map((item, idx) =>
+                          item.kind === 'weather' && item.weather.ok ? (
+                            <div
+                              key={`${msg.id}-w-${idx}`}
+                              className="mt-2.5 rounded-lg border border-[#368BFF]/35 bg-[#111318]/90 px-3 py-2.5 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#E8F0FF]">
+                                  <CloudSun className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                                  <span>
+                                    Live Weather · {item.weather.location}
+                                    {item.weather.country ? `, ${item.weather.country}` : ''}
+                                  </span>
+                                </span>
+                                <span className="font-semibold text-[#42C98A]">
+                                  {item.weather.temperatureC}°C · {item.weather.conditionBn}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#929DAD]">
+                                <span>Feels like: {item.weather.feelsLikeC}°C</span>
+                                <span>Humidity: {item.weather.humidityPct}%</span>
+                                <span>Wind: {item.weather.windKmh} km/h</span>
+                                <span>Source: {item.weather.source}</span>
+                              </div>
+                            </div>
+                          ) : item.kind === 'news' && item.news.ok && item.news.articles.length > 0 ? (
+                            <div
+                              key={`${msg.id}-n-${idx}`}
+                              className="mt-2.5 rounded-lg border border-[#368BFF]/35 bg-[#111318]/90 px-3 py-2.5 text-xs"
+                            >
+                              <div className="mb-1.5 flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[#E8F0FF]">
+                                  <Newspaper className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                                  <span>
+                                    Live News · {item.news.query || item.news.topic}
+                                  </span>
+                                </span>
+                                <span className="text-[11px] text-[#929DAD]">
+                                  {item.news.providerLabel}
+                                </span>
+                              </div>
+                              <div className="space-y-1.5">
+                                {item.news.articles.slice(0, 5).map((art, aIdx) => {
+                                  const safeUrl = /^https?:\/\//i.test(art.url) ? art.url : '';
+                                  return (
+                                    <div key={`${msg.id}-art-${aIdx}`} className="flex items-start justify-between gap-2 text-[11.5px]">
+                                      {safeUrl ? (
+                                        <a
+                                          href={safeUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[#9AC5FF] hover:text-[#E8F0FF] hover:underline line-clamp-1"
+                                        >
+                                          {aIdx + 1}. {art.title}
+                                        </a>
+                                      ) : (
+                                        <span className="text-[#E8F0FF]">
+                                          {aIdx + 1}. {art.title}
+                                        </span>
+                                      )}
+                                      <span className="shrink-0 text-[10.5px] text-[#8F9BAD]">
+                                        {art.source}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : null
+                        )}
                     </>
                   )}
 
@@ -847,7 +1063,7 @@ export function ChatPage() {
             <div className="flex flex-col items-start">
               <div className="max-w-[85%] min-w-0 break-words rounded-xl border border-[#2C3340] bg-[#161A22] px-4 py-3 text-[#E8F0FF]">
                 <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-[#5BA2FF]">
-                  <span>Kitsu · thinking...</span>
+                  <span>Kitsu · {liveToolNotice || 'thinking...'}</span>
                   {failoverNotice && (
                     <span className="text-[#E8F0FF]">· {failoverNotice}</span>
                   )}
@@ -855,7 +1071,9 @@ export function ChatPage() {
                 {streamingText ? (
                   <MarkdownMessage content={streamingText} />
                 ) : (
-                  <div className="text-sm text-[#8F9BAD]">Formulating response...</div>
+                  <div className="text-sm text-[#8F9BAD]">
+                    {liveToolNotice || 'Formulating response...'}
+                  </div>
                 )}
               </div>
             </div>
@@ -986,12 +1204,19 @@ export function ChatPage() {
             <button
               type="button"
               onClick={toggleVoiceRecording}
-              className={`flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+              disabled={isTranscribingMic}
+              className={`flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
                 isRecording
                   ? 'border-[#F06D78] bg-[#F06D78]/20 text-[#F06D78]'
                   : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
               }`}
-              title={isRecording ? 'Stop voice input' : 'Start voice input'}
+              title={
+                isTranscribingMic
+                  ? 'Transcribing speech...'
+                  : isRecording
+                    ? 'Stop voice input & send'
+                    : 'Start voice input'
+              }
             >
               {isRecording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </button>

@@ -26,12 +26,25 @@ import type {
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { scheduleConversationConsolidation } from '../memory/memoryConsolidator.ts';
 import { runLocalMemoryPipeline } from '../memory/memoryPipeline.ts';
-import { tryProcessChatPcCommand } from '../pcControl/bengaliIntentRouter.ts';
+import {
+  processBanglaPcCommand,
+  tryProcessChatPcCommand,
+} from '../pcControl/bengaliIntentRouter.ts';
 import {
   buildCurrentDateTimeContext,
   buildQuickActionsStateContext,
   executeAiQuickAction,
 } from '../quickActions/aiQuickActionBridge.ts';
+import {
+  buildPersonalityPromptContext,
+  recordCompanionInteraction,
+} from '../companion/personalityMemoryService.ts';
+import {
+  GET_LIVE_NEWS_TOOL,
+  GET_LIVE_WEATHER_TOOL,
+  executeLiveInfoToolCall,
+  isLiveInfoToolName,
+} from '../info/liveInfoToolBridge.ts';
 import { getPersonaProfile } from './voicePersonas.ts';
 
 const LIVE_MODEL = 'gemini-4-live';
@@ -72,6 +85,23 @@ const KITSU_LIVE_QUICK_ACTION_TOOL: FunctionDeclaration = {
       toolTab: { type: Type.STRING, description: 'tasks, timer, stopwatch, notes, or pc' },
     },
     required: ['type'],
+  },
+};
+
+const KITSU_LIVE_PC_COMMAND_TOOL: FunctionDeclaration = {
+  name: 'kitsuPcCommand',
+  description:
+    'Execute safe Windows/desktop PC, browser, window, or media actions when the user asks to open an app (Chrome, VS Code, Notepad) or open/search a website in a browser (YouTube, Google, Facebook, Spotify), play a song or music/video ("Ekta gan play koro", "Shape of You song play koro"), close or open browser tabs, minimize/maximize/fullscreen/small-screen (soto screen) a window, download a song/video, control volume, take a screenshot, check RAM/CPU/disk/battery/network, manage folders/files, or confirm ("haan"/"yes"/"na"/"cancel") a pending PC action.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      command: {
+        type: Type.STRING,
+        description:
+          'The user PC, browser, tab, window, or media download command concisely in Bengali, Banglish, or English.',
+      },
+    },
+    required: ['command'],
   },
 };
 
@@ -162,6 +192,7 @@ function buildLiveVoiceSystemInstruction(params: {
 
   const dateTimeContext = buildCurrentDateTimeContext(params.clientTime);
   const quickActionsState = buildQuickActionsStateContext(params.clientTime);
+  const personalityContext = buildPersonalityPromptContext();
 
   const historySnippet =
     recentMsgs.length > 0
@@ -177,6 +208,8 @@ function buildLiveVoiceSystemInstruction(params: {
 
   return `${settings.system_prompt}
 
+${personalityContext}
+
 ${dateTimeContext}
 
 ${quickActionsState}
@@ -186,6 +219,7 @@ LIVE VOICE CONVERSATION RULES:
 - Voice personality: ${profile.stylePrompt}
 - Speak as if chatting live face-to-face: keep responses concise, warm, natural, and easy to listen to (usually 1-3 short conversational sentences unless the user asks for detailed explanation).
 - Quick Actions (AI Tool Calling): You have the kitsuQuickAction tool for Tasks (with optional note & scheduled ISO due_at), Sticky Notes (note_add, note_edit, note_color, note_pin, note_delete, note_clear, note_list), Timer (timer_start, timer_pause, timer_resume, timer_reset, timer_status), Stopwatch (stopwatch_start, stopwatch_pause, stopwatch_lap, stopwatch_reset, stopwatch_status), Floating Companion, and Tool Tabs.
+- PC, Browser & Media Control: When PC control is enabled, you have the kitsuPcCommand tool. Always call kitsuPcCommand immediately whenever the user asks to open any app or open/search any website in a browser (e.g. YouTube, Google, Facebook, Spotify), play a song or music ("Ekta gan play koro", "[song] play koro"), close or open a tab ("tab close", "new tab"), minimize/maximize/fullscreen/small-screen ("minimal", "full screen", "soto screen"), download a song or video, control volume, take a screenshot, check RAM/CPU/disk/battery, or reply "haan"/"yes"/"na"/"cancel" to a confirmation prompt. Never claim YouTube or a website cannot be opened because it is not installed as a desktop app—kitsuPcCommand opens it in the browser! Summarize the tool result warmly in 1-2 short sentences.
 - IMPORTANT: Respond naturally FIRST. NEVER call kitsuQuickAction when the user only says something vague like "task add korte hobe" or "note add korbo" without concrete details! Ask warmly first. However, ALWAYS call kitsuQuickAction immediately for stopwatch controls (start/pause/lap/reset/status), timer controls, or clear note commands. Always resolve relative times ("কাল সকাল ১০টায়", "in 10 minutes") using the CURRENT TIME & DATE CONTEXT above.
 - NEVER read out Markdown symbols, asterisks, brackets, JSON, or emotion tags aloud.
 - Handle natural conversational pauses patiently and welcome follow-up questions naturally.${
@@ -287,6 +321,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
     let assistantTranscriptBuffer = '';
     let modelSpeaking = false;
     let firstAudioChunkReceived = false;
+    let pcCommandHandledInTurn = false;
 
     const sendJson = (payload: Record<string, unknown>) => {
       if (closed || clientWs.readyState !== WebSocket.OPEN) return;
@@ -330,6 +365,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
             });
           }
           if (savedUserId && userText) {
+            recordCompanionInteraction({ type: 'voice', text: userText });
             const settings = getSettings();
             runLocalMemoryPipeline({
               conversationId: convId,
@@ -365,6 +401,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
       assistantTranscriptBuffer = '';
       modelSpeaking = false;
       firstAudioChunkReceived = false;
+      pcCommandHandledInTurn = false;
 
       const requestedConvId =
         typeof startMsg.conversationId === 'string' && startMsg.conversationId.trim()
@@ -415,7 +452,19 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                   },
                 },
               },
-              tools: [{ functionDeclarations: [KITSU_LIVE_QUICK_ACTION_TOOL] }],
+              tools: [
+                {
+                  functionDeclarations:
+                    settings.pc_control?.enabled !== false
+                      ? [
+                          KITSU_LIVE_QUICK_ACTION_TOOL,
+                          KITSU_LIVE_PC_COMMAND_TOOL,
+                          GET_LIVE_WEATHER_TOOL,
+                          GET_LIVE_NEWS_TOOL,
+                        ]
+                      : [KITSU_LIVE_QUICK_ACTION_TOOL, GET_LIVE_WEATHER_TOOL, GET_LIVE_NEWS_TOOL],
+                },
+              ],
               inputAudioTranscription: {},
               outputAudioTranscription: {},
               systemInstruction,
@@ -470,6 +519,63 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                                 error: 'Missing required details. Ask the user for the exact title or details first.',
                               },
                         });
+                      } else if (
+                        call.name === 'kitsuPcCommand' &&
+                        settings.pc_control?.enabled !== false &&
+                        call.args &&
+                        typeof call.args === 'object'
+                      ) {
+                        const rawCommand = String(
+                          (call.args as { command?: unknown }).command || ''
+                        ).trim();
+                        const pcRes = await processBanglaPcCommand({
+                          text: rawCommand,
+                          source: 'voice',
+                        }).catch(() => null);
+                        if (pcRes) {
+                          pcCommandHandledInTurn = true;
+                          sendJson({ type: 'pc_action', pcAction: pcRes });
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: pcRes.ok,
+                              status: pcRes.status,
+                              toolName: pcRes.toolName,
+                              summary: pcRes.bengaliResponse,
+                              requiresConfirmation: Boolean(pcRes.requiresConfirmation),
+                              data: pcRes.data,
+                            },
+                          });
+                        } else {
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: false,
+                              error: 'Could not run that PC command.',
+                            },
+                          });
+                        }
+                      } else if (call.name && isLiveInfoToolName(call.name)) {
+                        const infoRes = await executeLiveInfoToolCall(
+                          call.name,
+                          (call.args as Record<string, unknown>) || {}
+                        ).catch(() => null);
+                        if (infoRes) {
+                          sendJson({ type: 'live_info', liveInfo: infoRes.payload });
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: infoRes.toolResultForModel,
+                          });
+                        } else {
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: { ok: false, error: 'Live info lookup failed.' },
+                          });
+                        }
                       } else {
                         functionResponses.push({
                           id: call.id,
@@ -493,6 +599,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
 
                 if (sc.interrupted) {
                   modelSpeaking = false;
+                  pcCommandHandledInTurn = false;
                   persistTurnIfAny();
                   sendJson({ type: 'interrupted' });
                   sendJson({ type: 'state', state: 'listening' });
@@ -544,13 +651,15 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
 
                 if (sc.turnComplete) {
                   modelSpeaking = false;
+                  const alreadyHandledPc = pcCommandHandledInTurn;
+                  pcCommandHandledInTurn = false;
                   const finalUser = userTranscriptBuffer.trim();
                   const finalAssistant = assistantTranscriptBuffer.trim();
                   const emotion = finalAssistant ? inferEmotionFromText(finalAssistant) : 'happy';
                   persistTurnIfAny();
                   const notifyTurnComplete = async () => {
                     let pcAction: Awaited<ReturnType<typeof tryProcessChatPcCommand>> = null;
-                    if (finalUser && settings.pc_control?.enabled !== false) {
+                    if (!alreadyHandledPc && finalUser && settings.pc_control?.enabled !== false) {
                       pcAction = await tryProcessChatPcCommand(finalUser).catch(() => null);
                     }
                     sendJson({

@@ -104,6 +104,15 @@ import {
   getCachedCompanionContext,
 } from './src/services/companion/companionContextService.ts';
 import {
+  buildPersonalityPromptContext,
+  getKitsuSelfLore,
+  getMoodStateSnapshot,
+  recordCompanionInteraction,
+  updateKitsuSelfLore,
+} from './src/services/companion/personalityMemoryService.ts';
+import { generateNextStoryRpgStep } from './src/services/games/storyRpgAiServer.ts';
+import { fetchLiveNews, fetchLiveWeather } from './src/services/info/liveWeatherNewsService.ts';
+import {
   resetEmergencyStop,
   triggerEmergencyStop,
 } from './src/services/pcControl/securityEngine.ts';
@@ -387,8 +396,23 @@ export async function startServer(options?: {
       const quickActionsState = buildQuickActionsStateContext(clientTime);
       const quickActionsGuide = buildQuickActionsPromptInstructions();
 
+      if (!opts.isRegenerate && effectiveUserMessage) {
+        try {
+          recordCompanionInteraction({
+            type: 'chat',
+            text: effectiveUserMessage,
+          });
+        } catch {
+          // non-fatal mood interaction update
+        }
+      }
+
+      const desktopContext = await getCachedCompanionContext(false).catch(() => null);
+      const personalityContext = buildPersonalityPromptContext({ desktopContext });
+
       const baseSystemPrompt = [
         settings.system_prompt,
+        personalityContext,
         dateTimeContext,
         quickActionsState,
         quickActionsGuide,
@@ -438,10 +462,17 @@ export async function startServer(options?: {
             history: historyWithoutCurrent,
             userMessage: effectiveUserMessage,
             allowModelFallback: idx === failoverChain.length - 1,
+            enableLiveInfoTools: true,
             callbacks: {
               signal: controller.signal,
               onEmotion: (em) => {
                 sendEvent('emotion', { emotion: em });
+              },
+              onLiveToolStatus: (statusText) => {
+                sendEvent('live_tool_status', { statusText });
+              },
+              onLiveInfo: (info) => {
+                sendEvent('live_info', { info });
               },
               onDelta: (visibleTextSoFar) => {
                 if (visibleTextSoFar !== lastSentText) {
@@ -549,6 +580,7 @@ export async function startServer(options?: {
         failover_used: failoverUsed,
         quick_action: primaryQuickAction,
         quick_actions: executedQuickActions.length > 0 ? executedQuickActions : undefined,
+        live_infos: result.liveInfos && result.liveInfos.length > 0 ? result.liveInfos : undefined,
       });
       res.end();
 
@@ -1322,6 +1354,69 @@ export async function startServer(options?: {
     }
   });
 
+  app.get('/api/companion/personality', (_req, res) => {
+    try {
+      const moodState = getMoodStateSnapshot();
+      const lore = getKitsuSelfLore();
+      res.json({ moodState, lore });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load companion personality.',
+      });
+    }
+  });
+
+  app.patch('/api/companion/lore', (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const lore = updateKitsuSelfLore({
+        bioBangla: typeof body.bioBangla === 'string' ? body.bioBangla : undefined,
+        signatureTea: typeof body.signatureTea === 'string' ? body.signatureTea : undefined,
+        favoriteWeather: typeof body.favoriteWeather === 'string' ? body.favoriteWeather : undefined,
+        favoriteMusic: typeof body.favoriteMusic === 'string' ? body.favoriteMusic : undefined,
+        favoriteActivity: typeof body.favoriteActivity === 'string' ? body.favoriteActivity : undefined,
+        togglePreferenceId:
+          typeof body.togglePreferenceId === 'string' ? body.togglePreferenceId : undefined,
+        addPreference:
+          body.addPreference && typeof body.addPreference === 'object'
+            ? {
+                label: String(body.addPreference.label || ''),
+                category: body.addPreference.category,
+                note: typeof body.addPreference.note === 'string' ? body.addPreference.note : undefined,
+              }
+            : undefined,
+        removePreferenceId:
+          typeof body.removePreferenceId === 'string' ? body.removePreferenceId : undefined,
+      });
+      res.json({ lore });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update companion lore.',
+      });
+    }
+  });
+
+  app.post('/api/companion/interact', (req, res) => {
+    try {
+      const rawType = typeof req.body?.type === 'string' ? req.body.type.trim() : 'cheer';
+      const allowedTypes = new Set(['chat', 'voice', 'pet', 'poke', 'praise', 'apology', 'cheer', 'game']);
+      const type = (allowedTypes.has(rawType)
+        ? rawType
+        : 'cheer') as import('./src/types/kitsu.ts').CompanionInteractionType;
+      const text = typeof req.body?.text === 'string' ? req.body.text.slice(0, 500) : undefined;
+      const intensity =
+        typeof req.body?.intensity === 'number' && Number.isFinite(req.body.intensity)
+          ? Math.max(1, Math.min(10, Math.round(req.body.intensity)))
+          : undefined;
+      const outcome = recordCompanionInteraction({ type, text, intensity });
+      res.json(outcome);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record companion interaction.',
+      });
+    }
+  });
+
   app.post('/api/companion/proactive-checkin', async (req, res) => {
     try {
       const sessionMinutesRaw = Number(req.body?.sessionMinutes ?? 0);
@@ -1342,6 +1437,7 @@ export async function startServer(options?: {
         getCachedCompanionContext(false).catch(() => undefined),
         Promise.resolve(getSettings()),
       ]);
+      const moodState = getMoodStateSnapshot();
       const memories = settings.memory_enabled
         ? listMemories().map((m) => ({
             category: m.category,
@@ -1355,6 +1451,7 @@ export async function startServer(options?: {
         timerJustCompleted,
         context,
         memoryRows: memories,
+        moodState,
         hour,
         lastCheckInReason,
       });
@@ -1521,6 +1618,125 @@ export async function startServer(options?: {
         resultText: '',
         emotion: 'sad',
         error: err instanceof Error ? err.message : 'Clipboard assist failed.',
+      });
+    }
+  });
+
+  app.post('/api/games/story/step', async (req, res) => {
+    try {
+      const rawGenre = typeof req.body?.genre === 'string' ? req.body.genre.trim() : 'mystery';
+      const genre = (
+        rawGenre === 'fantasy' || rawGenre === 'scifi' || rawGenre === 'slice_of_life'
+          ? rawGenre
+          : 'mystery'
+      ) as import('./src/services/games/gameTypes.ts').StoryGenreId;
+
+      const customPremise =
+        typeof req.body?.customPremise === 'string'
+          ? req.body.customPremise.trim().slice(0, 140)
+          : undefined;
+      const chapter = Math.max(1, Math.min(10, Math.round(Number(req.body?.chapter) || 1)));
+      const maxChapters = Math.max(
+        chapter,
+        Math.min(10, Math.round(Number(req.body?.maxChapters) || 5))
+      );
+      const rawStats = req.body?.stats && typeof req.body.stats === 'object' ? req.body.stats : {};
+      const stats: import('./src/services/games/gameTypes.ts').StoryRpgStats = {
+        hp: Math.max(0, Math.min(200, Number(rawStats.hp ?? 100))),
+        maxHp: Math.max(50, Math.min(200, Number(rawStats.maxHp ?? 100))),
+        energy: Math.max(0, Math.min(100, Number(rawStats.energy ?? 85))),
+        gold: Math.max(0, Number(rawStats.gold ?? 10)),
+        items: Array.isArray(rawStats.items)
+          ? rawStats.items.slice(0, 12).map((x: unknown) => String(x).slice(0, 50))
+          : [],
+      };
+      const currentSceneTitle =
+        typeof req.body?.currentSceneTitle === 'string'
+          ? req.body.currentSceneTitle.slice(0, 120)
+          : '';
+      const currentNarrative =
+        typeof req.body?.currentNarrative === 'string'
+          ? req.body.currentNarrative.slice(0, 1200)
+          : '';
+      const userAction =
+        typeof req.body?.userAction === 'string' && req.body.userAction.trim()
+          ? req.body.userAction.trim().slice(0, 260)
+          : '__START__';
+      const historySummary =
+        typeof req.body?.historySummary === 'string'
+          ? req.body.historySummary.slice(0, 700)
+          : undefined;
+
+      const result = await generateNextStoryRpgStep({
+        genre,
+        customPremise,
+        chapter,
+        maxChapters,
+        stats,
+        currentSceneTitle,
+        currentNarrative,
+        userAction,
+        historySummary,
+      });
+
+      if (result.ok && ((result.tokensInput ?? 0) > 0 || (result.tokensOutput ?? 0) > 0)) {
+        const activeProv = getActiveProviderRaw()?.config;
+        recordTokenUsage({
+          providerId: activeProv?.id || 'provider-gemini-default',
+          model: result.model || 'gemini-4-hydrogen',
+          conversationId: null,
+          promptTokens: result.tokensInput ?? 0,
+          completionTokens: result.tokensOutput ?? 0,
+        });
+      }
+
+      if (result.ok && result.step?.status === 'victory') {
+        try {
+          recordCompanionInteraction({ type: 'game' });
+        } catch {
+          // non-fatal mood boost
+        }
+      }
+
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        fallback: true,
+        error: err instanceof Error ? err.message : 'Story RPG generation failed.',
+      });
+    }
+  });
+
+  // Live Weather & News API (called on-demand when AI detects weather/news requests or user queries directly)
+  app.get('/api/live/weather', async (req, res) => {
+    try {
+      const location = typeof req.query.location === 'string' ? req.query.location : '';
+      const weather = await fetchLiveWeather({ location });
+      res.status(weather.ok ? 200 : 502).json(weather);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Live weather lookup failed.',
+      });
+    }
+  });
+
+  app.get('/api/live/news', async (req, res) => {
+    try {
+      const query = typeof req.query.query === 'string' ? req.query.query : '';
+      const topic = typeof req.query.topic === 'string' ? req.query.topic : 'general';
+      const rawLang = typeof req.query.lang === 'string' ? req.query.lang : 'auto';
+      const lang = rawLang === 'bn' || rawLang === 'en' ? rawLang : 'auto';
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 5;
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(8, Math.round(rawLimit))) : 5;
+
+      const news = await fetchLiveNews({ query, topic, lang, limit });
+      res.status(news.ok ? 200 : 502).json(news);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Live news lookup failed.',
       });
     }
   });

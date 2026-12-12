@@ -16,6 +16,10 @@ import {
   recordPcAction,
 } from '../database/db.ts';
 import {
+  openApplicationByName,
+  resolveWebsiteTarget,
+} from '../src/services/pcControl/appController.ts';
+import {
   parseLocalBengaliIntent,
   processBanglaPcCommand,
   tryProcessChatPcCommand,
@@ -29,6 +33,13 @@ import {
   searchFilesAndFolders,
   sendSafeItemToRecycleBin,
 } from '../src/services/pcControl/fileController.ts';
+import {
+  findLocalPlayableMedia,
+  playMediaTrack,
+  resolveSafeDownloadDirectory,
+  sanitizeMediaFilename,
+  validatePublicDownloadUrl,
+} from '../src/services/pcControl/mediaController.ts';
 import {
   isSensitivePath,
   isSensitiveTextInput,
@@ -117,6 +128,150 @@ describe('Kitsu Windows PC Control System', () => {
     const chatRamResult = await tryProcessChatPcCommand('ram koto');
     assert.equal(chatRamResult?.ok, true);
     assert.equal(chatRamResult?.toolName, 'GET_RAM_USAGE');
+
+    // Website & YouTube requests in chat open in browser instead of failing as missing desktop app
+    const ytIntent = parseLocalBengaliIntent('YouTube open koro', { chatMode: true });
+    assert.equal(ytIntent?.toolName, 'OPEN_WEBSITE');
+    assert.equal(ytIntent?.parameters.urlOrSite, 'youtube');
+
+    const ytSearch = parseLocalBengaliIntent('youtube e lo-fi beats search koro', {
+      chatMode: true,
+    });
+    assert.equal(ytSearch?.toolName, 'OPEN_WEBSITE');
+    assert.equal(ytSearch?.parameters.urlOrSite, 'youtube');
+    assert.match(String(ytSearch?.parameters.searchQuery || ''), /lo-fi beats/i);
+
+    const fbBrowser = parseLocalBengaliIntent('Chrome e facebook khulo', { chatMode: true });
+    assert.equal(fbBrowser?.toolName, 'OPEN_WEBSITE');
+    assert.equal(fbBrowser?.parameters.preferredBrowser, 'chrome');
+    assert.equal(fbBrowser?.parameters.urlOrSite, 'facebook');
+
+    // Tab & screen window commands work in both voice and chatMode
+    const tabClose = parseLocalBengaliIntent('tab close koro', { chatMode: true });
+    assert.equal(tabClose?.toolName, 'KEYBOARD_ACTION');
+    assert.equal(tabClose?.parameters.shortcut, 'close_tab');
+
+    const newTab = parseLocalBengaliIntent('notun tab khulo', { chatMode: true });
+    assert.equal(newTab?.toolName, 'KEYBOARD_ACTION');
+    assert.equal(newTab?.parameters.shortcut, 'new_tab');
+
+    const minimalWindow = parseLocalBengaliIntent('minimal koro', { chatMode: true });
+    assert.equal(minimalWindow?.toolName, 'MANAGE_WINDOW');
+    assert.equal(minimalWindow?.parameters.action, 'minimize');
+    assert.equal(minimalWindow?.parameters.application, 'active');
+
+    const fullScreen = parseLocalBengaliIntent('full screen koro', { chatMode: true });
+    assert.equal(fullScreen?.toolName, 'MANAGE_WINDOW');
+    assert.equal(fullScreen?.parameters.action, 'fullscreen');
+
+    const smallScreen = parseLocalBengaliIntent('soto screen koro', { chatMode: true });
+    assert.equal(smallScreen?.toolName, 'MANAGE_WINDOW');
+    assert.equal(smallScreen?.parameters.action, 'small_screen');
+
+    // Song and video download intent routing
+    const songDl = parseLocalBengaliIntent('Shape of You song download koro', { chatMode: true });
+    assert.equal(songDl?.toolName, 'DOWNLOAD_MEDIA');
+    assert.equal(songDl?.parameters.mediaType, 'audio');
+    assert.match(String(songDl?.parameters.query || ''), /Shape of You/i);
+
+    const videoDl = parseLocalBengaliIntent('video download https://example.com/clip.mp4', {
+      chatMode: true,
+    });
+    assert.equal(videoDl?.toolName, 'DOWNLOAD_MEDIA');
+    assert.equal(videoDl?.parameters.mediaType, 'video');
+    assert.equal(videoDl?.parameters.url, 'https://example.com/clip.mp4');
+
+    // Song / Music playback routing ("Ekta gan play koro" & named song requests)
+    const playAnySong = parseLocalBengaliIntent('Ekta gan play koro', { chatMode: true });
+    assert.equal(playAnySong?.toolName, 'PLAY_MEDIA');
+    assert.equal(playAnySong?.parameters.mediaType, 'audio');
+    assert.equal(playAnySong?.parameters.preferredSource, 'auto');
+    assert.equal(playAnySong?.parameters.query, '');
+
+    const playNamedSong = parseLocalBengaliIntent('Shape of You gan play koro', {
+      chatMode: true,
+    });
+    assert.equal(playNamedSong?.toolName, 'PLAY_MEDIA');
+    assert.equal(playNamedSong?.parameters.mediaType, 'audio');
+    assert.match(String(playNamedSong?.parameters.query || ''), /Shape of You/i);
+
+    const playSpotify = parseLocalBengaliIntent('Spotify te Kesariya song play koro', {
+      chatMode: true,
+    });
+    assert.equal(playSpotify?.toolName, 'PLAY_MEDIA');
+    assert.equal(playSpotify?.parameters.preferredSource, 'spotify');
+    assert.match(String(playSpotify?.parameters.query || ''), /Kesariya/i);
+  });
+
+  it('plays local approved audio files when available and falls back safely to YouTube', async () => {
+    const sampleMp3 = path.join(workDir, 'amar-sonar-gan.mp3');
+    fs.writeFileSync(sampleMp3, 'fake-mp3-bytes');
+
+    const localMatch = findLocalPlayableMedia({
+      mediaType: 'audio',
+      query: 'amar sonar',
+      approvedFolders: [workDir],
+    });
+    assert.ok(localMatch);
+    assert.equal(localMatch?.name, 'amar-sonar-gan.mp3');
+
+    const localPlayed = await playMediaTrack({
+      query: 'amar sonar',
+      mediaType: 'audio',
+      preferredSource: 'local',
+      approvedFolders: [workDir],
+    });
+    assert.equal(localPlayed.ok, true);
+    assert.equal(localPlayed.source, 'local');
+    assert.equal(localPlayed.filename, 'amar-sonar-gan.mp3');
+
+    const youtubeFallback = await playMediaTrack({
+      query: 'Unmatched Song Name 12345',
+      mediaType: 'audio',
+      preferredSource: 'youtube',
+      approvedFolders: [workDir],
+    });
+    assert.equal(youtubeFallback.ok, true);
+    assert.equal(youtubeFallback.source, 'youtube');
+    assert.ok(youtubeFallback.url?.includes('youtube.com/results?search_query='));
+  });
+
+  it('resolves websites as browser fallback and enforces SSRF/path safety on media downloads', async () => {
+    const resolvedYt = resolveWebsiteTarget('youtube', 'lo-fi');
+    assert.equal(resolvedYt.ok, true);
+    assert.equal(resolvedYt.target?.name, 'YouTube');
+    assert.ok(resolvedYt.target?.url.includes('youtube.com/results?search_query=lo-fi'));
+
+    const fallbackOpen = await openApplicationByName('YouTube');
+    assert.equal(fallbackOpen.ok, true);
+    assert.equal(fallbackOpen.openedWebsite?.url, 'https://www.youtube.com');
+
+    assert.equal(resolveWebsiteTarget('javascript:alert(1)').ok, false);
+
+    // Media URL SSRF checks (sync hostname/scheme + async DNS)
+    const loopbackBlocked = await validatePublicDownloadUrl('http://127.0.0.1/test.mp3');
+    assert.equal(loopbackBlocked.valid, false);
+    const metadataBlocked = await validatePublicDownloadUrl('http://169.254.169.254/latest/meta-data');
+    assert.equal(metadataBlocked.valid, false);
+    const fileSchemeBlocked = await validatePublicDownloadUrl('file:///etc/passwd');
+    assert.equal(fileSchemeBlocked.valid, false);
+
+    assert.equal(sanitizeMediaFilename('../../bad:file?.mp4'), 'bad_file_.mp4');
+    const audioDir = resolveSafeDownloadDirectory('audio', []);
+    assert.equal(audioDir.ok, true);
+    assert.equal(path.basename(audioDir.dir || ''), 'Downloads');
+
+    // Download tool requires explicit user confirmation (medium risk)
+    const dlPrompt = await tryProcessChatPcCommand('Shape of You song download koro');
+    assert.equal(dlPrompt?.status, 'pending_confirmation');
+    assert.equal(dlPrompt?.requiresConfirmation, true);
+    assert.equal(dlPrompt?.toolName, 'DOWNLOAD_MEDIA');
+    if (dlPrompt?.confirmationId) {
+      await resolvePendingPcConfirmation({
+        confirmationId: dlPrompt.confirmationId,
+        approved: false,
+      });
+    }
   });
 
   it('asks for clarification when folder command is ambiguous', () => {

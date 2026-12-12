@@ -61,9 +61,14 @@ import type {
   ClipboardAssistResponse,
   ClipboardPromptPayload,
   CompanionContextSnapshot,
+  CompanionInteractionReaction,
+  CompanionInteractionType,
   Conversation,
   CountdownTimerState,
   KitsuEmotion,
+  KitsuLorePreference,
+  KitsuMoodState,
+  KitsuSelfLore,
   MemoryItem,
   NavPage,
   PcControlCommandResponse,
@@ -413,6 +418,28 @@ interface KitsuContextValue {
   ) => void;
   // App/Music Context, Proactive Check-In & Screen-Aware Vision Companion
   companionContext: CompanionContextSnapshot | null;
+  companionMood: KitsuMoodState | null;
+  kitsuLore: KitsuSelfLore | null;
+  recordMoodInteraction: (
+    type: CompanionInteractionType,
+    options?: { text?: string; intensity?: number; applyEmotion?: boolean }
+  ) => Promise<{ moodState: KitsuMoodState; reaction: CompanionInteractionReaction | null } | null>;
+  updateKitsuLore: (
+    updates: Partial<{
+      bioBangla: string;
+      signatureTea: string;
+      favoriteWeather: string;
+      favoriteMusic: string;
+      favoriteActivity: string;
+      togglePreferenceId: string;
+      addPreference: {
+        label: string;
+        category?: KitsuLorePreference['category'];
+        note?: string;
+      };
+      removePreferenceId: string;
+    }>
+  ) => Promise<KitsuSelfLore | null>;
   proactiveCheckIn: ProactiveCheckInPayload | null;
   dismissProactiveCheckIn: () => void;
   handleProactiveAction: (action: ProactiveCheckInAction) => void;
@@ -570,6 +597,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   // Interactive Context, Proactive Check-In & Screen-Aware Vision State
   const [companionContext, setCompanionContext] = useState<CompanionContextSnapshot | null>(null);
+  const [companionMood, setCompanionMood] = useState<KitsuMoodState | null>(null);
+  const [kitsuLore, setKitsuLore] = useState<KitsuSelfLore | null>(null);
   const [proactiveCheckIn, setProactiveCheckIn] = useState<ProactiveCheckInPayload | null>(null);
   const [isScreenAssisting, setIsScreenAssisting] = useState(false);
   const [lastScreenAssist, setLastScreenAssist] = useState<ScreenAssistResponse | null>(null);
@@ -740,19 +769,31 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
       await syncOfflineQueue();
 
-      const [healthRes, convRes, memRes, provRes, charRes, setRes, usageRes, logRes, taskRes, noteRes] =
-        await Promise.all([
-          api.health(),
-          api.listConversations(),
-          api.listMemories(),
-          api.listProviders(),
-          api.getCharacterPreferences(),
-          api.getSettings(),
-          api.getUsage(),
-          api.getLogs(30),
-          api.listTasks().catch(() => null),
-          api.listNotes().catch(() => null),
-        ]);
+      const [
+        healthRes,
+        convRes,
+        memRes,
+        provRes,
+        charRes,
+        setRes,
+        usageRes,
+        logRes,
+        taskRes,
+        noteRes,
+        personalityRes,
+      ] = await Promise.all([
+        api.health(),
+        api.listConversations(),
+        api.listMemories(),
+        api.listProviders(),
+        api.getCharacterPreferences(),
+        api.getSettings(),
+        api.getUsage(),
+        api.getLogs(30),
+        api.listTasks().catch(() => null),
+        api.listNotes().catch(() => null),
+        api.getCompanionPersonality().catch(() => null),
+      ]);
       setDataDir(healthRes.dataDir);
       setConversations(convRes.conversations);
       setActiveConversationId((prev) => {
@@ -765,6 +806,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       setSettings(setRes.settings);
       setUsage(usageRes.usage);
       setLogs(logRes.logs);
+      if (personalityRes) {
+        setCompanionMood(personalityRes.moodState);
+        setKitsuLore(personalityRes.lore);
+      }
 
       if (taskRes) {
         let serverTasks = taskRes.tasks;
@@ -1555,7 +1600,65 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
+    void api
+      .getCompanionPersonality()
+      .then((res) => {
+        if (res?.moodState) setCompanionMood(res.moodState);
+        if (res?.lore) setKitsuLore(res.lore);
+      })
+      .catch(() => undefined);
   }, []);
+
+  const recordMoodInteraction = useCallback(
+    async (
+      type: CompanionInteractionType,
+      options?: { text?: string; intensity?: number; applyEmotion?: boolean }
+    ) => {
+      try {
+        const res = await api.recordCompanionInteraction({
+          type,
+          text: options?.text,
+          intensity: options?.intensity,
+        });
+        setCompanionMood(res.moodState);
+        if (options?.applyEmotion !== false && res.reaction?.emotion) {
+          setEmotion(res.reaction.emotion, { durationMs: 3800 });
+        }
+        return res;
+      } catch {
+        return null;
+      }
+    },
+    [setEmotion]
+  );
+
+  const updateKitsuLore = useCallback(
+    async (
+      updates: Partial<{
+        bioBangla: string;
+        signatureTea: string;
+        favoriteWeather: string;
+        favoriteMusic: string;
+        favoriteActivity: string;
+        togglePreferenceId: string;
+        addPreference: {
+          label: string;
+          category?: KitsuLorePreference['category'];
+          note?: string;
+        };
+        removePreferenceId: string;
+      }>
+    ) => {
+      try {
+        const res = await api.updateCompanionLore(updates);
+        setKitsuLore(res.lore);
+        return res.lore;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   const clearPendingChatPrompt = useCallback(() => setPendingChatPrompt(null), []);
 
@@ -2339,11 +2442,23 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     const interval = window.setInterval(() => {
       void pollContext();
     }, 18000);
+    const moodInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      void api
+        .getCompanionPersonality()
+        .then((res) => {
+          if (res?.moodState) setCompanionMood(res.moodState);
+          if (res?.lore) setKitsuLore(res.lore);
+        })
+        .catch(() => undefined);
+    }, 45000);
 
     return () => {
       cancelled = true;
       window.clearTimeout(initTimer);
       window.clearInterval(interval);
+      window.clearInterval(moodInterval);
     };
   }, []);
 
@@ -2841,12 +2956,20 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     conversations.length * 10 +
     memories.length * 8 +
     (usage?.request_count ?? 0) * 5 +
-    bondInteractions * 4;
-  const level = Math.max(1, Math.floor(totalBondPoints / 60) + 1);
-  const levelStart = (level - 1) * 60;
-  const nextLevelPoints = level * 60;
-  const progressPct = Math.min(100, Math.max(6, Math.round(((totalBondPoints - levelStart) / 60) * 100)));
-  const bondTitles = ['New Friend', 'Curious Buddy', 'Trusted Companion', 'Close Partner', 'Kindred Spirit'];
+    bondInteractions * 4 +
+    (companionMood?.affectionPoints ?? 0);
+  const level = Math.max(1, Math.floor(totalBondPoints / 65) + 1);
+  const levelStart = (level - 1) * 65;
+  const nextLevelPoints = level * 65;
+  const progressPct = Math.min(100, Math.max(6, Math.round(((totalBondPoints - levelStart) / 65) * 100)));
+  const bondTitles = [
+    'New Friend',
+    'Curious Buddy',
+    'Trusted Companion',
+    'Close Partner',
+    'Kindred Spirit',
+    'Soulbound Kitsune',
+  ];
   const relationship: RelationshipStats = {
     level,
     title: bondTitles[Math.min(bondTitles.length - 1, level - 1)],
@@ -2990,6 +3113,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         dismissGameInvite,
         registerGameVoiceHandler,
         companionContext,
+        companionMood,
+        kitsuLore,
+        recordMoodInteraction,
+        updateKitsuLore,
         proactiveCheckIn,
         dismissProactiveCheckIn,
         handleProactiveAction,

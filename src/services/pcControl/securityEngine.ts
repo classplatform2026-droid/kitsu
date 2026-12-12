@@ -66,6 +66,22 @@ export function consumePendingConfirmation(id: string): PendingPcConfirmation | 
   return hit;
 }
 
+export function getLatestPendingConfirmation(
+  maxAgeMs = 2 * 60 * 1000
+): PendingPcConfirmation | null {
+  pruneExpiredConfirmations();
+  const now = Date.now();
+  let latest: PendingPcConfirmation | null = null;
+  for (const item of pendingConfirmations.values()) {
+    if (now - item.createdAt <= maxAgeMs) {
+      if (!latest || item.createdAt > latest.createdAt) {
+        latest = item;
+      }
+    }
+  }
+  return latest;
+}
+
 function pruneExpiredConfirmations(): void {
   const now = Date.now();
   for (const [key, value] of pendingConfirmations.entries()) {

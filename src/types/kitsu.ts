@@ -621,6 +621,67 @@ export interface CompanionContextSnapshot {
   detectedAt: string;
 }
 
+export type KitsuMoodKind =
+  | 'affectionate'
+  | 'happy'
+  | 'shy'
+  | 'sulky'
+  | 'caring'
+  | 'sleepy'
+  | 'excited';
+
+export interface KitsuMoodState {
+  affectionPoints: number;
+  bondLevel: number;
+  bondTier: string;
+  bondTierBangla: string;
+  mood: KitsuMoodKind;
+  moodLabelBangla: string;
+  recommendedEmotion: KitsuEmotion;
+  neglectHours: number;
+  isSulky: boolean;
+  praiseCount: number;
+  petCount: number;
+  pokeCount: number;
+  streakDays: number;
+  lastInteractionAt: string;
+  lastPraiseAt: string | null;
+  reunionGreetingBangla: string | null;
+}
+
+export interface KitsuLorePreference {
+  id: string;
+  label: string;
+  category: 'favorite' | 'dislike' | 'quirk';
+  note: string;
+  enabled: boolean;
+}
+
+export interface KitsuSelfLore {
+  bioBangla: string;
+  signatureTea: string;
+  favoriteWeather: string;
+  favoriteMusic: string;
+  favoriteActivity: string;
+  preferences: KitsuLorePreference[];
+}
+
+export type CompanionInteractionType =
+  | 'chat'
+  | 'voice'
+  | 'pet'
+  | 'poke'
+  | 'praise'
+  | 'apology'
+  | 'cheer'
+  | 'game';
+
+export interface CompanionInteractionReaction {
+  emotion: KitsuEmotion;
+  bubbleText: string;
+  burst: 'hearts' | 'sparkles' | 'notes' | 'none';
+}
+
 export type ProactiveCheckInActionKind =
   | 'start_break_timer'
   | 'open_chat_prompt'
@@ -643,7 +704,8 @@ export interface ProactiveCheckInPayload {
     | 'high_ram'
     | 'music_vibe'
     | 'coding_buddy'
-    | 'night_care';
+    | 'night_care'
+    | 'reunion_miss_you';
   emotion: KitsuEmotion;
   message: string;
   actions: ProactiveCheckInAction[];
@@ -710,3 +772,57 @@ export interface ClipboardAssistResponse {
   tokensOutput?: number;
   error?: string;
 }
+
+export interface LiveWeatherDayForecast {
+  date: string;
+  conditionEn: string;
+  conditionBn: string;
+  tempMinC: number;
+  tempMaxC: number;
+  rainChancePct: number;
+}
+
+export interface LiveWeatherResult {
+  ok: boolean;
+  location: string;
+  country: string;
+  resolvedTimezone?: string;
+  usedDefaultLocation?: boolean;
+  conditionEn: string;
+  conditionBn: string;
+  temperatureC: number;
+  feelsLikeC: number;
+  humidityPct: number;
+  windKmh: number;
+  precipitationMm: number;
+  isDay: boolean;
+  isRainy: boolean;
+  forecastDaily: LiveWeatherDayForecast[];
+  fetchedAt: string;
+  source: 'Open-Meteo' | 'wttr.in' | 'OpenWeather';
+  error?: string;
+}
+
+export interface LiveNewsArticle {
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string;
+  summary?: string;
+}
+
+export interface LiveNewsResult {
+  ok: boolean;
+  query?: string;
+  topic: string;
+  language: 'bn' | 'en';
+  articles: LiveNewsArticle[];
+  fetchedAt: string;
+  providerLabel: string;
+  error?: string;
+}
+
+export type LiveInfoPayload =
+  | { kind: 'weather'; weather: LiveWeatherResult }
+  | { kind: 'news'; news: LiveNewsResult };
+
