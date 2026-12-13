@@ -31,6 +31,10 @@ import type {
   StickyNoteItem,
   TodoTaskItem,
   TokenUsageSummary,
+  VaultCategory,
+  VaultItem,
+  VaultScanStats,
+  VaultSearchResponse,
 } from '../types/kitsu';
 
 import {
@@ -457,12 +461,21 @@ export const api = {
       body: JSON.stringify({ text, source }),
     }),
 
-  tryPcCommand: (text: string, source: 'voice' | 'chat' | 'ui' = 'voice') =>
+  tryPcCommand: (
+    text: string,
+    source: 'voice' | 'chat' | 'ui' = 'voice',
+    recentMessages?: Array<{ role: string; content: string; intent?: string | null }>
+  ) =>
     requestPcJson<({ handled: true } & PcControlCommandResponse) | { handled: false }>(
       '/api/pc/command',
       {
         method: 'POST',
-        body: JSON.stringify({ text, source, chatMode: true }),
+        body: JSON.stringify({
+          text,
+          source,
+          chatMode: true,
+          recentMessages: recentMessages?.slice(-8),
+        }),
       }
     ),
 
@@ -620,6 +633,87 @@ export const api = {
   clearCompletedTasks: () =>
     requestJson<{ ok: boolean; deletedCount: number; tasks: TodoTaskItem[] }>(
       '/api/tasks/clear-completed',
+      { method: 'POST' }
+    ),
+
+  listVaultItems: (params?: {
+    q?: string;
+    category?: VaultCategory | 'all';
+    dateFilter?: 'all' | 'today' | '7d' | '30d';
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.category && params.category !== 'all') sp.set('category', params.category);
+    if (params?.dateFilter && params.dateFilter !== 'all') sp.set('dateFilter', params.dateFilter);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return requestJson<VaultSearchResponse & { stats?: VaultScanStats }>(
+      `/api/vault/items${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  scanVaultFolders: (options?: {
+    runAiTagging?: boolean;
+    runLocalOcr?: boolean;
+    maxAiTags?: number;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      stats: VaultScanStats;
+      items: VaultItem[];
+      totalCount: number;
+    }>('/api/vault/scan', {
+      method: 'POST',
+      body: JSON.stringify(options || {}),
+    }),
+
+  uploadVaultImage: (payload: {
+    imageBase64: string;
+    mimeType?: string;
+    originalName?: string;
+    title?: string;
+    category?: VaultCategory;
+    note?: string;
+    runAiTagging?: boolean;
+  }) =>
+    requestJson<{ ok: boolean; item: VaultItem }>('/api/vault/upload', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  tagVaultItemAi: (id: string) =>
+    requestJson<{ ok: boolean; item: VaultItem }>(`/api/vault/items/${encodeURIComponent(id)}/tag-ai`, {
+      method: 'POST',
+    }),
+
+  updateVaultItem: (
+    id: string,
+    updates: Partial<{
+      category: VaultCategory;
+      title: string;
+      summary: string;
+      extracted_text: string;
+      tags: string[];
+      merchant_or_entity: string;
+      amount_text: string;
+      document_date: string | null;
+      is_pinned: boolean;
+    }>
+  ) =>
+    requestJson<{ ok: boolean; item: VaultItem }>(`/api/vault/items/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteVaultItem: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/vault/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  openVaultItemInOs: (id: string) =>
+    requestJson<{ ok: boolean; openedPath?: string }>(
+      `/api/vault/items/${encodeURIComponent(id)}/open`,
       { method: 'POST' }
     ),
 

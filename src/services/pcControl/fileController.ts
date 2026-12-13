@@ -173,6 +173,128 @@ export function searchFilesAndFolders(params: {
   return results;
 }
 
+const AUDIO_MEDIA_EXTS = new Set(['.mp3', '.m4a', '.wav', '.flac', '.ogg', '.aac', '.opus', '.wma']);
+const VIDEO_MEDIA_EXTS = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.flv']);
+
+export function listMediaFilesInSafeFolders(params: {
+  mediaType?: 'audio' | 'video' | 'all';
+  folder?: string;
+  approvedFolders: string[];
+  limit?: number;
+}): Array<{
+  name: string;
+  fullPath: string;
+  kind: 'audio' | 'video';
+  ext: string;
+  parentFolder: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}> {
+  const mediaType = params.mediaType || 'all';
+  const maxResults = Math.min(80, Math.max(1, params.limit ?? 40));
+
+  const roots = params.folder
+    ? (() => {
+        const res = resolveSafeFolderOrPath(params.folder, params.approvedFolders);
+        return res.ok && res.resolvedPath ? [res.resolvedPath] : [];
+      })()
+    : (() => {
+        const home = os.homedir();
+        const allowed = getAllowedUserRoots(params.approvedFolders);
+        const preferred = [
+          path.resolve(home, 'Downloads'),
+          path.resolve(home, 'Videos'),
+          path.resolve(home, 'Music'),
+          path.resolve(home, 'Desktop'),
+          path.resolve(home, 'Documents'),
+          ...allowed,
+        ];
+        const unique: string[] = [];
+        for (const r of preferred) {
+          const resolved = path.resolve(r);
+          if (
+            !unique.includes(resolved) &&
+            !isSensitivePath(resolved) &&
+            isPathWithinAllowedRoots(resolved, allowed)
+          ) {
+            unique.push(resolved);
+          }
+        }
+        return unique;
+      })();
+
+  const results: Array<{
+    name: string;
+    fullPath: string;
+    kind: 'audio' | 'video';
+    ext: string;
+    parentFolder: string;
+    sizeBytes: number;
+    modifiedAt: string;
+  }> = [];
+  const seenFiles = new Set<string>();
+
+  for (const root of roots) {
+    if (results.length >= maxResults || !fs.existsSync(root)) continue;
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+
+    while (queue.length > 0 && results.length < maxResults) {
+      const current = queue.shift()!;
+      if (current.depth > 4) continue;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(current.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (results.length >= maxResults) break;
+        if (entry.isSymbolicLink()) continue;
+        const fullPath = path.resolve(current.dir, entry.name);
+        if (isSensitivePath(fullPath)) continue;
+        if (!fullPath.startsWith(root + path.sep) && fullPath !== root) continue;
+        if (!isRealPathWithinRoot(fullPath, root)) continue;
+
+        if (entry.isDirectory()) {
+          if (!entry.name.startsWith('.') && entry.name !== 'node_modules') {
+            queue.push({ dir: fullPath, depth: current.depth + 1 });
+          }
+          continue;
+        }
+
+        if (!entry.isFile()) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        const isAudio = AUDIO_MEDIA_EXTS.has(ext);
+        const isVideo = VIDEO_MEDIA_EXTS.has(ext);
+        if (!isAudio && !isVideo) continue;
+        if (mediaType === 'audio' && !isAudio) continue;
+        if (mediaType === 'video' && !isVideo) continue;
+        if (seenFiles.has(fullPath)) continue;
+        seenFiles.add(fullPath);
+
+        try {
+          const st = fs.statSync(fullPath);
+          results.push({
+            name: entry.name,
+            fullPath,
+            kind: isVideo ? 'video' : 'audio',
+            ext,
+            parentFolder: path.basename(current.dir) || root,
+            sizeBytes: st.size,
+            modifiedAt: st.mtime.toISOString(),
+          });
+        } catch {
+          // skip unreadable file
+        }
+      }
+    }
+  }
+
+  results.sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
+  return results;
+}
+
 export function readSafeFileMetadata(
   targetInput: string,
   approvedFolders: string[]

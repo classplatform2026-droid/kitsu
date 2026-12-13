@@ -215,6 +215,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   minimize_to_tray: true,
   smart_clipboard_enabled: true,
   screen_hotkey_enabled: true,
+  vault_auto_scan_enabled: true,
+  vault_ai_tagging_enabled: true,
   memory_enabled: true,
   auto_suggest_memory: true,
   memory_context_budget: 240,

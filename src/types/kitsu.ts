@@ -19,7 +19,7 @@ export type NavPage =
   | 'settings';
 
 export type ChatsHubTab = 'chat' | 'history';
-export type ToolsHubTab = 'games' | 'pc_control' | 'todo';
+export type ToolsHubTab = 'games' | 'pc_control' | 'todo' | 'vault';
 export type CharacterHubTab = 'look' | 'voice';
 export type SettingsHubTab = 'general' | 'api';
 
@@ -477,6 +477,8 @@ export interface AppSettings {
   auto_failover: boolean;
   smart_clipboard_enabled?: boolean;
   screen_hotkey_enabled?: boolean;
+  vault_auto_scan_enabled?: boolean;
+  vault_ai_tagging_enabled?: boolean;
   voice: VoiceSettingsState;
   approved_folders: string[];
   pc_control?: PcControlSettings;
@@ -573,6 +575,7 @@ export interface PcAppEntry {
   name: string;
   executablePath: string;
   source: string;
+  launchType?: 'exe' | 'uwp' | 'uri';
 }
 
 export interface PcControlCommandResponse {
@@ -855,5 +858,59 @@ export interface DroppedTrashRecycleResponse {
   errors: Array<{ path: string; reason: string }>;
   bengaliResponse: string;
   error?: string;
+}
+
+export type VaultCategory =
+  | 'screenshot'
+  | 'receipt'
+  | 'routine'
+  | 'document'
+  | 'note'
+  | 'other';
+
+export type VaultTaggedBy = 'local' | 'ocr' | 'gemini_vision' | 'manual';
+
+export interface VaultItem {
+  id: string;
+  file_path: string;
+  file_name: string;
+  source_folder: string;
+  category: VaultCategory;
+  title: string;
+  summary: string;
+  extracted_text: string;
+  tags: string[];
+  merchant_or_entity: string;
+  amount_text: string;
+  document_date: string | null;
+  mime_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+  captured_at: string;
+  tagged_by: VaultTaggedBy;
+  is_pinned: number;
+  created_at: string;
+  updated_at: string;
+  image_url: string;
+  file_exists?: boolean;
+  match_reason?: string;
+}
+
+export interface VaultScanStats {
+  scannedFiles: number;
+  newlyIndexed: number;
+  updatedItems: number;
+  aiTagged: number;
+  watchedFolders: string[];
+  lastScannedAt: string;
+}
+
+export interface VaultSearchResponse {
+  ok: boolean;
+  query: string;
+  dateRangeLabel?: string | null;
+  items: VaultItem[];
+  totalCount: number;
 }
 

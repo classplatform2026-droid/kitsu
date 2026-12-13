@@ -184,7 +184,8 @@ export function validateScreenCoordinates(
  */
 export async function runFixedPowerShell(
   scriptBody: string,
-  timeoutMs = 10000
+  timeoutMs = 10000,
+  options?: { sta?: boolean }
 ): Promise<{ stdout: string; stderr: string }> {
   if (process.platform !== 'win32') {
     throw new Error('Windows automation bridge requires Windows 10 or Windows 11.');
@@ -193,15 +194,20 @@ export async function runFixedPowerShell(
     throw new Error('Emergency stop is active.');
   }
   const encoded = Buffer.from(scriptBody, 'utf16le').toString('base64');
-  const { stdout, stderr } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-    {
-      timeout: timeoutMs,
-      windowsHide: true,
-      maxBuffer: 2 * 1024 * 1024,
-    }
-  );
+  const psArgs = [
+    ...(options?.sta ? ['-STA'] : []),
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-EncodedCommand',
+    encoded,
+  ];
+  const { stdout, stderr } = await execFileAsync('powershell.exe', psArgs, {
+    timeout: timeoutMs,
+    windowsHide: true,
+    maxBuffer: 2 * 1024 * 1024,
+  });
   return { stdout: stdout.trim(), stderr: stderr.trim() };
 }
 

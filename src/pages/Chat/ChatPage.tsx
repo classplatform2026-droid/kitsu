@@ -6,12 +6,17 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Film,
+  Folder,
+  Images,
   Monitor,
   Mic,
   MicOff,
+  Music,
   Newspaper,
   PhoneCall,
   PhoneOff,
+  Play,
   Plus,
   RefreshCw,
   Send,
@@ -42,12 +47,15 @@ import type {
   MemoryItem,
   PcControlCommandResponse,
   QuickActionCommandResult,
+  VaultItem,
 } from '../../types/kitsu';
 
 export function ChatPage() {
   const {
     activeConversationId,
     setActiveConversationId,
+    setPage,
+    setToolsTab,
     conversations,
     emotion,
     setEmotion,
@@ -107,6 +115,9 @@ export function ChatPage() {
   const [liveInfosByMsgId, setLiveInfosByMsgId] = useState<Record<string, LiveInfoPayload[]>>({});
   const [liveToolNotice, setLiveToolNotice] = useState<string | null>(null);
   const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
+  const [previewVaultItem, setPreviewVaultItem] = useState<VaultItem | null>(null);
+  const [vaultImgErrors, setVaultImgErrors] = useState<Record<string, boolean>>({});
+  const [inlineYoutubePlayers, setInlineYoutubePlayers] = useState<Record<string, boolean>>({});
 
   const autoSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
   const autoSpeakRef = useRef(autoSpeak);
@@ -210,7 +221,12 @@ export function ChatPage() {
     const bridgeTarget = resolvePcBridgeTarget('/api/pc/command');
     if (bridgeTarget.usingRemoteBridge && settings.pc_control?.enabled !== false) {
       try {
-        const pcResult = await api.tryPcCommand(text, 'chat');
+        const recentContext = messages.slice(-8).map((m) => ({
+          role: m.role,
+          content: m.content,
+          intent: m.intent,
+        }));
+        const pcResult = await api.tryPcCommand(text, 'chat', recentContext);
         if (pcResult && pcResult.handled) {
           const nowIso = new Date().toISOString();
           const userMsg: ChatMessage = {
@@ -941,6 +957,298 @@ export function ChatPage() {
                                 </div>
                               );
                             })()}
+                            {(() => {
+                              const rawFiles = Array.isArray(pcAction?.data?.files)
+                                ? (pcAction!.data!.files as Array<{
+                                    name?: string;
+                                    fullPath?: string;
+                                    kind?: 'audio' | 'video';
+                                    parentFolder?: string;
+                                    isDirectory?: boolean;
+                                    sizeBytes?: number;
+                                  }>)
+                                : [];
+                              const isListTool =
+                                toolLabel === 'LIST_MEDIA_FILES' || toolLabel === 'SEARCH_FILES';
+                              if (!isListTool || rawFiles.length === 0) return null;
+                              const formatBytes = (bytes?: number) => {
+                                if (typeof bytes !== 'number' || bytes <= 0) return '';
+                                if (bytes >= 1024 * 1024 * 1024) {
+                                  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+                                }
+                                if (bytes >= 1024 * 1024) {
+                                  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+                                }
+                                return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+                              };
+                              return (
+                                <div className="mt-2 max-h-52 space-y-1 overflow-y-auto border-t border-[#2C3340] pt-2 pr-1">
+                                  {rawFiles.map((fileItem, fIdx) => {
+                                    const sizeText = fileItem.isDirectory
+                                      ? 'Folder'
+                                      : formatBytes(fileItem.sizeBytes);
+                                    const folderHint =
+                                      fileItem.parentFolder ||
+                                      (fileItem.fullPath
+                                        ? fileItem.fullPath.split(/[\\/]/).slice(-2, -1)[0] || ''
+                                        : '');
+                                    return (
+                                      <div
+                                        key={`${fileItem.fullPath || fileItem.name || 'file'}-${fIdx}`}
+                                        className="flex items-center justify-between gap-2 rounded-md border border-[#2C3340]/80 bg-[#161A22] px-2.5 py-1.5 text-[11px]"
+                                      >
+                                        <div className="flex min-w-0 items-center gap-2">
+                                          {fileItem.kind === 'video' ? (
+                                            <Film className="h-3.5 w-3.5 shrink-0 text-[#5BA2FF]" />
+                                          ) : fileItem.kind === 'audio' ? (
+                                            <Music className="h-3.5 w-3.5 shrink-0 text-[#42C98A]" />
+                                          ) : (
+                                            <Folder className="h-3.5 w-3.5 shrink-0 text-[#929DAD]" />
+                                          )}
+                                          <div className="min-w-0">
+                                            <div className="truncate font-medium text-[#E8F0FF]">
+                                              {fileItem.name || 'Unnamed file'}
+                                            </div>
+                                            {folderHint && (
+                                              <div className="truncate text-[10px] text-[#8F9BAD]">
+                                                {folderHint}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </div>
+                                        {sizeText && (
+                                          <span className="shrink-0 font-mono text-[10px] text-[#8F9BAD] tabular-nums">
+                                            {sizeText}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
+                            {(() => {
+                              const vaultItems = Array.isArray(pcAction?.data?.items)
+                                ? (pcAction!.data!.items as VaultItem[]).slice(0, 4)
+                                : [];
+                              const isVaultTool =
+                                toolLabel === 'SEARCH_VAULT' || toolLabel === 'SCAN_VAULT';
+                              if (!isVaultTool && vaultItems.length === 0) return null;
+                              return (
+                                <div className="mt-2 space-y-2 border-t border-[#2C3340] pt-2">
+                                  {vaultItems.length > 0 && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      {vaultItems.map((vItem) => {
+                                        const safeImg =
+                                          typeof vItem.image_url === 'string' &&
+                                          vItem.image_url.startsWith('/api/vault/items/') &&
+                                          !vaultImgErrors[vItem.id] &&
+                                          vItem.file_exists !== false;
+                                        const metaLine = [
+                                          vItem.merchant_or_entity || vItem.category,
+                                          vItem.amount_text || null,
+                                          (vItem.document_date || vItem.captured_at || '').slice(0, 10) || null,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ');
+                                        return (
+                                          <button
+                                            key={vItem.id}
+                                            type="button"
+                                            onClick={() => setPreviewVaultItem(vItem)}
+                                            className="flex items-center gap-2.5 rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-left hover:border-[#368BFF] cursor-pointer min-w-0"
+                                          >
+                                            <div className="h-12 w-16 shrink-0 overflow-hidden rounded bg-[#111318] flex items-center justify-center">
+                                              {safeImg ? (
+                                                <img
+                                                  src={vItem.image_url}
+                                                  alt={vItem.title || vItem.file_name}
+                                                  loading="lazy"
+                                                  referrerPolicy="no-referrer"
+                                                  onError={() =>
+                                                    setVaultImgErrors((prev) => ({
+                                                      ...prev,
+                                                      [vItem.id]: true,
+                                                    }))
+                                                  }
+                                                  className="h-full w-full object-cover"
+                                                />
+                                              ) : (
+                                                <Images className="h-4 w-4 text-[#5BA2FF]/70" />
+                                              )}
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                              <div className="truncate text-[11.5px] font-medium text-[#E8F0FF]">
+                                                {vItem.title || vItem.file_name}
+                                              </div>
+                                              <div className="truncate text-[10.5px] text-[#8F9BAD] tabular-nums">
+                                                {metaLine}
+                                              </div>
+                                              {vItem.match_reason && (
+                                                <div className="truncate text-[10px] text-[#5BA2FF]">
+                                                  {vItem.match_reason}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setToolsTab('vault');
+                                        setPage('tools');
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md border border-[#368BFF]/50 bg-[#223552] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:bg-[#2A4266] cursor-pointer"
+                                    >
+                                      <Images className="h-3 w-3" />
+                                      <span>Open Photo Vault</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                            {(() => {
+                              const rawVid =
+                                typeof pcAction?.data?.videoId === 'string'
+                                  ? pcAction.data.videoId
+                                  : '';
+                              const ytVideoId = /^[A-Za-z0-9_-]{11}$/.test(rawVid) ? rawVid : '';
+                              if (!ytVideoId) return null;
+                              const ytTitle =
+                                typeof pcAction?.data?.title === 'string'
+                                  ? pcAction.data.title
+                                  : 'YouTube Video';
+                              const openedLocally = pcAction?.data?.openedLocally === true;
+                              const autoShow = Boolean(pcAction?.data?.autoPlay) && !openedLocally;
+                              const showInlinePlayer = inlineYoutubePlayers[msg.id] ?? autoShow;
+                              return (
+                                <div className="mt-2 space-y-2 border-t border-[#2C3340] pt-2">
+                                  <div className="flex items-center justify-between gap-2 rounded-md border border-[#2C3340] bg-[#161A22] px-2.5 py-1.5">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      <Film className="h-3.5 w-3.5 shrink-0 text-[#5BA2FF]" />
+                                      <span className="truncate text-[11px] font-medium text-[#E8F0FF]">
+                                        {ytTitle}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setInlineYoutubePlayers((prev) => ({
+                                          ...prev,
+                                          [msg.id]: !showInlinePlayer,
+                                        }))
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded border border-[#368BFF]/50 bg-[#223552] px-2 py-0.5 text-[10.5px] font-medium text-[#E8F0FF] hover:bg-[#2A4266] cursor-pointer"
+                                    >
+                                      {showInlinePlayer ? (
+                                        <>
+                                          <X className="h-3 w-3" />
+                                          <span>Hide Player</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Play className="h-3 w-3" />
+                                          <span>Play Inline</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                  {showInlinePlayer && (
+                                    <div className="overflow-hidden rounded-lg border border-[#2C3340] bg-black">
+                                      <iframe
+                                        src={`https://www.youtube.com/embed/${ytVideoId}?autoplay=1&rel=0`}
+                                        title={ytTitle}
+                                        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                                        allowFullScreen
+                                        className="aspect-video w-full border-0"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                            {(() => {
+                              const draftText =
+                                typeof pcAction?.data?.draftText === 'string'
+                                  ? pcAction.data.draftText.trim()
+                                  : '';
+                              if (!draftText) return null;
+                              const targetWin =
+                                typeof pcAction?.data?.targetWindow === 'string'
+                                  ? pcAction.data.targetWindow
+                                  : '';
+                              const langLabel =
+                                pcAction?.data?.language === 'english'
+                                  ? 'English'
+                                  : pcAction?.data?.language === 'bangla'
+                                    ? 'বাংলা'
+                                    : '';
+                              const ctxLabel =
+                                typeof pcAction?.data?.contextKind === 'string'
+                                  ? pcAction.data.contextKind
+                                  : '';
+                              const metaLine = [targetWin, langLabel, ctxLabel]
+                                .filter(Boolean)
+                                .join(' · ');
+                              const draftCopyKey = `draft-${msg.id}`;
+                              const typedLocally = pcAction?.data?.typedLocally;
+                              return (
+                                <div className="mt-2 space-y-2 border-t border-[#2C3340] pt-2">
+                                  <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="min-w-0">
+                                        <div className="text-[11px] font-semibold text-[#E8F0FF]">
+                                          Smart Context Draft
+                                        </div>
+                                        {metaLine && (
+                                          <div className="truncate text-[10.5px] text-[#8F9BAD]">
+                                            {metaLine}
+                                          </div>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void navigator.clipboard.writeText(draftText);
+                                          setCopiedId(draftCopyKey);
+                                          window.setTimeout(() => setCopiedId(null), 1600);
+                                        }}
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#343B48] bg-[#222630] px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                                      >
+                                        {copiedId === draftCopyKey ? (
+                                          <>
+                                            <Check className="h-3 w-3 text-[#42C98A]" />
+                                            <span>Copied</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="h-3 w-3 text-[#5BA2FF]" />
+                                            <span>Copy Draft</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                    <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap break-words font-sans text-[12.5px] leading-relaxed text-[#E8F0FF]">
+                                      {draftText}
+                                    </pre>
+                                    {typedLocally === true && (
+                                      <div className="text-[10.5px] font-medium text-[#42C98A]">
+                                        Typed directly into target app
+                                      </div>
+                                    )}
+                                    {typedLocally === false && (
+                                      <div className="text-[10.5px] text-[#8F9BAD]">
+                                        Ready to paste with Copy Draft, or connect Windows / Local Bridge to auto-type
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             {(safeActionUrl || savedFilename) && (
                               <div className="mt-2 flex flex-wrap items-center gap-2">
                                 {safeActionUrl && (
@@ -1391,6 +1699,96 @@ export function ChatPage() {
           )}
         </div>
       </aside>
+
+      {previewVaultItem && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setPreviewVaultItem(null)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#2C3340] bg-[#161A22]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-[#2C3340] px-4 py-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-semibold text-[#E8F0FF]">
+                  {previewVaultItem.title || previewVaultItem.file_name}
+                </h3>
+                <p className="truncate text-[11px] text-[#8F9BAD] tabular-nums">
+                  {[
+                    previewVaultItem.category,
+                    previewVaultItem.merchant_or_entity || null,
+                    previewVaultItem.amount_text || null,
+                    (previewVaultItem.document_date || previewVaultItem.captured_at || '').slice(
+                      0,
+                      10
+                    ) || null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewVaultItem(null)}
+                className="rounded-lg border border-[#2C3340] p-1.5 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-[#111318] p-4">
+              {typeof previewVaultItem.image_url === 'string' &&
+              previewVaultItem.image_url.startsWith('/api/vault/items/') &&
+              !vaultImgErrors[previewVaultItem.id] ? (
+                <img
+                  src={previewVaultItem.image_url}
+                  alt={previewVaultItem.title || previewVaultItem.file_name}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setVaultImgErrors((prev) => ({ ...prev, [previewVaultItem.id]: true }))
+                  }
+                  className="max-h-[58vh] w-auto rounded-lg object-contain"
+                />
+              ) : (
+                <div className="py-12 text-center text-xs text-[#8F9BAD]">
+                  Preview unavailable ({previewVaultItem.file_name})
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#2C3340] px-4 py-3 text-xs">
+              <span className="truncate text-[11px] text-[#929DAD] max-w-md">
+                {previewVaultItem.summary || previewVaultItem.file_name}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {previewVaultItem.file_exists !== false && (
+                  <button
+                    type="button"
+                    onClick={() => void api.openVaultItemInOs(previewVaultItem.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#2C3340] bg-[#1D222B] px-3 py-1.5 text-xs text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                    <span>Open on PC</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewVaultItem(null);
+                    setToolsTab('vault');
+                    setPage('tools');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <Images className="h-3.5 w-3.5" />
+                  <span>Open Photo Vault</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

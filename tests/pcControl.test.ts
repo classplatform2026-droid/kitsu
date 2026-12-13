@@ -17,7 +17,9 @@ import {
   updateSettings,
 } from '../database/db.ts';
 import {
+  isNoiseAppName,
   openApplicationByName,
+  rankInstalledApps,
   resolveWebsiteTarget,
 } from '../src/services/pcControl/appController.ts';
 import {
@@ -29,6 +31,7 @@ import {
   auditSafeFolderStorage,
   copyOrMoveSafeFile,
   createSafeFolder,
+  listMediaFilesInSafeFolders,
   organizeSafeFolder,
   readSafeFileMetadata,
   renameSafeItem,
@@ -36,9 +39,12 @@ import {
   sendSafeItemToRecycleBin,
 } from '../src/services/pcControl/fileController.ts';
 import {
+  extractFirstYoutubeVideoFromHtml,
+  extractYoutubeVideoId,
   findLocalPlayableMedia,
   playMediaTrack,
   resolveSafeDownloadDirectory,
+  resolveYoutubeAutoPlayVideo,
   sanitizeMediaFilename,
   validatePublicDownloadUrl,
 } from '../src/services/pcControl/mediaController.ts';
@@ -559,4 +565,310 @@ describe('Kitsu Windows PC Control System', () => {
       fs.rmSync(smartDir, { recursive: true, force: true });
     }
   });
+
+  it('routes transcript regressions accurately (LIST_MEDIA_FILES, youtobe typo, and yt-dlp/sudio clarification)', () => {
+    const pcMedia = parseLocalBengaliIntent('pc te video and audio ase kiki', { chatMode: true });
+    assert.equal(pcMedia?.kind, 'tool');
+    assert.equal(pcMedia?.toolName, 'LIST_MEDIA_FILES');
+    assert.equal(pcMedia?.parameters.mediaType, 'all');
+    assert.equal(pcMedia?.parameters.folder, '');
+
+    const listAll = parseLocalBengaliIntent('ekta list dao sob video and audio file er', {
+      chatMode: true,
+    });
+    assert.equal(listAll?.kind, 'tool');
+    assert.equal(listAll?.toolName, 'LIST_MEDIA_FILES');
+    assert.equal(listAll?.parameters.mediaType, 'all');
+
+    const dlVideosQ1 = parseLocalBengaliIntent('download e kiki video ase', { chatMode: true });
+    assert.equal(dlVideosQ1?.kind, 'tool');
+    assert.equal(dlVideosQ1?.toolName, 'LIST_MEDIA_FILES');
+    assert.equal(dlVideosQ1?.parameters.mediaType, 'video');
+    assert.equal(dlVideosQ1?.parameters.folder, 'Downloads');
+
+    const dlVideosQ2 = parseLocalBengaliIntent('download folder e ki ki video ase', {
+      chatMode: true,
+    });
+    assert.equal(dlVideosQ2?.kind, 'tool');
+    assert.equal(dlVideosQ2?.toolName, 'LIST_MEDIA_FILES');
+    assert.equal(dlVideosQ2?.parameters.mediaType, 'video');
+    assert.equal(dlVideosQ2?.parameters.folder, 'Downloads');
+
+    const sudioClarify = parseLocalBengaliIntent('download a yt video to sudio file', {
+      chatMode: true,
+    });
+    assert.equal(sudioClarify?.kind, 'clarification');
+    assert.equal(sudioClarify?.intent, 'DOWNLOAD_MEDIA');
+    assert.equal(sudioClarify?.parameters.mediaType, 'audio');
+
+    const ytdlpClarify = parseLocalBengaliIntent('yt-dlp টুলটি use koro', { chatMode: true });
+    assert.equal(ytdlpClarify?.kind, 'clarification');
+    assert.equal(ytdlpClarify?.intent, 'DOWNLOAD_MEDIA');
+
+    const youtobeOpen = parseLocalBengaliIntent('youtobe e open koro', { chatMode: true });
+    assert.equal(youtobeOpen?.kind, 'tool');
+    assert.equal(youtobeOpen?.toolName, 'OPEN_WEBSITE');
+    assert.equal(youtobeOpen?.parameters.urlOrSite, 'youtube');
+    assert.equal(youtobeOpen?.parameters.searchQuery, '');
+
+    const resolvedTypo = resolveWebsiteTarget('youtobe');
+    assert.equal(resolvedTypo.ok, true);
+    assert.equal(resolvedTypo.target?.url, 'https://www.youtube.com');
+  });
+
+  it('executes recursive LIST_MEDIA_FILES and preserves multi-turn download URL & list context', async () => {
+    const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitsu-media-list-'));
+    try {
+      const subDir = path.join(mediaDir, 'Clips');
+      fs.mkdirSync(subDir, { recursive: true });
+      fs.writeFileSync(path.join(subDir, 'demo-video.mp4'), 'video-bytes');
+      fs.writeFileSync(path.join(subDir, 'demo-song.mp3'), 'audio-bytes');
+
+      const foundMedia = listMediaFilesInSafeFolders({
+        mediaType: 'all',
+        folder: mediaDir,
+        approvedFolders: [mediaDir],
+      });
+      assert.equal(foundMedia.length, 2);
+      assert.ok(foundMedia.some((f) => f.name === 'demo-video.mp4' && f.kind === 'video'));
+      assert.ok(foundMedia.some((f) => f.name === 'demo-song.mp3' && f.kind === 'audio'));
+
+      updateSettings({ approved_folders: [mediaDir] });
+
+      const listRes = await tryProcessChatPcCommand('ekta list dao sob video and audio file er');
+      assert.equal(listRes?.ok, true);
+      assert.equal(listRes?.toolName, 'LIST_MEDIA_FILES');
+      const listedFiles = (listRes?.data?.files as Array<{ name: string }>) || [];
+      assert.ok(listedFiles.some((f) => f.name === 'demo-video.mp4'));
+      assert.ok(listedFiles.some((f) => f.name === 'demo-song.mp3'));
+
+      const followUpList = await tryProcessChatPcCommand('list ta dao', [
+        {
+          role: 'user',
+          content: 'ekta list dao sob video and audio file er',
+          intent: null,
+        },
+        {
+          role: 'assistant',
+          content: listRes?.bengaliResponse || '',
+          intent: 'pc:LIST_MEDIA_FILES',
+        },
+      ]);
+      assert.equal(followUpList?.ok, true);
+      assert.equal(followUpList?.toolName, 'LIST_MEDIA_FILES');
+
+      const sampleYtUrl = 'https://youtu.be/Amx8pAT42kg?si=GCLFAgYuLfNZKLYZ';
+      const downloadHistory = [
+        { role: 'user', content: `download ${sampleYtUrl}`, intent: null },
+        {
+          role: 'assistant',
+          content: `"${sampleYtUrl}" (ভিডিও) তোমার Downloads ফোল্ডারে ডাউনলোড করবো কি?`,
+          intent: 'pc:DOWNLOAD_MEDIA',
+        },
+      ];
+
+      for (const [followUp, expectedKind] of [
+        ['video format e', 'ভিডিও'],
+        ['audio format e', 'অডিও'],
+        ['yt-dlp টুলটি use koro', 'ভিডিও'],
+        ['tmi koro', 'ভিডিও'],
+        ['abr try koro', 'ভিডিও'],
+      ] as const) {
+        const res = await tryProcessChatPcCommand(followUp, downloadHistory);
+        assert.equal(res?.toolName, 'DOWNLOAD_MEDIA', `Failed for "${followUp}"`);
+        assert.equal(res?.status, 'pending_confirmation', `Failed status for "${followUp}"`);
+        assert.ok(
+          res?.bengaliResponse.includes(sampleYtUrl),
+          `Missing URL context for "${followUp}"`
+        );
+        assert.ok(
+          res?.bengaliResponse.includes(expectedKind),
+          `Expected ${expectedKind} for "${followUp}"`
+        );
+        if (res?.confirmationId) {
+          await resolvePendingPcConfirmation({
+            confirmationId: res.confirmationId,
+            approved: false,
+          });
+        }
+      }
+    } finally {
+      updateSettings({ approved_folders: [] });
+      fs.rmSync(mediaDir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes YouTube open + video auto-play intents and resolves direct watch?v=...&autoplay=1 URLs', async () => {
+    const genericAutoPlay = parseLocalBengaliIntent('YouTube open Kore video auto play', {
+      chatMode: true,
+    });
+    assert.equal(genericAutoPlay?.kind, 'tool');
+    assert.equal(genericAutoPlay?.toolName, 'PLAY_MEDIA');
+    assert.equal(genericAutoPlay?.parameters.preferredSource, 'youtube');
+    assert.equal(genericAutoPlay?.parameters.mediaType, 'video');
+    assert.equal(genericAutoPlay?.parameters.autoPlay, true);
+    assert.equal(genericAutoPlay?.parameters.query, '');
+
+    const namedAutoPlay = parseLocalBengaliIntent(
+      'YouTube open kore lo-fi beats video auto play koro',
+      { chatMode: true }
+    );
+    assert.equal(namedAutoPlay?.toolName, 'PLAY_MEDIA');
+    assert.equal(namedAutoPlay?.parameters.preferredSource, 'youtube');
+    assert.equal(namedAutoPlay?.parameters.mediaType, 'video');
+    assert.equal(namedAutoPlay?.parameters.autoPlay, true);
+    assert.equal(namedAutoPlay?.parameters.query, 'lo-fi beats');
+
+    const typoAutoPlay = parseLocalBengaliIntent('youtobe open kore auto play', {
+      chatMode: true,
+    });
+    assert.equal(typoAutoPlay?.toolName, 'PLAY_MEDIA');
+    assert.equal(typoAutoPlay?.parameters.preferredSource, 'youtube');
+    assert.equal(typoAutoPlay?.parameters.autoPlay, true);
+
+    const directUrlPlay = parseLocalBengaliIntent('https://youtu.be/ybvjWKHVHPU play koro', {
+      chatMode: true,
+    });
+    assert.equal(directUrlPlay?.toolName, 'PLAY_MEDIA');
+    assert.equal(directUrlPlay?.parameters.url, 'https://youtu.be/ybvjWKHVHPU');
+    assert.equal(directUrlPlay?.parameters.autoPlay, true);
+
+    // Website open & explicit search intents remain intact
+    const plainOpen = parseLocalBengaliIntent('YouTube open koro', { chatMode: true });
+    assert.equal(plainOpen?.toolName, 'OPEN_WEBSITE');
+    assert.equal(plainOpen?.parameters.urlOrSite, 'youtube');
+
+    const preservedWatch = resolveWebsiteTarget(
+      'https://www.youtube.com/watch?v=ybvjWKHVHPU&autoplay=1'
+    );
+    assert.equal(preservedWatch.ok, true);
+    assert.equal(
+      preservedWatch.target?.url,
+      'https://www.youtube.com/watch?v=ybvjWKHVHPU&autoplay=1'
+    );
+
+    assert.equal(extractYoutubeVideoId('https://youtu.be/ybvjWKHVHPU?si=test'), 'ybvjWKHVHPU');
+    assert.equal(
+      extractYoutubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s'),
+      'dQw4w9WgXcQ'
+    );
+    assert.equal(extractYoutubeVideoId('https://www.youtube.com/shorts/abcDEF12345'), 'abcDEF12345');
+    assert.equal(extractYoutubeVideoId('https://example.com/watch?v=invalid'), null);
+
+    const sampleYtHtml = `<html><script>var ytInitialData = {"contents":{"videoRenderer":{"videoId":"dQw4w9WgXcQ","title":{"runs":[{"text":"Lo-Fi Chill \\u0026 Study Beats"}]}}}};</script></html>`;
+    const parsedHtml = extractFirstYoutubeVideoFromHtml(sampleYtHtml);
+    assert.equal(parsedHtml?.videoId, 'dQw4w9WgXcQ');
+    assert.equal(parsedHtml?.title, 'Lo-Fi Chill & Study Beats');
+
+    const mockFetch = (async () =>
+      new Response(sampleYtHtml, { status: 200 })) as unknown as typeof fetch;
+
+    const resolvedAuto = await resolveYoutubeAutoPlayVideo('lo-fi beats', {
+      fetchFn: mockFetch,
+      useYtDlp: false,
+    });
+    assert.equal(resolvedAuto.ok, true);
+    assert.equal(resolvedAuto.videoId, 'dQw4w9WgXcQ');
+    assert.equal(resolvedAuto.watchUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&autoplay=1');
+    assert.equal(resolvedAuto.embedUrl, 'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0');
+
+    const autoPlayed = await playMediaTrack({
+      query: 'lo-fi beats',
+      mediaType: 'video',
+      preferredSource: 'youtube',
+      autoPlay: true,
+      approvedFolders: [workDir],
+      fetchFn: mockFetch,
+    });
+    assert.equal(autoPlayed.ok, true);
+    assert.equal(autoPlayed.autoPlay, true);
+    assert.equal(autoPlayed.videoId, 'dQw4w9WgXcQ');
+    assert.equal(autoPlayed.url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&autoplay=1');
+    assert.equal(autoPlayed.embedUrl, 'https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0');
+  });
+
+  it('ranks installed apps cleanly (filtering Uninstallers, respecting word boundaries, UWP/URI, multi-word & Bangla parsing)', () => {
+    assert.equal(isNoiseAppName('Uninstall Visual Studio Code'), true);
+    assert.equal(isNoiseAppName('Discord Updater'), true);
+    assert.equal(isNoiseAppName('Command Prompt'), false);
+
+    const syntheticApps = [
+      { name: 'Obsidian', executablePath: 'C:\\Apps\\Obsidian.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'OBS Studio', executablePath: 'C:\\Apps\\obs64.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'OBS Updater', executablePath: 'C:\\Apps\\updater.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'WordPad', executablePath: 'C:\\Apps\\wordpad.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'Microsoft Word', executablePath: 'C:\\Apps\\WINWORD.EXE', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'Uninstall Visual Studio Code', executablePath: 'C:\\Apps\\unins000.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'Visual Studio Code - Insiders', executablePath: 'C:\\Apps\\Code - Insiders.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'Visual Studio Code', executablePath: 'C:\\Apps\\Code.exe', source: 'start_menu', launchType: 'exe' as const },
+      { name: 'Windows Terminal', executablePath: 'C:\\Apps\\wt.exe', source: 'windows_apps_alias', launchType: 'exe' as const },
+      { name: 'cmd', executablePath: 'C:\\Windows\\System32\\cmd.exe', source: 'windows_system', launchType: 'exe' as const },
+      { name: 'powershell', executablePath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', source: 'windows_system', launchType: 'exe' as const },
+      { name: 'WhatsApp', executablePath: 'shell:AppsFolder\\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App', source: 'uwp_store', launchType: 'uwp' as const },
+      { name: 'Settings', executablePath: 'ms-settings:', source: 'windows_uri', launchType: 'uri' as const },
+    ];
+
+    const obsRanked = rankInstalledApps(syntheticApps, 'obs');
+    assert.equal(obsRanked.length, 1);
+    assert.equal(obsRanked[0].name, 'OBS Studio');
+
+    const wordRanked = rankInstalledApps(syntheticApps, 'word');
+    assert.equal(wordRanked[0].name, 'Microsoft Word');
+
+    const vscodeRanked = rankInstalledApps(syntheticApps, 'vscode');
+    assert.equal(vscodeRanked[0].name, 'Visual Studio Code');
+    assert.equal(vscodeRanked.some((a) => a.name.includes('Uninstall')), false);
+
+    assert.equal(rankInstalledApps(syntheticApps, 'cmd')[0]?.name, 'cmd');
+    assert.equal(rankInstalledApps(syntheticApps, 'powershell')[0]?.name, 'powershell');
+    assert.equal(rankInstalledApps(syntheticApps, 'whatsapp')[0]?.launchType, 'uwp');
+    assert.equal(rankInstalledApps(syntheticApps, 'settings')[0]?.launchType, 'uri');
+
+    // Multi-word, Bangla script, split cmd/powershell, and Banglish launch verbs
+    assert.equal(
+      parseLocalBengaliIntent('cmd khulo', { chatMode: true })?.parameters.application,
+      'cmd'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('powershell on koro', { chatMode: true })?.parameters.application,
+      'powershell'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('সেটিংস খোলো', { chatMode: true })?.parameters.application,
+      'settings'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('Android Studio open koro', { chatMode: true })?.parameters.application,
+      'android studio'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('amar pc te PyCharm Community open kore dao', { chatMode: true })?.parameters.application,
+      'PyCharm Community'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('ফটোশপ খোলো', { chatMode: true })?.parameters.application,
+      'photoshop'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('পাইচার্ম ওপেন করো', { chatMode: true })?.parameters.application,
+      'পাইচার্ম'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('calculator ta on koro', { chatMode: true })?.parameters.application,
+      'calculator'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('notepad run koro', { chatMode: true })?.parameters.application,
+      'notepad'
+    );
+    assert.equal(
+      parseLocalBengaliIntent('discord khule dao', { chatMode: true })?.parameters.application,
+      'discord'
+    );
+
+    // Non-app chat phrases remain null
+    assert.equal(parseLocalBengaliIntent('open source license ki?', { chatMode: true }), null);
+    assert.equal(parseLocalBengaliIntent('ekta kotha bolbo', { chatMode: true }), null);
+  });
 });
+

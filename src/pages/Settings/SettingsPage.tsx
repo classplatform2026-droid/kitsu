@@ -374,6 +374,48 @@ export function SettingsPage() {
               {settings.screen_hotkey_enabled !== false ? 'On' : 'Off'}
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({
+                vault_auto_scan_enabled: settings.vault_auto_scan_enabled === false,
+              })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Photo Vault Auto-Scan</span>
+            <span
+              className={
+                settings.vault_auto_scan_enabled !== false
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
+              }
+            >
+              {settings.vault_auto_scan_enabled !== false ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateAppSettings({
+                vault_ai_tagging_enabled: settings.vault_ai_tagging_enabled === false,
+              })
+            }
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
+          >
+            <span className="text-[#E8F0FF]">Photo Vault AI Vision Tagging</span>
+            <span
+              className={
+                settings.vault_ai_tagging_enabled !== false
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
+              }
+            >
+              {settings.vault_ai_tagging_enabled !== false ? 'On' : 'Off'}
+            </span>
+          </button>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-[#2C3340]">

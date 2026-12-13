@@ -24,6 +24,8 @@ import {
   deleteProvider,
   deleteStickyNoteDb,
   deleteTaskDb,
+  getVaultItemById,
+  updateVaultItemMeta,
   exportAllMemoryData,
   getActiveProviderRaw,
   getCharacterPreferences,
@@ -160,6 +162,16 @@ import {
   executeTaskWithKitsuAI,
   processDueScheduledTasks,
 } from './src/services/tasks/taskScheduler.ts';
+import {
+  deleteVaultItemAndOptionalFile,
+  getLastVaultScanStats,
+  resolveSafeVaultImagePath,
+  saveUploadedImageToVault,
+  scanAndIndexVaultFolders,
+  searchVaultItemsNatural,
+  tagVaultItemWithGeminiVision,
+} from './src/services/vault/screenshotVaultService.ts';
+import { openSafePathInOS } from './src/services/pcControl/fileController.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -334,7 +346,15 @@ export async function startServer(options?: {
       }
 
       if (pcEnabled) {
-        const pcResult = await tryProcessChatPcCommand(effectiveUserMessage);
+        const recentHistory = listMessages(conversationId)
+          .slice(0, opts.isRegenerate ? undefined : -1)
+          .slice(-8)
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+            intent: m.intent,
+          }));
+        const pcResult = await tryProcessChatPcCommand(effectiveUserMessage, recentHistory);
         if (pcResult) {
           let replyText = pcResult.bengaliResponse;
           const filename =
@@ -416,12 +436,22 @@ export async function startServer(options?: {
       const desktopContext = await getCachedCompanionContext(false).catch(() => null);
       const personalityContext = buildPersonalityPromptContext({ desktopContext });
 
+      const pcCapabilityGuide = pcEnabled
+        ? [
+            'KITSU PC & MEDIA CAPABILITIES (HONESTY RULE):',
+            '- You HAVE built-in safe Windows/PC Control tools: `LIST_MEDIA_FILES` (recursively lists audio & video files in Downloads, Videos, Music, Desktop, Documents, and user-approved folders), `SEARCH_FILES`, `OPEN_WEBSITE`, `OPEN_APPLICATION`, `PLAY_MEDIA` (plays local audio/video OR opens YouTube directly at the resolved video watch URL with auto-play), `DOWNLOAD_MEDIA` (which downloads YouTube/video/audio into the user Downloads folder using yt-dlp after user confirmation), and `SMART_CONTEXT_TYPE` (composes formal Bengali/English emails, leave applications, or chat replies and types them directly into the active desktop app after user preview confirmation).',
+            '- NEVER falsely claim "আমি ফোল্ডারের ভেতরের ফাইল দেখতে পারি না" or "আমি শুধু ব্রাউজারের ভার্চুয়াল কম্প্যানিয়ন, পিসি বা yt-dlp চালাতে পারি না".',
+            '- If a user asks about files on their PC or downloading via yt-dlp and the message fell through to you, tell them clearly how to trigger it directly (e.g., paste the exact YouTube URL with "download https://..." or ask "download folder e ki ki video ase") or note if Local PC Bridge / yt-dlp needs to be running/installed on their Windows PC.',
+          ].join('\n')
+        : '';
+
       const baseSystemPrompt = [
         settings.system_prompt,
         personalityContext,
         dateTimeContext,
         quickActionsState,
         quickActionsGuide,
+        pcCapabilityGuide,
         voiceMode
           ? 'LIVE VOICE REPLY MODE: Answer conversationally in warm, natural Bangladeshi Bengali (or English if the user spoke English) in 1-3 concise spoken sentences without Markdown formatting, code blocks, or bullet symbols.'
           : '',
@@ -1893,7 +1923,26 @@ export async function startServer(options?: {
         return;
       }
       if (req.body?.chatMode) {
-        const matched = await tryProcessChatPcCommand(text);
+        const rawRecent: unknown[] = Array.isArray(req.body?.recentMessages)
+          ? req.body.recentMessages
+          : [];
+        const recentMessages = rawRecent
+          .slice(-8)
+          .filter(
+            (m: unknown): m is { role: string; content: string; intent?: string | null } =>
+              Boolean(
+                m &&
+                  typeof m === 'object' &&
+                  typeof (m as { role?: unknown }).role === 'string' &&
+                  typeof (m as { content?: unknown }).content === 'string'
+              )
+          )
+          .map((m: { role: string; content: string; intent?: string | null }) => ({
+            role: m.role,
+            content: m.content.slice(0, 600),
+            intent: typeof m.intent === 'string' ? m.intent : null,
+          }));
+        const matched = await tryProcessChatPcCommand(text, recentMessages);
         if (!matched) {
           res.json({ handled: false });
           return;
@@ -2083,6 +2132,194 @@ export async function startServer(options?: {
     }
   });
 
+  // Smart Screenshot & Receipt Vault
+  app.get('/api/vault/items', (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const categoryRaw = typeof req.query.category === 'string' ? req.query.category : 'all';
+      const dateFilterRaw = typeof req.query.dateFilter === 'string' ? req.query.dateFilter : 'all';
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 80));
+
+      const searchResult = searchVaultItemsNatural({
+        query: q,
+        category: categoryRaw as import('./src/types/kitsu.ts').VaultCategory | 'all',
+        dateFilter: (['today', '7d', '30d'].includes(dateFilterRaw)
+          ? dateFilterRaw
+          : 'all') as 'all' | 'today' | '7d' | '30d',
+        limit,
+      });
+
+      res.json({
+        ...searchResult,
+        stats: getLastVaultScanStats(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        items: [],
+        totalCount: 0,
+        error: err instanceof Error ? err.message : 'Failed to list vault items.',
+      });
+    }
+  });
+
+  app.post('/api/vault/scan', async (req, res) => {
+    try {
+      const runAiTagging = Boolean(req.body?.runAiTagging);
+      const runLocalOcr = Boolean(req.body?.runLocalOcr);
+      const maxAiTags = typeof req.body?.maxAiTags === 'number' ? req.body.maxAiTags : 2;
+      const stats = await scanAndIndexVaultFolders({
+        maxNewFiles: 120,
+        maxAiTags,
+        runAiTagging,
+        runLocalOcr,
+      });
+      const latest = searchVaultItemsNatural({ limit: 80 });
+      res.json({
+        ok: true,
+        stats,
+        items: latest.items,
+        totalCount: latest.totalCount,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to scan folders.',
+      });
+    }
+  });
+
+  app.post('/api/vault/upload', async (req, res) => {
+    try {
+      const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : undefined;
+      const originalName = typeof req.body?.originalName === 'string' ? req.body.originalName : undefined;
+      const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+      const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+      const category =
+        typeof req.body?.category === 'string'
+          ? (req.body.category as import('./src/types/kitsu.ts').VaultCategory)
+          : undefined;
+      const runAiTagging = req.body?.runAiTagging !== false;
+
+      const saved = await saveUploadedImageToVault({
+        imageBase64,
+        mimeType,
+        originalName,
+        title,
+        category,
+        note,
+        runAiTagging,
+      });
+      if (!saved.ok || !saved.item) {
+        res.status(400).json({ ok: false, error: saved.error || 'Upload failed.' });
+        return;
+      }
+      res.status(201).json({ ok: true, item: saved.item });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Vault upload failed.',
+      });
+    }
+  });
+
+  app.post('/api/vault/items/:id/tag-ai', async (req, res) => {
+    try {
+      const result = await tagVaultItemWithGeminiVision(req.params.id);
+      if (!result.ok || !result.item) {
+        res.status(400).json({ ok: false, error: result.error || 'AI tagging failed.' });
+        return;
+      }
+      res.json({ ok: true, item: result.item });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'AI tagging failed.',
+      });
+    }
+  });
+
+  app.patch('/api/vault/items/:id', (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const updated = updateVaultItemMeta(req.params.id, {
+        category: typeof body.category === 'string' ? body.category : undefined,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        summary: typeof body.summary === 'string' ? body.summary : undefined,
+        extracted_text: typeof body.extracted_text === 'string' ? body.extracted_text : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+        merchant_or_entity:
+          typeof body.merchant_or_entity === 'string' ? body.merchant_or_entity : undefined,
+        amount_text: typeof body.amount_text === 'string' ? body.amount_text : undefined,
+        document_date:
+          body.document_date === null || typeof body.document_date === 'string'
+            ? body.document_date
+            : undefined,
+        is_pinned: typeof body.is_pinned === 'boolean' || typeof body.is_pinned === 'number'
+          ? Boolean(body.is_pinned)
+          : undefined,
+        tagged_by: 'manual',
+      });
+      if (!updated) {
+        res.status(404).json({ ok: false, error: 'Vault item not found.' });
+        return;
+      }
+      res.json({ ok: true, item: updated });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Update failed.',
+      });
+    }
+  });
+
+  app.delete('/api/vault/items/:id', (req, res) => {
+    const deleted = deleteVaultItemAndOptionalFile(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ ok: false, error: 'Vault item not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/vault/items/:id/open', (req, res) => {
+    const item = getVaultItemById(req.params.id);
+    if (!item) {
+      res.status(404).json({ ok: false, error: 'Vault item not found.' });
+      return;
+    }
+    const currentSettings = getSettings();
+    const safePath = resolveSafeVaultImagePath(item, currentSettings.approved_folders || []);
+    if (!safePath) {
+      res.status(404).json({ ok: false, error: 'File no longer exists or is outside approved folders.' });
+      return;
+    }
+    const openRes = openSafePathInOS(safePath, currentSettings.approved_folders || [], false);
+    if (!openRes.ok) {
+      res.status(400).json({ ok: false, error: openRes.errorBangla || 'Could not open file.' });
+      return;
+    }
+    res.json({ ok: true, openedPath: openRes.openedPath });
+  });
+
+  app.get('/api/vault/items/:id/image', (req, res) => {
+    const item = getVaultItemById(req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Vault item not found.' });
+      return;
+    }
+    const currentSettings = getSettings();
+    const safePath = resolveSafeVaultImagePath(item, currentSettings.approved_folders || []);
+    if (!safePath) {
+      res.status(404).json({ error: 'Image file unavailable.' });
+      return;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=120');
+    res.sendFile(safePath);
+  });
+
   // Backups & Restore
   app.get('/api/backups', (_req, res) => {
     res.json({ backups: listBackups(), dataDir: DATA_DIR });
@@ -2222,10 +2459,34 @@ export async function startServer(options?: {
     warmUpCustomVoiceEngine();
   }, 1200);
 
+  const initialVaultTimer = setTimeout(() => {
+    const s = getSettings();
+    if (s.vault_auto_scan_enabled !== false && !isEmergencyStopped()) {
+      void scanAndIndexVaultFolders({
+        maxNewFiles: 80,
+        maxAiTags: 1,
+        runAiTagging: s.vault_ai_tagging_enabled !== false,
+      }).catch(() => {});
+    }
+  }, 6000);
+
+  const vaultScanInterval = setInterval(() => {
+    const s = getSettings();
+    if (s.vault_auto_scan_enabled !== false && !isEmergencyStopped()) {
+      void scanAndIndexVaultFolders({
+        maxNewFiles: 60,
+        maxAiTags: 2,
+        runAiTagging: s.vault_ai_tagging_enabled !== false,
+      }).catch(() => {});
+    }
+  }, 120_000);
+
   let closed = false;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    clearTimeout(initialVaultTimer);
+    clearInterval(vaultScanInterval);
     await new Promise<void>((resolve) => {
       httpServer.close(() => {
         closeDb();

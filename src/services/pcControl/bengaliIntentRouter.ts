@@ -41,12 +41,23 @@ const APP_KEYWORDS: Array<{ rx: RegExp; app: string }> = [
   { rx: /\b(chrome|google chrome)\b|ক্রোম|গুগল ক্রোম/i, app: 'chrome' },
   { rx: /\b(edge|msedge)\b|এজ/i, app: 'edge' },
   { rx: /\bfirefox\b|ফায়ারফক্স|ফায়ারফক্স/i, app: 'firefox' },
-  { rx: /\b(vscode|vs code|code)\b|ভিএস কোড/i, app: 'vscode' },
+  { rx: /\bbrave(?:\s*browser)?\b|ব্রেভ(?:\s*ব্রাউজার)?/i, app: 'brave' },
+  { rx: /\b(vscode|vs code|visual studio code)\b|ভিএস কোড/i, app: 'vscode' },
+  { rx: /\bandroid\s*studio\b|অ্যান্ড্রয়েড\s*স্টুডিও|অ্যান্ড্রয়েড\s*স্টুডিও/i, app: 'android studio' },
   { rx: /\bnotepad\b|নোটপ্যাড/i, app: 'notepad' },
   { rx: /\b(calculator|calc)\b|ক্যালকুলেটর/i, app: 'calculator' },
   { rx: /\bpaint\b|পেইন্ট/i, app: 'paint' },
-  { rx: /\b(explorer|file explorer|this pc)\b|এক্সপ্লোরার/i, app: 'explorer' },
-  { rx: /\b(terminal|powershell|cmd)\b|টার্মিনাল/i, app: 'terminal' },
+  { rx: /\b(explorer|file explorer|this pc)\b|এক্সপ্লোরার|ফাইল\s*এক্সপ্লোরার/i, app: 'explorer' },
+  { rx: /\b(cmd|command\s*prompt)\b|সিএমডি|কমান্ড\s*প্রম্পট/i, app: 'cmd' },
+  { rx: /\b(powershell|pwsh)\b|পাওয়ারশেল|পাওয়ারশেল/i, app: 'powershell' },
+  { rx: /\b(windows\s*terminal|terminal|wt)\b|টার্মিনাল/i, app: 'terminal' },
+  { rx: /\b(?:windows\s*)?settings\b|সেটিংস/i, app: 'settings' },
+  { rx: /\b(?:microsoft|windows|ms)\s*store\b|মাইক্রোসফট\s*স্টোর/i, app: 'microsoft store' },
+  { rx: /\btask\s*manager\b|টাস্ক\s*ম্যানেজার/i, app: 'task manager' },
+  { rx: /\bsnipping\s*tool\b|স্লিপিং\s*টুল|স্নিপিং\s*টুল/i, app: 'snipping tool' },
+  { rx: /\bcamera\b|ক্যামেরা/i, app: 'camera' },
+  { rx: /\bphotos\b/i, app: 'photos' },
+  { rx: /\b(?:windows\s*)?clock\b|ক্লক/i, app: 'clock' },
   { rx: /\bvlc\b/i, app: 'vlc' },
   { rx: /\bspotify\b|স্পটিফাই/i, app: 'spotify' },
   { rx: /\bdiscord\b|ডিসকর্ড/i, app: 'discord' },
@@ -55,11 +66,28 @@ const APP_KEYWORDS: Array<{ rx: RegExp; app: string }> = [
   { rx: /\bpowerpoint\b/i, app: 'powerpoint' },
   { rx: /\btelegram\b|টেলিগ্রাম/i, app: 'telegram' },
   { rx: /\bwhatsapp\b|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ/i, app: 'whatsapp' },
-  { rx: /\bobs\b/i, app: 'obs' },
+  { rx: /\b(?:adobe\s*)?photoshop\b|ফটোশপ/i, app: 'photoshop' },
+  { rx: /\b(?:microsoft\s*)?teams\b|টিমস/i, app: 'teams' },
+  { rx: /\bzoom\b|জুম/i, app: 'zoom' },
+  { rx: /\bobsidian\b|অবসিডিয়ান|অবসিডিয়ান/i, app: 'obsidian' },
+  { rx: /\bnotion\b|নোশন/i, app: 'notion' },
+  { rx: /\bcapcut\b|ক্যাপকট/i, app: 'capcut' },
+  { rx: /\bobs(?:\s*studio)?\b/i, app: 'obs' },
 ];
 
 const NON_APP_WORDS = new Set([
   'source',
+  'license',
+  'code',
+  'script',
+  'function',
+  'complexity',
+  'react',
+  'js',
+  'javascript',
+  'typescript',
+  'html',
+  'css',
   'ai',
   'chat',
   'new',
@@ -68,6 +96,8 @@ const NON_APP_WORDS = new Set([
   'it',
   'up',
   'down',
+  'on',
+  'run',
   'mind',
   'question',
   'ended',
@@ -82,6 +112,7 @@ const NON_APP_WORDS = new Set([
   'screen',
   'tab',
   'window',
+  'windows',
   'volume',
   'volum',
   'sound',
@@ -109,44 +140,196 @@ const NON_APP_WORDS = new Set([
   'mp4',
   'download',
   'youtube',
+  'youtobe',
+  'utube',
+  'youtub',
   'google',
   'facebook',
+  'koro',
+  'kor',
+  'kore',
+  'dao',
+  'daw',
+  'nao',
+  'naw',
+  'kholo',
+  'khulo',
+  'khule',
+  'chalu',
+  'bondho',
+  'bandho',
+  'open',
+  'launch',
+  'start',
+  'close',
+  'er',
+  'e',
+  'te',
+  'ta',
+  'ti',
+  'ase',
+  'ache',
+  'ki',
+  'kiki',
+  'kon',
+  'sob',
+  'shob',
+  'list',
+  'yt-dlp',
+  'ytdlp',
+  'sudio',
+  'files',
+  'folders',
+  'format',
+  'formate',
+  'amar',
+  'amr',
+  'my',
+  'the',
+  'a',
+  'an',
+  'ekta',
+  'akta',
+  'please',
+  'plz',
+  'kono',
+  'kon',
+  'কোন',
+  'কী',
+  'কি',
+  'একটা',
+  'কোনো',
+  'আমার',
+  'সব',
+  'কিছু',
+  'ফাইল',
+  'ফোল্ডার',
+  'ভলিউম',
+  'সাউন্ড',
+  'গান',
+  'ভিডিও',
+  'অ্যাপ',
+  'টা',
+  'টি',
+  'প্লিজ',
+  'কম্পিউটার',
+  'পিসি',
+]);
+
+const HARD_NON_APP_TOKENS = new Set([
+  'source',
+  'license',
+  'code',
+  'script',
+  'function',
+  'complexity',
+  'react',
+  'javascript',
+  'typescript',
+  'html',
+  'css',
+  'folder',
+  'file',
+  'tab',
+  'tabs',
 ]);
 
 function extractAppName(text: string): string | null {
   for (const item of APP_KEYWORDS) {
     if (item.rx.test(text)) return item.app;
   }
-  const m =
-    /(?:^|\s)(?:open|launch|start|close|minimize|maximize|switch to)\s+(?:the\s+)?([a-zA-Z0-9._-]{2,30})\b/i.exec(
-      text
-    ) ||
-    /(?:^|\s)([a-zA-Z0-9._-]{2,30})(?:\s+(?:ta|টা|ti|টি|app|অ্যাপ))?\s+(?:চালু(?:\s*করো)?|খোলো|খুলো|ওপেন|বন্ধ(?:\s*করো)?|ক্লোজ|মিনিমাইজ|ম্যাক্সিমাইজ|khulo|kholo|chalu(?:\s*koro)?|open|bondho(?:\s*koro)?|bandho(?:\s*koro)?|close)\b/i.exec(
-      text
+
+  const strippedPrefix = text
+    .replace(
+      /^(?:(?:amar|amr|my|ei|ekta|akta|please|plz|pc|computer|laptop|windows|আমার|একটা|কোনো|প্লিজ|পিসিতে|কম্পিউটারে|ল্যাপটপে)\s+(?:te|e|এ)?\s*)+/i,
+      ''
+    )
+    .trim();
+
+  const suffixVerbMatch =
+    /^([a-zA-Z0-9\u0980-\u09FF._+-]+(?:\s+[a-zA-Z0-9\u0980-\u09FF._+-]+){0,3}?)(?:\s+(?:ta|টা|ti|টি|app|অ্যাপ))?\s+(?:চালু(?:\s*(?:করো|করে\s*দাও))?|খোলো|খুলো|খুলে\s*দাও|ওপেন(?:\s*(?:করো|করে\s*দাও))?|অন\s*করো|রান\s*করো|বন্ধ(?:\s*করো)?|ক্লোজ|মিনিমাইজ|ম্যাক্সিমাইজ|khulo|kholo|khule\s*dao|chalu(?:\s*kore\s*dao|\s*koro)?|open(?:\s*kore\s*dao)?|launch(?:\s*kore\s*dao)?|start(?:\s*koro)?|on\s*koro|run\s*koro|bondho(?:\s*koro)?|bandho(?:\s*koro)?|close)(?=$|[\s.,!?।])/i.exec(
+      strippedPrefix
     );
-  if (!m) return null;
-  const candidate = m[1].trim();
-  if (NON_APP_WORDS.has(candidate.toLowerCase())) return null;
-  return candidate;
+
+  const prefixVerbMatch =
+    /(?:^|\s)(?:open|launch|start|run|close|minimize|maximize|switch to)\s+(?:the\s+|my\s+)?([a-zA-Z0-9\u0980-\u09FF._+-]+(?:\s+[a-zA-Z0-9\u0980-\u09FF._+-]+){0,2}?)(?:\s+(?:app|apps|ta|ti|টা|টি|অ্যাপ|please|plz|koro|kor|kore\s*dao|dao))?(?:[.!?।,\s]*)$/i.exec(
+      strippedPrefix
+    );
+
+  const rawCandidate = (suffixVerbMatch?.[1] || prefixVerbMatch?.[1] || '').trim();
+  if (!rawCandidate) return null;
+
+  const cleanedTokens = rawCandidate
+    .split(/\s+/)
+    .map((t) => t.replace(/^[.,!?"'|`]+|[.,!?"'|`]+$/g, '').trim())
+    .filter(Boolean);
+
+  while (
+    cleanedTokens.length > 0 &&
+    ['amar', 'amr', 'my', 'the', 'a', 'an', 'ekta', 'akta', 'pc', 'te', 'e', 'আমার', 'একটা'].includes(
+      cleanedTokens[0].toLowerCase()
+    )
+  ) {
+    cleanedTokens.shift();
+  }
+  while (
+    cleanedTokens.length > 0 &&
+    ['app', 'apps', 'ta', 'ti', 'টা', 'টি', 'অ্যাপ', 'please', 'plz'].includes(
+      cleanedTokens[cleanedTokens.length - 1].toLowerCase()
+    )
+  ) {
+    cleanedTokens.pop();
+  }
+
+  if (cleanedTokens.length === 0) return null;
+  if (cleanedTokens.some((t) => HARD_NON_APP_TOKENS.has(t.toLowerCase()))) return null;
+  if (cleanedTokens.length === 1 && NON_APP_WORDS.has(cleanedTokens[0].toLowerCase())) {
+    return null;
+  }
+  if (cleanedTokens.every((t) => NON_APP_WORDS.has(t.toLowerCase()))) {
+    return null;
+  }
+
+  return cleanedTokens.join(' ');
 }
 
 function extractFolderAlias(text: string): string | null {
   const absPathMatch = /([a-zA-Z]:\\[^\s"'|<>]+|\/(?:home|Users)\/[^\s"'|<>]+)/.exec(text);
   if (absPathMatch) return absPathMatch[1].trim();
+  const hasExplicitFolderWord = /ফোল্ডার|\bfolder\b/i.test(text);
+  const hasStreamingOrMediaActionCue =
+    /\b(?:youtube|youtobe|utube|you\s*tube|youtub|yt|spotify|auto[\s-]*play|play|chalao|chala|sunao|shunao|bajao|download|namaw|namao)\b|https?:\/\/|ইউটিউব|স্পটিফাই|অটো[\s-]*প্লে|প্লে|চালাও|শোনাও|বাজাও|ডাউনলোড/i.test(
+      text
+    );
   if (/\bdownloads?\b|ডাউনলোডস?/i.test(text)) return 'Downloads';
   if (/\bdesktop\b|ডেস্কটপ/i.test(text)) return 'Desktop';
   if (/\bdocuments?\b|ডকুমেন্টস?/i.test(text)) return 'Documents';
   if (/\bvideos?\b|ভিডিও/i.test(text)) {
-    // Avoid mistaking "ছবি, PDF, ভিডিও ও সফটওয়্যার" category list for the Videos folder
-    if (!/গুছিয়ে|সাজাও|অর্গানাইজ|বড়|অপ্রয়োজনীয়|pdf|সফটওয়্যার|\borganize\b|\bsort\b/i.test(text)) {
+    // Avoid mistaking "ছবি, PDF, ভিডিও ও সফটওয়্যার" category list or "YouTube video auto play" for the Videos folder
+    if (
+      (hasExplicitFolderWord || !hasStreamingOrMediaActionCue) &&
+      !/গুছিয়ে|সাজাও|অর্গানাইজ|বড়|অপ্রয়োজনীয়|pdf|সফটওয়্যার|\borganize\b|\bsort\b/i.test(text)
+    ) {
       return 'Videos';
     }
   }
-  if (/\bpictures?\b/i.test(text)) return 'Pictures';
-  if (/ছবি/i.test(text) && !/গুছিয়ে|সাজাও|অর্গানাইজ|pdf|ভিডিও|সফটওয়্যার|\borganize\b/i.test(text)) {
+  if (/\bpictures?\b/i.test(text) && (hasExplicitFolderWord || !hasStreamingOrMediaActionCue)) {
     return 'Pictures';
   }
-  if (/\bmusic\b|গান/i.test(text) && !/গুছিয়ে|সাজাও|অর্গানাইজ/i.test(text)) return 'Music';
+  if (
+    /ছবি/i.test(text) &&
+    (hasExplicitFolderWord || !hasStreamingOrMediaActionCue) &&
+    !/গুছিয়ে|সাজাও|অর্গানাইজ|pdf|ভিডিও|সফটওয়্যার|\borganize\b/i.test(text)
+  ) {
+    return 'Pictures';
+  }
+  if (
+    /\bmusic\b|গান/i.test(text) &&
+    (hasExplicitFolderWord || !hasStreamingOrMediaActionCue) &&
+    !/গুছিয়ে|সাজাও|অর্গানাইজ/i.test(text)
+  ) {
+    return 'Music';
+  }
   if (/অনুমোদিত\s*ফোল্ডার|\bapproved\s*folder\b/i.test(text)) return 'অনুমোদিত ফোল্ডার';
   return null;
 }
@@ -159,7 +342,7 @@ function isEducationalOrCodingQuestion(text: string): boolean {
 
 const KNOWN_SITES: Array<{ rx: RegExp; site: string }> = [
   { rx: /\b(?:youtube\s*music|yt\s*music)\b|ইউটিউব\s*মিউজিক/i, site: 'youtube music' },
-  { rx: /\b(?:youtube|yt)\b|ইউটিউব/i, site: 'youtube' },
+  { rx: /\b(?:youtube|youtobe|utube|you\s*tube|youtub|yt)\b|ইউটিউব/i, site: 'youtube' },
   { rx: /\bfacebook\b|\bfb\b|ফেসবুক/i, site: 'facebook' },
   { rx: /\binstagram\b|\binsta\b|ইনস্টাগ্রাম/i, site: 'instagram' },
   { rx: /\b(?:twitter|x\.com)\b|টুইটার/i, site: 'twitter' },
@@ -190,15 +373,17 @@ function extractMediaDownloadQuery(text: string, urlMatch: string): string {
   if (urlMatch) q = q.replace(urlMatch, ' ');
   q = q
     .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\byt[-_\s]?dlp\b/gi, ' ')
     .replace(
-      /\b(?:please|plz|ekta|akta|kono|amar|jonno|theke|kore|koro|kor|dao|daw|na|song|songs|music|audio|video|videos|mp3|mp4|download|save|youtube|yt|in|on|from|a|the|this|that)\b/gi,
+      /\b(?:please|plz|ekta|akta|kono|amar|amr|jonno|theke|kore|koro|kor|dao|daw|na|song|songs|music|audio|sudio|video|videos|mp3|mp4|download|save|youtube|youtobe|utube|youtub|yt|tool|toolti|use|try|abr|abar|tmi|tumi|file|files|folder|folders|format|formate|e|te|to|er|r|in|on|from|a|an|the|this|that)\b/gi,
       ' '
     )
     .replace(
-      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|থেকে|একটা|আমার|জন্য|করে|করো|দাও|প্লিজ/g,
+      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|থেকে|একটা|আমার|জন্য|করে|করো|দাও|প্লিজ|টুলটি|টুল|ব্যবহার|ফাইল|ফোল্ডার|ফরম্যাট|ফরম্যাটে|আবার|তুমি/g,
       ' '
     )
-    .replace(/[.,!?"'|]+/g, ' ')
+    .replace(/(?:^|\s)[-]+|[-]+(?:\s|$)/g, ' ')
+    .replace(/[.,!?"'|`]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return q;
@@ -206,12 +391,14 @@ function extractMediaDownloadQuery(text: string, urlMatch: string): string {
 
 function extractMediaPlayQuery(text: string): string {
   return text
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bauto[\s-]*play\b|অটো[\s-]*প্লে/gi, ' ')
     .replace(
-      /\b(?:please|plz|ekta|akta|kono|amar|amr|jonno|theke|kore|koro|kor|dao|daw|na|te|e|on|in|from|a|the|song|songs|gan|gaan|music|audio|video|videos|track|play|chalao|chala|sunao|shunao|shuna|bajao|pc|computer|laptop|offline|local|online|youtube|yt|spotify|chrome|edge|firefox)\b/gi,
+      /\b(?:please|plz|ekta|akta|kono|amar|amr|jonno|theke|kore|koro|kor|dao|daw|na|te|e|on|in|from|a|the|song|songs|gan|gaan|music|audio|video|videos|track|play|open|launch|start|dekho|dekhao|chalao|chala|sunao|shunao|shuna|bajao|pc|computer|laptop|offline|local|online|youtube|youtobe|utube|youtub|yt|spotify|chrome|edge|firefox)\b/gi,
       ' '
     )
     .replace(
-      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|স্পটিফাই|থেকে|একটা|কোনো|আমার|জন্য|করে|করো|দাও|প্লে|চালাও|শোনাও|বাজাও|প্লিজ|পিসি|কম্পিউটার|অফলাইন|অনলাইন/g,
+      /ডাউনলোড|গান|অডিও|ভিডিও|মিউজিক|ইউটিউব|স্পটিফাই|থেকে|একটা|কোনো|আমার|জন্য|করে|করো|দাও|ওপেন|খুলে|খুলো|খোলো|প্লে|চালাও|শোনাও|বাজাও|দেখো|দেখাও|প্লিজ|পিসি|কম্পিউটার|অফলাইন|অনলাইন/g,
       ' '
     )
     .replace(/\b(?:er|r)\b/gi, ' ')
@@ -224,7 +411,10 @@ function extractWebsiteSearchQuery(text: string, site: string): string {
   let q = text;
   q = q
     .replace(new RegExp(`\\b${site.replace(/\s+/g, '\\s*')}\\b`, 'gi'), ' ')
-    .replace(/\b(?:youtube|yt|google|facebook|fb|github|wikipedia|daraz|chrome|edge|firefox)\b/gi, ' ')
+    .replace(
+      /\b(?:youtube|youtobe|utube|you\s*tube|youtub|yt|google|facebook|fb|github|wikipedia|daraz|chrome|edge|firefox)\b/gi,
+      ' '
+    )
     .replace(/ইউটিউব|গুগল|ফেসবুক|ক্রোম/g, ' ')
     .replace(
       /\b(?:browser|duke|dhuke|dhuko|duko|diye|te|e|on|in|open|launch|start|go|to|visit|search|play|watch|dekho|chalao|chala|koro|khulo|kholo|jao|jaw)\b/gi,
@@ -234,6 +424,68 @@ function extractWebsiteSearchQuery(text: string, site: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   return q;
+}
+
+function extractSmartTyperTargetApp(text: string): string {
+  if (/\b(?:ms\s*word|winword|word)\b|ওয়ার্ড|ওয়ার্ড/i.test(text)) return 'word';
+  if (/\bnotepad\b|নোটপ্যাড/i.test(text)) return 'notepad';
+  if (/\bwhatsapp\b|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ/i.test(text)) return 'whatsapp';
+  if (/\bmessenger\b|মেসেঞ্জার/i.test(text)) return 'messenger';
+  if (/\bgmail\b|জিমেইল/i.test(text)) return 'gmail';
+  if (/\boutlook\b|আউটলুক/i.test(text)) return 'outlook';
+  if (/\btelegram\b|টেলিগ্রাম/i.test(text)) return 'telegram';
+  if (/\bdiscord\b|ডিসকর্ড/i.test(text)) return 'discord';
+  if (/\bslack\b|স্ল্যাক/i.test(text)) return 'slack';
+  if (/\bteams\b|টিমস/i.test(text)) return 'teams';
+  if (/\bchrome\b|ক্রোম/i.test(text)) return 'chrome';
+  if (/\bedge\b|\bmsedge\b|এজ/i.test(text)) return 'edge';
+  if (/\bfirefox\b|ফায়ারফক্স|ফায়ারফক্স/i.test(text)) return 'firefox';
+  return '';
+}
+
+function extractSmartTyperLanguage(text: string): 'auto' | 'bangla' | 'english' {
+  if (/\b(?:in\s+english|english\s*(?:e|te|a)|ingrejite|ingraji)\b|ইংরেজিতে/i.test(text)) {
+    return 'english';
+  }
+  if (/\b(?:in\s+bangla|bangla(?:y|te|e)|bengali)\b|বাংলায়|বাংলায়|বাংলাতে/i.test(text)) {
+    return 'bangla';
+  }
+  return 'auto';
+}
+
+function looksLikeSmartContextTypeRequest(text: string): boolean {
+  if (isEducationalOrCodingQuestion(text)) return false;
+  if (
+    /(?:^|\s)(?:কিভাবে|কীভাবে|কেমন\s*করে|ফরম্যাট\s*কী|নিয়ম\s*কী|kivabe|kemne|how\s+do\s+i|format\s+ki)/i.test(
+      text
+    ) &&
+    !/টাইপ|পেস্ট|\btype\b|\bpaste\b/i.test(text)
+  ) {
+    return false;
+  }
+
+  const hasComposeNounOrVerb =
+    /(?:লিখে|ড্রাফট|আবেদন(?:\s*পত্র)?|দরখাস্ত|মেসেজ|মেইল|ইমেইল|ই-মেইল|চিঠি|ছুটির|\b(?:message|msg|email|mail|application|letter|leave|apology|draft|note|likhe|likho)\b)/i.test(
+      text
+    );
+  const hasTypeActionCue =
+    /(?:টাইপ(?:\s*করে|\s*করো)?|বসিয়ে\s*দাও|সরাসরি\s*(?:লিখে|টাইপ)|আমার\s*হয়ে|লিখে\s*টাইপ|\b(?:type(?:\s*(?:it|koro|kore\s*dao|kor))?|auto[\s-]*type|likhe\s*type|likhe\s*dao|likhe\s*de|write\s+and\s+type|amar\s*hoye|on\s*my\s*behalf)\b)/i.test(
+      text
+    );
+  const hasTargetContextCue =
+    /(?:কার্সর|চ্যাট\s*বক্স|ওয়ার্ড|ওয়ার্ড|নোটপ্যাড|হোয়াটসঅ্যাপ|হোয়াটসঅ্যাপ|মেসেঞ্জার|জিমেইল|ব্রাউজার|\b(?:cursor|chat\s*box|word|notepad|whatsapp|messenger|gmail|outlook|telegram|discord|slack|teams|browser)\b)/i.test(
+      text
+    );
+
+  if (hasComposeNounOrVerb && hasTypeActionCue) return true;
+  if (
+    hasTargetContextCue &&
+    /(?:লিখে|টাইপ|ড্রাফট|\b(?:likhe|type|draft|compose|write)\b)/i.test(text) &&
+    hasComposeNounOrVerb
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -260,7 +512,7 @@ export function parseLocalBengaliIntent(
     };
   }
 
-  if (chatMode && (cleaned.length > 220 || isEducationalOrCodingQuestion(cleaned))) {
+  if (chatMode && (cleaned.length > 280 || isEducationalOrCodingQuestion(cleaned))) {
     return null;
   }
 
@@ -283,7 +535,12 @@ export function parseLocalBengaliIntent(
   }
 
   // 2. Volume / Audio control (Bangla, Banglish, English + common typos like "volum")
+  const looksLikeMediaFileOrDownload =
+    /(?:\b(?:file|files|list|video|videos|mp3|mp4|mkv|download|yt-dlp|ytdlp)\b|ফাইল|লিস্ট|তালিকা|ভিডিও|ডাউনলোড)/i.test(
+      cleaned
+    ) && !/ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|\bvolum(?:e)?\b|\bspeaker\b|\bmute\b|\bunmute\b/i.test(cleaned);
   if (
+    !looksLikeMediaFileOrDownload &&
     /ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|\bvolum(?:e)?\b|\bsound\b|\baudio\b|\bawaj\b|\baowaj\b|\bspeaker\b|\bmute\b|\bunmute\b/i.test(
       cleaned
     )
@@ -361,6 +618,59 @@ export function parseLocalBengaliIntent(
         emotion: 'happy',
       };
     }
+  }
+
+  // 2.5. Smart Screenshot & Receipt Vault (Scan or Natural Search before TAKE_SCREENSHOT)
+  if (
+    (/(?:ভল্ট|স্ক্রিনশটগুলো|রশিদগুলো|বিলগুলো)\s*(?:স্ক্যান|ট্যাগ|আপডেট|রিফ্রেশ)|\b(?:scan|reindex|refresh)\s+(?:my\s+)?(?:photo\s+|screenshot\s+)?vault\b/i.test(
+      cleaned
+    ) ||
+      (/\bvault\b|ভল্ট/i.test(cleaned) && /স্ক্যান|ট্যাগ|\bscan\b|\btag\b/i.test(cleaned)))
+  ) {
+    return {
+      kind: 'tool',
+      toolName: 'SCAN_VAULT',
+      intent: 'SCAN_VAULT',
+      parameters: { runAiTagging: true },
+      riskLevel: 'low',
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'thinking',
+    };
+  }
+
+  const hasVaultCue =
+    /(?:বিদ্যুৎ|কারেন্ট|গ্যাস|পানি|ওয়াইফাই|ওয়াইফাই|রশিদ|রসিদ|ভাউচার|রুটিন|সময়সূচি|সার্টিফিকেট|টিকিট|ভল্ট|রিসিট|\b(?:receipts?|invoices?|bills?|routines?|timetables?|vouchers?|vault)\b)/i.test(
+      cleaned
+    ) ||
+    (/(?:স্ক্রিনশট|ছবি|\b(?:screenshots?|photos?|pics?)\b)/i.test(cleaned) &&
+      /(?:গত|সপ্তাহ|মাস|আজকের|গতকাল|ওই|বিল|রশিদ|রুটিন|ক্লাস|বিকাশ|নগদ|ডকুমেন্ট|\b(?:last|yesterday|week|month|bill|receipt|routine|class|bkash|nagad|desco|dpdc|electricity|electric)\b)/i.test(
+        cleaned
+      ));
+  const hasVaultLookupVerb =
+    /(?:বের|খোঁজো|খুঁজে|খুজো|দেখাও|আনো|দাও|কোথায়|কোথায়|আছে\s*কিনা|\b(?:find|search|show|open|get|lookup|pull\s*up|where|ber\s*koro|dekhao|khojo|khujo)\b)/i.test(
+      cleaned
+    );
+  const wantsNewCapture =
+    /(?:স্ক্রিনশট\s*(?:নাও|তোলো|তুলো|নিন)|\btake\s+(?:a\s+)?screenshot\b|\bcapture\s+(?:the\s+)?screen\b)/i.test(
+      cleaned
+    );
+  const wantsLiveScreenExplain =
+    /(?:স্ক্রিন\s*দেখে|আমার\s*স্ক্রিন|স্ক্রিনে\s*কী|\bscreen\s*(?:dekhe|dekho|explain|translate|help|assist)\b)/i.test(
+      cleaned
+    );
+
+  if (hasVaultCue && hasVaultLookupVerb && !wantsNewCapture && !wantsLiveScreenExplain) {
+    return {
+      kind: 'tool',
+      toolName: 'SEARCH_VAULT',
+      intent: 'SEARCH_VAULT',
+      parameters: { query: cleaned, category: 'all' },
+      riskLevel: 'low',
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
   }
 
   // 3. Screenshot & Screen awareness
@@ -608,6 +918,24 @@ export function parseLocalBengaliIntent(
     };
   }
 
+  // 5.5. Smart Context Typer & Quick Email/Application Writer
+  if (looksLikeSmartContextTypeRequest(cleaned)) {
+    return {
+      kind: 'tool',
+      toolName: 'SMART_CONTEXT_TYPE',
+      intent: 'SMART_CONTEXT_TYPE',
+      parameters: {
+        topic: cleaned,
+        language: extractSmartTyperLanguage(cleaned),
+        targetApp: extractSmartTyperTargetApp(cleaned),
+      },
+      riskLevel: 'medium',
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+
   // 6. Keyboard shortcuts
   if (
     (chatMode ? /কপি\s*করো|\bcopy\s*koro\b/i : /কপি\s*করো|\bcopy(?:\s*koro)?\b/i).test(cleaned) &&
@@ -779,6 +1107,47 @@ export function parseLocalBengaliIntent(
     }
   }
 
+  // 8.1. List Audio / Video Media Files on PC or inside a safe folder (BEFORE DOWNLOAD_MEDIA & SEARCH_FILES)
+  const mentionsMediaKeyword =
+    /\b(?:video|videos|audio|sudio|mp3|mp4|mkv|wav|m4a|song|songs|gan|gaan|music|tracks?|media)\b|ভিডিও|অডিও|গান|মিউজিক/i.test(
+      cleaned
+    );
+  const mentionsMediaListQuestion =
+    /(?:\b(?:ki\s*ki|kiki|kon\s*kon|ase|ache|list|talika|show|what|which)\b|কী\s*কী|কি\s*কি|কোন\s*কোন|আছে|তালিকা|লিস্ট|দেখাও|খুঁজে|পাওয়া)/i.test(
+      cleaned
+    );
+  const hasExplicitHttpUrl = /https?:\/\//i.test(cleaned);
+  const wantsPlayback =
+    /(?:\b(?:play|sunao|shunao|shuna|chalao|chala|bajao)\b|প্লে|শোনাও|বাজাও|চালাও)/i.test(cleaned);
+  const isMediaListingQuery =
+    mentionsMediaKeyword &&
+    mentionsMediaListQuestion &&
+    !hasExplicitHttpUrl &&
+    !wantsPlayback &&
+    !/\bnamaw\b|\bnamao\b|ডাউনলোড\s*করো|\bdownload\s+https?:\/\//i.test(cleaned);
+
+  if (isMediaListingQuery) {
+    const wantsVideo = /\b(?:video|videos|mp4|mkv)\b|ভিডিও/i.test(cleaned);
+    const wantsAudio =
+      /\b(?:audio|sudio|mp3|wav|m4a|song|songs|gan|gaan|music)\b|অডিও|গান|মিউজিক/i.test(cleaned);
+    const mediaType: 'audio' | 'video' | 'all' =
+      wantsVideo && wantsAudio ? 'all' : wantsVideo ? 'video' : wantsAudio ? 'audio' : 'all';
+    const targetFolder = folder && !['Videos', 'Music'].includes(folder) ? folder : '';
+    return {
+      kind: 'tool',
+      toolName: 'LIST_MEDIA_FILES',
+      intent: 'LIST_MEDIA_FILES',
+      parameters: {
+        mediaType,
+        folder: targetFolder,
+      },
+      riskLevel: 'low',
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
+
   // 8. File search by query/extension
   if (/ফাইল\s*(?:খোঁজো|খুজো|সার্চ)|\bsearch\s*files?\b|\bfind\s*files?\b|\bfile\s*khojo\b/i.test(cleaned)) {
     const extMatch = /\.([a-z0-9]{2,6})\b/i.exec(cleaned);
@@ -802,64 +1171,77 @@ export function parseLocalBengaliIntent(
   }
 
   // 8.5. Safe Song / Video Media Download
-  if (
-    /(?:\bdownload\b|ডাউনলোড|\bnamaw\b|\bnamao\b)/i.test(cleaned) &&
-    (/(?:https?:\/\/|youtube|yt|song|gan|gaan|music|audio|video|mp3|mp4|track|clip)/i.test(
+  const mentionsDownloadIntent =
+    /(?:\b(?:download|namaw|namao|yt-dlp|ytdlp)\b|ডাউনলোড)/i.test(cleaned) &&
+    (/(?:https?:\/\/|youtube|youtobe|yt|song|gan|gaan|music|audio|sudio|video|videos|mp3|mp4|track|clip|yt-dlp|ytdlp)/i.test(
       cleaned
     ) ||
-      /গান|ভিডিও|অডিও|মিউজিক/.test(cleaned))
-  ) {
+      /গান|ভিডিও|অডিও|মিউজিক/.test(cleaned));
+
+  if (mentionsDownloadIntent && !isMediaListingQuery) {
     const urlMatch = /(https?:\/\/[^\s]+)/i.exec(cleaned)?.[1] || '';
     const isAudio =
-      /\b(?:song|gan|gaan|music|audio|mp3|m4a)\b|গান|অডিও|মিউজিক/i.test(cleaned) &&
-      !/\b(?:video|mp4)\b|ভিডিও/i.test(cleaned);
+      /\b(?:song|gan|gaan|music|audio|sudio|mp3|m4a)\b|গান|অডিও|মিউজিক/i.test(cleaned) &&
+      (!/\b(?:video|mp4)\b|ভিডিও/i.test(cleaned) || /\bto\s+(?:audio|sudio|mp3)\b/i.test(cleaned));
     const query = extractMediaDownloadQuery(cleaned, urlMatch);
     if (!urlMatch && !query) {
-      if (!chatMode) {
-        return {
-          kind: 'clarification',
-          intent: 'DOWNLOAD_MEDIA',
-          parameters: {},
-          riskLevel: 'medium',
-          confidence: 0.85,
-          usedAiRouter: false,
-          clarificationBangla: 'কোন গান বা ভিডিও ডাউনলোড করতে চাচ্ছো? নাম বা লিংকটা বলো।',
-          emotion: 'thinking',
-        };
-      }
-    } else {
       return {
-        kind: 'tool',
-        toolName: 'DOWNLOAD_MEDIA',
+        kind: 'clarification',
         intent: 'DOWNLOAD_MEDIA',
-        parameters: {
-          url: urlMatch,
-          query,
-          mediaType: isAudio ? 'audio' : 'video',
-        },
+        parameters: { mediaType: isAudio ? 'audio' : 'video' },
         riskLevel: 'medium',
-        confidence: 0.94,
+        confidence: 0.88,
         usedAiRouter: false,
-        emotion: 'happy',
+        clarificationBangla: 'কোন গান বা ভিডিও ডাউনলোড করবো? YouTube লিংক বা গানের/ভিডিওর নামটা দাও।',
+        emotion: 'thinking',
       };
     }
+    return {
+      kind: 'tool',
+      toolName: 'DOWNLOAD_MEDIA',
+      intent: 'DOWNLOAD_MEDIA',
+      parameters: {
+        url: urlMatch,
+        query,
+        mediaType: isAudio ? 'audio' : 'video',
+      },
+      riskLevel: 'medium',
+      confidence: 0.94,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
   }
 
-  // 8.6. Play Song / Music / Video (local Music/Downloads or automatic YouTube/Spotify fallback)
-  if (
-    (/(?:\b(?:play|sunao|shunao|shuna|chalao|chala|bajao)\b|প্লে|শোনাও|বাজাও|চালাও)/i.test(
+  // 8.6. Play Song / Music / Video & YouTube Video Auto-Play
+  const hasPlayVerb =
+    /(?:\b(?:auto[\s-]*play|play|sunao|shunao|shuna|chalao|chala|bajao)\b|অটো[\s-]*প্লে|প্লে|শোনাও|বাজাও|চালাও)/i.test(
       cleaned
-    ) &&
+    );
+  const mentionsYoutubePlatform =
+    /\b(?:youtube|youtobe|utube|you\s*tube|youtub|yt)\b|ইউটিউব/i.test(cleaned);
+  const explicitYoutubePlayUrl =
+    /(https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)\/\S+)/i.exec(cleaned)?.[1] || '';
+
+  if (
+    (hasPlayVerb &&
       /(?:\b(?:song|songs|gan|gaan|music|audio|track)\b|গান|অডিও|মিউজিক)/i.test(cleaned)) ||
     (/(?:\b(?:video|videos)\b|ভিডিও)/i.test(cleaned) &&
-      /(?:\b(?:play|chalao|dekho)\b|প্লে|চালাও|দেখো)/i.test(cleaned))
+      /(?:\b(?:auto[\s-]*play|play|chalao|dekho)\b|অটো[\s-]*প্লে|প্লে|চালাও|দেখো)/i.test(cleaned)) ||
+    ((mentionsYoutubePlatform || Boolean(explicitYoutubePlayUrl)) &&
+      hasPlayVerb &&
+      !/\bsearch\b|সার্চ/i.test(cleaned))
   ) {
-    const isVideo = /\b(?:video|videos)\b|ভিডিও/i.test(cleaned);
+    const wantsAudioExplicit =
+      /\b(?:song|songs|gan|gaan|music|audio)\b|গান|অডিও|মিউজিক/i.test(cleaned) &&
+      !/\b(?:video|videos)\b|ভিডিও/i.test(cleaned);
+    const isVideo =
+      /\b(?:video|videos)\b|ভিডিও/i.test(cleaned) ||
+      ((mentionsYoutubePlatform || Boolean(explicitYoutubePlayUrl)) && !wantsAudioExplicit);
     const preferredSource: 'auto' | 'local' | 'youtube' | 'spotify' = /\bspotify\b|স্পটিফাই/i.test(
       cleaned
     )
       ? 'spotify'
-      : /\b(?:youtube|yt|online)\b|ইউটিউব|অনলাইন/i.test(cleaned)
+      : mentionsYoutubePlatform || Boolean(explicitYoutubePlayUrl) || /\bonline\b|অনলাইন/i.test(cleaned)
         ? 'youtube'
         : /\b(?:offline|local|pc|computer|downloads?|music\s*folder)\b|পিসি|অফলাইন|ফোল্ডার/i.test(
               cleaned
@@ -873,12 +1255,14 @@ export function parseLocalBengaliIntent(
       intent: 'PLAY_MEDIA',
       parameters: {
         query: extractMediaPlayQuery(cleaned),
+        url: explicitYoutubePlayUrl,
         mediaType: isVideo ? 'video' : 'audio',
         preferredSource,
         preferredBrowser: extractBrowserPreference(cleaned),
+        autoPlay: true,
       },
       riskLevel: 'low',
-      confidence: 0.95,
+      confidence: 0.96,
       usedAiRouter: false,
       emotion: 'happy',
     };
@@ -1008,7 +1392,7 @@ export function parseLocalBengaliIntent(
     }
   }
   if (
-    /চালু\s*করো|খোলো|খুলো|ওপেন|\bchalu(?:\s*koro)?\b|\bkhulo\b|\bkholo\b|\bopen\b|\blaunch\b|\bstart\b/i.test(
+    /চালু(?:\s*(?:করো|করে\s*দাও))?|খোলো|খুলো|খুলে\s*দাও|ওপেন(?:\s*করে\s*দাও)?|অন\s*করো|রান\s*করো|\bchalu(?:\s*kore\s*dao|\s*koro)?\b|\bkhulo\b|\bkholo\b|\bkhule\s*dao\b|\bopen(?:\s*kore\s*dao)?\b|\blaunch(?:\s*kore\s*dao)?\b|\bstart(?:\s*koro)?\b|\bon\s*koro\b|\brun\s*koro\b/i.test(
       cleaned
     )
   ) {
@@ -1152,18 +1536,56 @@ Return ONLY valid JSON:
 
 function shouldTryChatPcFallback(rawText: string): boolean {
   const cleaned = stripWakeWord(rawText);
-  if (!cleaned || cleaned.length > 150 || isEducationalOrCodingQuestion(cleaned)) {
+  if (!cleaned || cleaned.length > 200 || isEducationalOrCodingQuestion(cleaned)) {
     return false;
   }
   const hasPcCue =
-    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|edge|firefox|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk|youtube|yt|google|facebook|browser|website|tab|window|screen|fullscreen|minimal|minimize|maximize|soto|choto|small|song|songs|gan|gaan|music|video|audio|mp3|mp4|pdf|software|large|junk|clutter|duplicate|unnecessary)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|স্ক্রিন|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি|ইউটিউব|গুগল|ফেসবুক|ব্রাউজার|ওয়েবসাইট|ট্যাব|উইন্ডো|মিনিমাইজ|ফুল\s*স্ক্রিন|ছোট\s*স্ক্রিন|গান|ভিডিও|মিউজিক|সফটওয়্যার|পিডিএফ|অপ্রয়োজনীয়|ডুপ্লিকেট|বড়\s*ফাইল/i.test(
+    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|receipt|bill|invoice|routine|vault|folder|downloads?|desktop|documents?|app|chrome|edge|firefox|vscode|notepad|word|whatsapp|messenger|gmail|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk|youtube|youtobe|utube|yt|google|facebook|browser|website|tab|window|screen|fullscreen|minimal|minimize|maximize|soto|choto|small|song|songs|gan|gaan|music|video|audio|sudio|mp3|mp4|pdf|software|large|junk|clutter|duplicate|unnecessary|leave|application|email|draft|cursor)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|স্ক্রিন|বিল|রশিদ|রসিদ|রুটিন|ভল্ট|ছবি|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি|ইউটিউব|গুগল|ফেসবুক|ব্রাউজার|ওয়েবসাইট|ট্যাব|উইন্ডো|মিনিমাইজ|ফুল\s*স্ক্রিন|ছোট\s*স্ক্রিন|গান|ভিডিও|মিউজিক|সফটওয়্যার|পিডিএফ|অপ্রয়োজনীয়|ডুপ্লিকেট|বড়\s*ফাইল|ছুটির|দরখাস্ত|আবেদন|কার্সর|ওয়ার্ড|নোটপ্যাড/i.test(
       cleaned
     );
   const hasActionVerb =
-    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|sajiye|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take|download|namaw|namao|minimize|minimal|maximize|fullscreen|dhuko|duko|jao|jaw|chalao|chala|search|watch|play|sunao|shunao|shuna|bajao|organize|sort|scan|clean|find)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজিয়ে|সাজাও|ডাউনলোড|মিনিমাইজ|ম্যাক্সিমাইজ|ঢুকো|যাও|চালাও|প্লে|শোনাও|বাজাও|খুঁজে|দেখাও/i.test(
+    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|khule|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|sajiye|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take|download|namaw|namao|minimize|minimal|maximize|fullscreen|dhuko|duko|jao|jaw|chalao|chala|search|watch|play|autoplay|sunao|shunao|shuna|bajao|organize|sort|scan|clean|find|show|get|list|ase|ache|run|type|likhe|draft)\b|করো|দাও|নাও|খোলো|খুলো|খুলে|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজিয়ে|সাজাও|ডাউনলোড|মিনিমাইজ|ম্যাক্সিমাইজ|ঢুকো|যাও|চালাও|অটো\s*প্লে|প্লে|শোনাও|বাজাও|খুঁজে|খোঁজো|খুজো|দেখাও|বের|আনো|আছে|তালিকা|লিস্ট|রান|টাইপ|লিখে/i.test(
       cleaned
     );
   return hasPcCue && hasActionVerb;
+}
+
+export interface ChatContextMessage {
+  role: string;
+  content: string;
+  intent?: string | null;
+}
+
+function extractRecentMediaUrlFromHistory(recentMessages?: ChatContextMessage[]): string {
+  if (!Array.isArray(recentMessages) || recentMessages.length === 0) return '';
+  const tail = recentMessages.slice(-8).reverse();
+  for (const m of tail) {
+    if (m.role !== 'user') continue;
+    const match = /(https?:\/\/[^\s<>)"']+)/i.exec(m.content || '');
+    if (match?.[1]) return match[1].replace(/[.,!?"']+$/, '');
+  }
+  return '';
+}
+
+function hasRecentDownloadConversationContext(recentMessages?: ChatContextMessage[]): boolean {
+  if (!Array.isArray(recentMessages) || recentMessages.length === 0) return false;
+  return recentMessages.slice(-6).some(
+    (m) =>
+      m.intent === 'pc:DOWNLOAD_MEDIA' ||
+      /\b(?:download|yt-dlp|ytdlp|youtu\.be|youtube|video\s*format|audio\s*format|sudio|mp3|mp4)\b|ডাউনলোড/i.test(
+        m.content || ''
+      )
+  );
+}
+
+function hasRecentFileListContext(recentMessages?: ChatContextMessage[]): boolean {
+  if (!Array.isArray(recentMessages) || recentMessages.length === 0) return false;
+  return recentMessages.slice(-5).some(
+    (m) =>
+      m.intent === 'pc:SEARCH_FILES' ||
+      m.intent === 'pc:LIST_MEDIA_FILES' ||
+      /\b(?:video|audio|file|files|list)\b|ভিডিও|অডিও|ফাইল|লিস্ট/i.test(m.content || '')
+  );
 }
 
 function tryMatchPendingConfirmationReply(text: string): boolean | null {
@@ -1191,7 +1613,8 @@ function tryMatchPendingConfirmationReply(text: string): boolean | null {
  * returning null when the message is ordinary conversation so normal AI chat runs untouched.
  */
 export async function tryProcessChatPcCommand(
-  text: string
+  text: string,
+  recentMessages?: ChatContextMessage[]
 ): Promise<PcControlCommandResponse | null> {
   const pendingLatest = getLatestPendingConfirmation();
   if (pendingLatest) {
@@ -1204,8 +1627,93 @@ export async function tryProcessChatPcCommand(
     }
   }
 
+  const cleaned = normalizeBanglaDigits(stripWakeWord(text));
+
+  // Follow-up: "list ta dao" / "full list dao" right after a file/media query
+  if (
+    /^(?:full\s+|sob\s+)?(?:list|talika)(?:\s*ta)?\s*(?:dao|daw|dekhao|show)?$/i.test(cleaned) &&
+    hasRecentFileListContext(recentMessages)
+  ) {
+    return runPcToolWithSecurity({
+      toolName: 'LIST_MEDIA_FILES',
+      rawParams: { mediaType: 'all', folder: '' },
+      source: 'chat',
+      usedAiRouter: false,
+    });
+  }
+
+  // Follow-up: user pasted bare media URL or format ("video format e", "audio format e", "tmi koro") during a download thread
+  const recentUrl = extractRecentMediaUrlFromHistory(recentMessages);
+  const directUrlInText = /(https?:\/\/(?:www\.)?(?:youtube\.com|youtu\.be|vimeo\.com)\S+)/i.exec(
+    cleaned
+  )?.[1];
+  const isFollowUpDownloadDirective =
+    /^(?:to\s+)?(?:video|audio|sudio|mp3|mp4)(?:\s*(?:file|format(?:\s*e|\s*a)?))?$/i.test(
+      cleaned
+    ) ||
+    /^(?:tmi|tumi)\s*koro$/i.test(cleaned) ||
+    /^(?:abr|abar)\s*try\s*koro$/i.test(cleaned);
+
+  const recentUserRequestedAudio = Boolean(
+    recentMessages
+      ?.slice(-4)
+      .reverse()
+      .find((m) => m.role === 'user' && /\b(?:audio|sudio|mp3|video|mp4)\b|অডিও|ভিডিও/i.test(m.content || ''))
+      ?.content.match(/\b(?:audio|sudio|mp3)\b|অডিও/i)
+  );
+
+  if (directUrlInText && hasRecentDownloadConversationContext(recentMessages) && cleaned === directUrlInText) {
+    return runPcToolWithSecurity({
+      toolName: 'DOWNLOAD_MEDIA',
+      rawParams: {
+        url: directUrlInText,
+        query: '',
+        mediaType: recentUserRequestedAudio ? 'audio' : 'video',
+      },
+      source: 'chat',
+      usedAiRouter: false,
+    });
+  }
+
+  if (isFollowUpDownloadDirective && recentUrl && hasRecentDownloadConversationContext(recentMessages)) {
+    const wantsAudio = /\b(?:audio|sudio|mp3)\b/i.test(cleaned);
+    const wantsVideo = /\b(?:video|mp4)\b/i.test(cleaned);
+    return runPcToolWithSecurity({
+      toolName: 'DOWNLOAD_MEDIA',
+      rawParams: {
+        url: recentUrl,
+        query: '',
+        mediaType: wantsAudio ? 'audio' : wantsVideo ? 'video' : recentUserRequestedAudio ? 'audio' : 'video',
+      },
+      source: 'chat',
+      usedAiRouter: false,
+    });
+  }
+
   const localDecision = parseLocalBengaliIntent(text, { chatMode: true });
   let decision: ParsedIntentDecision | null = localDecision;
+
+  if (
+    decision &&
+    decision.kind === 'clarification' &&
+    decision.intent === 'DOWNLOAD_MEDIA' &&
+    recentUrl
+  ) {
+    decision = {
+      kind: 'tool',
+      toolName: 'DOWNLOAD_MEDIA',
+      intent: 'DOWNLOAD_MEDIA',
+      parameters: {
+        url: recentUrl,
+        query: '',
+        mediaType: decision.parameters.mediaType === 'audio' ? 'audio' : 'video',
+      },
+      riskLevel: 'medium',
+      confidence: 0.92,
+      usedAiRouter: false,
+      emotion: 'happy',
+    };
+  }
 
   if (!decision && shouldTryChatPcFallback(text)) {
     const aiDecision = await routeViaCompactAi(text);

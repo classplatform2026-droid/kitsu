@@ -1,7 +1,8 @@
-import { CheckSquare, Gamepad2, Monitor } from 'lucide-react';
+import { CheckSquare, Gamepad2, Images, Monitor } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import { GamesPage } from '../Games/GamesPage';
 import { PcControlPage } from '../PcControl/PcControlPage';
+import { ScreenshotVaultPage } from '../Vault/ScreenshotVaultPage';
 import { TodoListPanel } from './TodoListPanel';
 
 export function ToolsHubPage() {
@@ -50,6 +51,21 @@ export function ToolsHubPage() {
           <button
             type="button"
             role="tab"
+            aria-selected={toolsTab === 'vault'}
+            onClick={() => setToolsTab('vault')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'vault'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Images className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Photo Vault</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={toolsTab === 'todo'}
             onClick={() => setToolsTab('todo')}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -75,6 +91,7 @@ export function ToolsHubPage() {
 
       {toolsTab === 'games' && <GamesPage />}
       {toolsTab === 'pc_control' && <PcControlPage />}
+      {toolsTab === 'vault' && <ScreenshotVaultPage />}
       {toolsTab === 'todo' && <TodoListPanel />}
     </div>
   );

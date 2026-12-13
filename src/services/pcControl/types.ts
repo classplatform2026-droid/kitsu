@@ -25,12 +25,21 @@ export interface PcToolDefinition {
   prepareConfirmation?: (
     params: Record<string, unknown>,
     ctx: PcToolContext
-  ) => {
-    ok: boolean;
-    promptBangla?: string;
-    previewData?: Record<string, unknown>;
-    errorBangla?: string;
-  };
+  ) =>
+    | Promise<{
+        ok: boolean;
+        promptBangla?: string;
+        previewData?: Record<string, unknown>;
+        updatedParameters?: Record<string, unknown>;
+        errorBangla?: string;
+      }>
+    | {
+        ok: boolean;
+        promptBangla?: string;
+        previewData?: Record<string, unknown>;
+        updatedParameters?: Record<string, unknown>;
+        errorBangla?: string;
+      };
   validate: (params: Record<string, unknown>) => {
     valid: boolean;
     normalized: Record<string, unknown>;

@@ -16,6 +16,7 @@ import {
   performKeyboardShortcut,
   performKeyboardType,
   performMouseAction,
+  performSmartClipboardType,
   type AllowedShortcut,
 } from './automationController.ts';
 import { downloadMediaSafe, playMediaTrack } from './mediaController.ts';
@@ -23,6 +24,7 @@ import {
   auditSafeFolderStorage,
   copyOrMoveSafeFile,
   createSafeFolder,
+  listMediaFilesInSafeFolders,
   openSafePathInOS,
   organizeSafeFolder,
   readSafeFileMetadata,
@@ -40,8 +42,15 @@ import {
   consumePendingConfirmation,
   getAutomationAbortSignal,
   isEmergencyStopped,
+  isSensitiveTextInput,
   storePendingConfirmation,
 } from './securityEngine.ts';
+import { composeSmartContextDraft } from './smartTyperService.ts';
+import {
+  scanAndIndexVaultFolders,
+  searchVaultItemsNatural,
+  indexSingleFileIntoVault,
+} from '../vault/screenshotVaultService.ts';
 import {
   controlSystemVolume,
   executeSystemPowerAction,
@@ -299,16 +308,79 @@ const TOOLS: PcToolDefinition[] = [
         folder: String(p.folder || '') || undefined,
         approvedFolders: ctx.approvedFolders,
       });
-      const sample = files.slice(0, 4).map((f) => f.name).join(', ');
+      const sample = files.slice(0, 10).map((f) => f.name).join(', ');
       return {
         ok: true,
         resultSummary: `Found ${files.length} matching files`,
         bengaliResponse:
           files.length > 0
-            ? `${files.length}টি ফাইল বা ফোল্ডার পেয়েছি: ${sample}।`
+            ? `${files.length}টি ফাইল বা ফোল্ডার পেয়েছি: ${sample}${files.length > 10 ? '...' : ''}।`
             : 'এই নামে কোনো ফাইল বা ফোল্ডার খুঁজে পাওয়া যায়নি।',
         emotion: files.length > 0 ? 'happy' : 'thinking',
         data: { files },
+      };
+    },
+  },
+  {
+    name: 'LIST_MEDIA_FILES',
+    intent: 'LIST_MEDIA_FILES',
+    description:
+      'Recursively list audio and video media files inside Downloads, Videos, Music, Desktop, Documents, or approved folders',
+    riskLevel: 'low',
+    validate: (p) => {
+      const rawType = String(p.mediaType || 'all').toLowerCase();
+      const mediaType: 'audio' | 'video' | 'all' =
+        rawType === 'audio' || rawType === 'sudio'
+          ? 'audio'
+          : rawType === 'video'
+            ? 'video'
+            : 'all';
+      return {
+        valid: true,
+        normalized: {
+          mediaType,
+          folder: String(p.folder || '').trim(),
+        },
+      };
+    },
+    execute: async (p, ctx) => {
+      const mediaType = (p.mediaType as 'audio' | 'video' | 'all') || 'all';
+      const folder = String(p.folder || '').trim();
+      const files = listMediaFilesInSafeFolders({
+        mediaType,
+        folder: folder || undefined,
+        approvedFolders: ctx.approvedFolders,
+        limit: 40,
+      });
+      const audioCount = files.filter((f) => f.kind === 'audio').length;
+      const videoCount = files.filter((f) => f.kind === 'video').length;
+      const scopeLabel = folder ? `"${folder}" ফোল্ডারে` : 'তোমার অনুমোদিত ফোল্ডারগুলোতে';
+      const kindLabel =
+        mediaType === 'audio' ? 'অডিও' : mediaType === 'video' ? 'ভিডিও' : 'ভিডিও ও অডিও';
+
+      if (files.length === 0) {
+        return {
+          ok: true,
+          resultSummary: `No ${mediaType} files found in ${folder || 'allowed folders'}`,
+          bengaliResponse: `${scopeLabel} কোনো ${kindLabel} ফাইল খুঁজে পাইনি। Settings -> Approved Folders-এ অন্য কোনো ফোল্ডার থাকলে যোগ করে নাও!`,
+          emotion: 'thinking',
+          data: { files: [], audioCount: 0, videoCount: 0, folder, mediaType },
+        };
+      }
+
+      const previewNames = files
+        .slice(0, 10)
+        .map((f, idx) => `${idx + 1}. ${f.name} (${f.parentFolder})`)
+        .join('\n');
+      const countBreakdown =
+        mediaType === 'all' ? ` (${videoCount}টি ভিডিও, ${audioCount}টি অডিও)` : '';
+
+      return {
+        ok: true,
+        resultSummary: `Found ${files.length} media files (${videoCount} video, ${audioCount} audio)`,
+        bengaliResponse: `${scopeLabel} মোট ${files.length}টি ${kindLabel} ফাইল পেয়েছি${countBreakdown}:\n${previewNames}${files.length > 10 ? `\n...আরও ${files.length - 10}টি ফাইল নিচের তালিকায় দেখো।` : ''}`,
+        emotion: 'happy',
+        data: { files, audioCount, videoCount, folder, mediaType },
       };
     },
   },
@@ -979,12 +1051,123 @@ const TOOLS: PcToolDefinition[] = [
           error: shot.errorBangla,
         };
       }
+      if (shot.filePath) {
+        void indexSingleFileIntoVault({
+          filePath: shot.filePath,
+          sourceFolder: 'Kitsu Captures',
+          runOcr: false,
+          runAiTagging: false,
+        }).catch(() => {});
+      }
       return {
         ok: true,
         resultSummary: `Saved local screenshot ${shot.filename}`,
-        bengaliResponse: 'হয়ে গেছে! একটা স্ক্রিনশট তুলে লোকালি সেভ করে রেখেছি।',
+        bengaliResponse: 'হয়ে গেছে! একটা স্ক্রিনশট তুলে লোকালি সেভ করে রেখেছি এবং Vault-এও যোগ করেছি।',
         emotion: 'happy',
         data: shot,
+      };
+    },
+  },
+  {
+    name: 'SEARCH_VAULT',
+    intent: 'SEARCH_VAULT',
+    description:
+      'Search tagged screenshots, bills/receipts, class routines, and documents in the Smart Vault using natural Bengali, Banglish, or English queries (including relative dates like last week / গত সপ্তাহ)',
+    riskLevel: 'low',
+    validate: (p) => {
+      const query = String(p.query || p.text || '').trim();
+      const categoryRaw = String(p.category || 'all').toLowerCase();
+      const validCats = new Set(['all', 'screenshot', 'receipt', 'routine', 'document', 'note', 'other']);
+      const category = validCats.has(categoryRaw) ? categoryRaw : 'all';
+      return {
+        valid: true,
+        normalized: { query, category },
+      };
+    },
+    execute: async (p) => {
+      const query = String(p.query || '').trim();
+      const category = String(p.category || 'all') as
+        | 'all'
+        | 'screenshot'
+        | 'receipt'
+        | 'routine'
+        | 'document'
+        | 'note'
+        | 'other';
+
+      // Do a fast incremental local scan first so newly dropped/taken screenshots are immediately findable
+      await scanAndIndexVaultFolders({ maxNewFiles: 40, maxAiTags: 0, runAiTagging: false }).catch(
+        () => {}
+      );
+
+      const searchRes = searchVaultItemsNatural({
+        query,
+        category,
+        limit: 8,
+      });
+
+      if (searchRes.items.length === 0) {
+        return {
+          ok: true,
+          resultSummary: `No vault items matched "${query}"`,
+          bengaliResponse: query
+            ? `"${query}"-এর সাথে মেলে এমন কোনো স্ক্রিনশট, বিল বা রুটিন এখনো Vault-এ পাইনি। Tools -> Vault ট্যাবে ছবি আপলোড বা ফোল্ডার স্ক্যান করে দেখতে পারো!`
+            : 'তোমার Screenshot & Receipt Vault-এ এখনো কোনো ছবি পাওয়া যায়নি।',
+          emotion: 'thinking',
+          data: {
+            query,
+            dateRangeLabel: searchRes.dateRangeLabel || null,
+            items: [],
+            totalCount: 0,
+          },
+        };
+      }
+
+      const top = searchRes.items[0];
+      const topMeta = [top.merchant_or_entity, top.amount_text, top.captured_at.slice(0, 10)]
+        .filter(Boolean)
+        .join(' · ');
+      const countText =
+        searchRes.items.length > 1
+          ? ` (মোট ${searchRes.totalCount}টি মিলেছে)`
+          : '';
+
+      return {
+        ok: true,
+        resultSummary: `Found ${searchRes.items.length} vault match(es) for "${query || 'recent'}"`,
+        bengaliResponse: `পেয়ে গেছি! "${top.title}"${topMeta ? ` (${topMeta})` : ''} সামনে এনে দিয়েছি${countText}।`,
+        emotion: 'happy',
+        data: {
+          query,
+          dateRangeLabel: searchRes.dateRangeLabel || null,
+          items: searchRes.items,
+          totalCount: searchRes.totalCount,
+        },
+      };
+    },
+  },
+  {
+    name: 'SCAN_VAULT',
+    intent: 'SCAN_VAULT',
+    description:
+      'Scan approved local Screenshots, Pictures, Downloads, and Desktop folders to index and tag receipts, routines, and screenshots',
+    riskLevel: 'low',
+    validate: (p) => ({
+      valid: true,
+      normalized: { runAiTagging: Boolean(p.runAiTagging) },
+    }),
+    execute: async (p) => {
+      const stats = await scanAndIndexVaultFolders({
+        maxNewFiles: 120,
+        maxAiTags: p.runAiTagging ? 4 : 2,
+        runAiTagging: Boolean(p.runAiTagging),
+      });
+      return {
+        ok: true,
+        resultSummary: `Scanned ${stats.scannedFiles} images, indexed ${stats.newlyIndexed} new`,
+        bengaliResponse: `ভল্ট স্ক্যান শেষ! মোট ${stats.scannedFiles}টি ছবি দেখে নতুন ${stats.newlyIndexed}টি ট্যাগ করে ভল্টে সাজিয়ে রেখেছি।`,
+        emotion: 'happy',
+        data: { stats },
       };
     },
   },
@@ -1216,6 +1399,208 @@ const TOOLS: PcToolDefinition[] = [
     },
   },
   {
+    name: 'SMART_CONTEXT_TYPE',
+    intent: 'SMART_CONTEXT_TYPE',
+    description:
+      'Compose a context-aware formal Bangla or English message, email, or leave application and type it directly into the active desktop app/chat box after preview confirmation',
+    riskLevel: 'medium',
+    confirmPromptBangla: (p) => {
+      const target = String(p.targetWindowTitle || p.targetApp || 'অ্যাক্টিভ অ্যাপ');
+      const lang = p.language === 'english' ? 'ইংরেজি' : 'বাংলা';
+      return `"${target}"-এ নিচের ফরমাল ${lang} ড্রাফটটি টাইপ করে দেবো কি?`;
+    },
+    validate: (p) => {
+      const topic = String(p.topic || p.prompt || p.query || p.text || '').trim();
+      const preparedDraftText = String(p.preparedDraftText || '').trim();
+      if (!topic && !preparedDraftText) {
+        return {
+          valid: false,
+          normalized: {},
+          errorBangla: 'কী বিষয়ে মেসেজ, ইমেইল বা দরখাস্ত লিখে টাইপ করতে চাচ্ছো একটু বলো।',
+        };
+      }
+      if (isSensitiveTextInput(topic) || isSensitiveTextInput(preparedDraftText)) {
+        return {
+          valid: false,
+          normalized: {},
+          errorBangla: 'নিরাপত্তার জন্য পাসওয়ার্ড, পিন বা সিক্রেট কী লিখে টাইপ করা অনুমোদিত নয়।',
+        };
+      }
+      const rawLang = String(p.language || 'auto').trim().toLowerCase();
+      const language =
+        rawLang === 'bangla' || rawLang === 'bengali' || rawLang === 'bn'
+          ? 'bangla'
+          : rawLang === 'english' || rawLang === 'en'
+            ? 'english'
+            : 'auto';
+      return {
+        valid: true,
+        normalized: {
+          topic: topic || preparedDraftText,
+          language,
+          targetApp: typeof p.targetApp === 'string' ? p.targetApp.trim() : '',
+          contextKind: typeof p.contextKind === 'string' ? p.contextKind.trim() : '',
+          preferAi: p.preferAi !== false,
+          ...(preparedDraftText ? { preparedDraftText } : {}),
+          ...(typeof p.targetWindowTitle === 'string' && p.targetWindowTitle
+            ? { targetWindowTitle: p.targetWindowTitle }
+            : {}),
+          ...(typeof p.targetPid === 'number' ? { targetPid: p.targetPid } : {}),
+        },
+      };
+    },
+    prepareConfirmation: async (p) => {
+      const draft = await composeSmartContextDraft({
+        topic: String(p.topic || ''),
+        language: String(p.language || 'auto'),
+        targetApp: typeof p.targetApp === 'string' ? p.targetApp : undefined,
+        contextKind: typeof p.contextKind === 'string' ? p.contextKind : undefined,
+        preferAi: p.preferAi !== false,
+      });
+      if (!draft.ok || !draft.draftText) {
+        return {
+          ok: false,
+          errorBangla: draft.errorBangla || 'ড্রাফটটি তৈরি করা যায়নি।',
+        };
+      }
+      if (isSensitiveTextInput(draft.draftText)) {
+        return {
+          ok: false,
+          errorBangla: 'নিরাপত্তার জন্য সংবেদনশীল তথ্য অটো-টাইপ করা অনুমোদিত নয়।',
+        };
+      }
+      const targetLabel = draft.targetWindowTitle || draft.targetApp || 'অ্যাক্টিভ অ্যাপ';
+      const langLabel = draft.language === 'english' ? 'ইংরেজি' : 'বাংলা';
+      return {
+        ok: true,
+        promptBangla: `"${targetLabel}"-এ নিচের ফরমাল ${langLabel} ড্রাফটটি টাইপ করে দেবো কি?`,
+        previewData: {
+          draftText: draft.draftText,
+          subject: draft.subject,
+          language: draft.language,
+          contextKind: draft.contextKind,
+          category: draft.category,
+          targetApp: draft.targetApp,
+          targetWindow: targetLabel,
+          usedAi: draft.usedAi,
+          copyReady: true,
+        },
+        updatedParameters: {
+          ...p,
+          preparedDraftText: draft.draftText,
+          subject: draft.subject,
+          language: draft.language,
+          contextKind: draft.contextKind,
+          category: draft.category,
+          targetApp: draft.targetApp || '',
+          targetWindowTitle: targetLabel,
+          targetPid: draft.targetPid,
+          usedAi: draft.usedAi,
+        },
+      };
+    },
+    execute: async (p) => {
+      let draftText = String(p.preparedDraftText || '').trim();
+      let targetWindow = String(p.targetWindowTitle || p.targetApp || 'Active App');
+      let targetPid = typeof p.targetPid === 'number' ? p.targetPid : undefined;
+      let language = String(p.language || 'bangla');
+      let contextKind = String(p.contextKind || 'general');
+      let subject = typeof p.subject === 'string' ? p.subject : undefined;
+      let usedAi = Boolean(p.usedAi);
+
+      if (!draftText) {
+        const composed = await composeSmartContextDraft({
+          topic: String(p.topic || ''),
+          language: String(p.language || 'auto'),
+          targetApp: typeof p.targetApp === 'string' ? p.targetApp : undefined,
+          contextKind: typeof p.contextKind === 'string' ? p.contextKind : undefined,
+          preferAi: p.preferAi !== false,
+        });
+        if (!composed.ok || !composed.draftText) {
+          return {
+            ok: false,
+            resultSummary: 'Smart draft failed',
+            bengaliResponse: composed.errorBangla || 'ড্রাফটটি তৈরি করা যায়নি।',
+            emotion: 'sad',
+            error: composed.errorBangla,
+          };
+        }
+        draftText = composed.draftText;
+        targetWindow = composed.targetWindowTitle || composed.targetApp || targetWindow;
+        targetPid = composed.targetPid;
+        language = composed.language;
+        contextKind = composed.contextKind;
+        subject = composed.subject;
+        usedAi = composed.usedAi;
+      }
+
+      const typed = await performSmartClipboardType({
+        text: draftText,
+        targetPid,
+        targetWindowTitle: targetWindow,
+      });
+
+      if (typed.nonDesktop) {
+        return {
+          ok: true,
+          resultSummary: `Smart draft ready (${typed.charCount} chars)`,
+          bengaliResponse:
+            'সুন্দর ড্রাফটটি তৈরি করেছি! এই প্রিভিউ মোডে সরাসরি বাইরের Windows অ্যাপে টাইপ করা যায় না—তবে Copy Draft বাটনে ক্লিক করে পেস্ট করতে পারো (অথবা Windows পিসি / Local Bridge-এ চালু করলে সরাসরি টাইপ হবে)।',
+          emotion: 'happy',
+          data: {
+            draftText,
+            typedLocally: false,
+            copyReady: true,
+            targetWindow,
+            language,
+            contextKind,
+            subject,
+            usedAi,
+          },
+        };
+      }
+
+      if (!typed.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Smart context typing failed',
+          bengaliResponse: typed.errorBangla || 'ড্রাফটটি টাইপ করা যায়নি।',
+          emotion: 'sad',
+          error: typed.errorBangla,
+          data: {
+            draftText,
+            typedLocally: false,
+            copyReady: true,
+            targetWindow,
+            language,
+            contextKind,
+            subject,
+            usedAi,
+          },
+        };
+      }
+
+      const finalTarget = typed.targetWindow || targetWindow;
+      return {
+        ok: true,
+        resultSummary: `Typed smart draft (${typed.charCount} chars) into ${finalTarget}`,
+        bengaliResponse: `হয়ে গেছে! "${finalTarget}"-এ সুন্দরভাবে ড্রাফটটি লিখে টাইপ করে দিয়েছি।`,
+        emotion: 'happy',
+        data: {
+          draftText,
+          typedLocally: true,
+          copyReady: true,
+          targetWindow: finalTarget,
+          charCount: typed.charCount,
+          language,
+          contextKind,
+          subject,
+          usedAi,
+        },
+      };
+    },
+  },
+  {
     name: 'DOWNLOAD_MEDIA',
     intent: 'DOWNLOAD_MEDIA',
     description: 'Safely download a song (audio) or video to the user Downloads folder by URL or title query',
@@ -1230,12 +1615,14 @@ const TOOLS: PcToolDefinition[] = [
       const query = String(p.query || p.title || '').trim();
       const rawType = String(p.mediaType || p.type || 'video').toLowerCase();
       const mediaType: 'audio' | 'video' =
-        rawType === 'audio' || rawType === 'song' || rawType === 'mp3' ? 'audio' : 'video';
+        rawType === 'audio' || rawType === 'sudio' || rawType === 'song' || rawType === 'mp3'
+          ? 'audio'
+          : 'video';
       if (!url && !query) {
         return {
           valid: false,
           normalized: {},
-          errorBangla: 'কোন গান বা ভিডিও ডাউনলোড করতে চাচ্ছো? নাম বা লিংকটা বলো।',
+          errorBangla: 'কোন গান বা ভিডিও ডাউনলোড করতে চাচ্ছো? নাম বা YouTube লিংকটা দাও।',
         };
       }
       return { valid: true, normalized: { url, query, mediaType } };
@@ -1285,6 +1672,7 @@ const TOOLS: PcToolDefinition[] = [
     riskLevel: 'low',
     validate: (p) => {
       const query = String(p.query || p.song || p.title || '').trim();
+      const url = String(p.url || '').trim();
       const mediaTypeRaw = String(p.mediaType || 'audio').toLowerCase();
       const mediaType: 'audio' | 'video' = mediaTypeRaw === 'video' ? 'video' : 'audio';
       const sourceRaw = String(p.preferredSource || 'auto').toLowerCase();
@@ -1293,18 +1681,21 @@ const TOOLS: PcToolDefinition[] = [
           ? sourceRaw
           : 'auto';
       const preferredBrowser = String(p.preferredBrowser || '').trim();
+      const autoPlay = p.autoPlay === undefined ? true : Boolean(p.autoPlay);
       return {
         valid: true,
-        normalized: { query, mediaType, preferredSource, preferredBrowser },
+        normalized: { query, url, mediaType, preferredSource, preferredBrowser, autoPlay },
       };
     },
     execute: async (p, ctx) => {
       const res = await playMediaTrack({
         query: String(p.query || ''),
+        url: String(p.url || '') || undefined,
         mediaType: p.mediaType === 'video' ? 'video' : 'audio',
         preferredSource:
           (p.preferredSource as 'auto' | 'local' | 'youtube' | 'spotify') || 'auto',
         preferredBrowser: String(p.preferredBrowser || ''),
+        autoPlay: p.autoPlay !== false,
         approvedFolders: ctx.approvedFolders,
       });
 
@@ -1334,18 +1725,30 @@ const TOOLS: PcToolDefinition[] = [
       }
 
       const queryText = String(p.query || '').trim();
+      const displayTitle = res.title || queryText;
       const label = res.mediaType === 'video' ? 'ভিডিও' : 'গান';
+      const isDirectAutoPlay = Boolean(res.videoId && res.autoPlay);
+
       return {
         ok: true,
-        resultSummary: `Playing ${queryText || label} on ${res.siteName}`,
+        resultSummary: `Playing ${displayTitle || label} on ${res.siteName}${isDirectAutoPlay ? ` (videoId=${res.videoId})` : ''}`,
         bengaliResponse: res.openedLocally
-          ? `লোকাল ${label} না পেয়ে ${res.browserName}-এ ${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} চালিয়ে দিয়েছি!`
-          : `${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} প্লে করার লিংক তৈরি করেছি—নিচের বাটনে ক্লিক করে চালিয়ে নাও!`,
+          ? isDirectAutoPlay
+            ? `${res.browserName}-এ YouTube খুলে "${displayTitle}" ${label}টা অটো-প্লে করে দিয়েছি!`
+            : `লোকাল ${label} না পেয়ে ${res.browserName}-এ ${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} চালিয়ে দিয়েছি!`
+          : isDirectAutoPlay
+            ? `YouTube-এ "${displayTitle}" ${label}টা সরাসরি অটো-প্লে করছি! চাইলে নিচের বাটনে ক্লিক করে ব্রাউজারেও দেখতে পারো।`
+            : `${res.siteName}-এ ${queryText ? `"${queryText}"` : 'জনপ্রিয় গান'} প্লে করার লিংক তৈরি করেছি—নিচের বাটনে ক্লিক করে চালিয়ে নাও!`,
         emotion: 'happy',
         data: {
           source: res.source,
           siteName: res.siteName,
+          title: res.title,
           url: res.url,
+          searchUrl: res.searchUrl,
+          videoId: res.videoId,
+          embedUrl: res.embedUrl,
+          autoPlay: res.autoPlay,
           browserName: res.browserName,
           openedLocally: res.openedLocally,
           mediaType: res.mediaType,
@@ -1482,15 +1885,17 @@ export async function runPcToolWithSecurity(params: {
     signal: getAutomationAbortSignal(),
   };
 
+  let effectiveParams = { ...validation.normalized };
+
   // Enforce permission levels: MEDIUM and HIGH require explicit confirmation unless already confirmed
   if ((tool.riskLevel === 'medium' || tool.riskLevel === 'high') && !params.skipConfirmation) {
     let promptBangla =
-      tool.confirmPromptBangla?.(validation.normalized) ??
+      tool.confirmPromptBangla?.(effectiveParams) ??
       'এই কাজটা করার আগে তোমার অনুমতি লাগবে। করবো কি?';
     let previewData: Record<string, unknown> | undefined;
 
     if (tool.prepareConfirmation) {
-      const prep = tool.prepareConfirmation(validation.normalized, ctx);
+      const prep = await tool.prepareConfirmation(effectiveParams, ctx);
       if (!prep.ok) {
         return {
           ok: false,
@@ -1505,13 +1910,16 @@ export async function runPcToolWithSecurity(params: {
       }
       if (prep.promptBangla) promptBangla = prep.promptBangla;
       previewData = prep.previewData;
+      if (prep.updatedParameters) {
+        effectiveParams = { ...effectiveParams, ...prep.updatedParameters };
+      }
     }
 
     const logged = recordPcAction({
       toolName: tool.name,
       intent: tool.intent,
       riskLevel: tool.riskLevel,
-      parameters: validation.normalized,
+      parameters: effectiveParams,
       status: 'pending_confirmation',
       confirmationState: 'pending',
       bengaliResponse: promptBangla,
@@ -1523,7 +1931,7 @@ export async function runPcToolWithSecurity(params: {
       toolName: tool.name,
       intent: tool.intent,
       riskLevel: tool.riskLevel,
-      parameters: validation.normalized,
+      parameters: effectiveParams,
       confirmPromptBangla: promptBangla,
       source: params.source,
     });

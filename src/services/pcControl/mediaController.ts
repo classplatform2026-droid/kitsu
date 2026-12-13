@@ -236,6 +236,24 @@ async function findYtDlpCommand(): Promise<{ bin: string; prefixArgs: string[] }
       // try next candidate
     }
   }
+
+  // Final check: try locating via OS PATH lookup (`where.exe` on Windows, `which` on POSIX)
+  try {
+    const lookupBin = process.platform === 'win32' ? 'where.exe' : 'which';
+    const { stdout } = await execFileAsync(lookupBin, ['yt-dlp'], {
+      timeout: 3000,
+      windowsHide: true,
+    });
+    const firstFound = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean);
+    if (firstFound && fs.existsSync(firstFound)) {
+      return { bin: firstFound, prefixArgs: [] };
+    }
+  } catch {
+    // not found on PATH
+  }
   return null;
 }
 
@@ -623,12 +641,204 @@ export function findLocalPlayableMedia(params: {
   return topPool[Math.floor(Math.random() * topPool.length)] ?? collected[0];
 }
 
+const YOUTUBE_VIDEO_ID_RX = /^[A-Za-z0-9_-]{11}$/;
+
+export function extractYoutubeVideoId(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (YOUTUBE_VIDEO_ID_RX.test(trimmed)) return trimmed;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  if (host === 'youtu.be') {
+    const seg = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    return YOUTUBE_VIDEO_ID_RX.test(seg) ? seg : null;
+  }
+
+  if (
+    host === 'youtube.com' ||
+    host === 'm.youtube.com' ||
+    host === 'music.youtube.com' ||
+    host === 'youtube-nocookie.com'
+  ) {
+    const vParam = parsed.searchParams.get('v') || '';
+    if (YOUTUBE_VIDEO_ID_RX.test(vParam)) return vParam;
+
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (
+      parts.length >= 2 &&
+      (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') &&
+      YOUTUBE_VIDEO_ID_RX.test(parts[1])
+    ) {
+      return parts[1];
+    }
+  }
+
+  return null;
+}
+
+export function buildYoutubeAutoPlayUrls(videoId: string): {
+  watchUrl: string;
+  embedUrl: string;
+} {
+  return {
+    watchUrl: `https://www.youtube.com/watch?v=${videoId}&autoplay=1`,
+    embedUrl: `https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0`,
+  };
+}
+
+function decodeJsonStringFragment(raw: string): string {
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    return raw.replace(/\\u0026/gi, '&').replace(/\\"/g, '"').trim();
+  }
+}
+
+export function extractFirstYoutubeVideoFromHtml(
+  html: string
+): { videoId: string; title?: string } | null {
+  if (!html) return null;
+  const rx = /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g;
+  const match = rx.exec(html);
+  if (!match?.[1] || !YOUTUBE_VIDEO_ID_RX.test(match[1])) {
+    return null;
+  }
+
+  const videoId = match[1];
+  const windowSlice = html.slice(match.index, match.index + 2400);
+  const titleMatch =
+    /"title":\{"runs":\[\{"text":"([^"\\]*(?:\\.[^"\\]*)*)"/.exec(windowSlice) ||
+    /"title":\{"simpleText":"([^"\\]*(?:\\.[^"\\]*)*)"/.exec(windowSlice);
+
+  const title = titleMatch?.[1] ? decodeJsonStringFragment(titleMatch[1]).trim() : undefined;
+  return { videoId, title };
+}
+
+export async function resolveYoutubeAutoPlayVideo(
+  queryOrUrl: string,
+  options?: {
+    fetchFn?: typeof fetch;
+    useYtDlp?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  videoId?: string;
+  title?: string;
+  watchUrl?: string;
+  embedUrl?: string;
+  searchUrl: string;
+}> {
+  const clean = queryOrUrl.trim();
+  const directId = extractYoutubeVideoId(clean);
+  if (directId) {
+    const urls = buildYoutubeAutoPlayUrls(directId);
+    return {
+      ok: true,
+      videoId: directId,
+      watchUrl: urls.watchUrl,
+      embedUrl: urls.embedUrl,
+      searchUrl: urls.watchUrl,
+    };
+  }
+
+  const effectiveQuery = clean || 'trending music videos';
+  const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(effectiveQuery)}`;
+  const fetchImpl = options?.fetchFn ?? fetch;
+
+  // Step 1: Fast zero-key lookup from YouTube search ytInitialData
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetchImpl(`${searchUrl}&hl=en`, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (res.ok) {
+        const html = await res.text();
+        const extracted = extractFirstYoutubeVideoFromHtml(html);
+        if (extracted?.videoId) {
+          const urls = buildYoutubeAutoPlayUrls(extracted.videoId);
+          return {
+            ok: true,
+            videoId: extracted.videoId,
+            title: extracted.title,
+            watchUrl: urls.watchUrl,
+            embedUrl: urls.embedUrl,
+            searchUrl,
+          };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fall through to yt-dlp or search URL fallback
+  }
+
+  // Step 2: Optional local yt-dlp resolution fallback
+  if (options?.useYtDlp !== false) {
+    try {
+      const ytdlp = await findYtDlpCommand();
+      if (ytdlp) {
+        const { stdout } = await execFileAsync(
+          ytdlp.bin,
+          [
+            ...ytdlp.prefixArgs,
+            '--no-playlist',
+            '--no-exec',
+            '--get-id',
+            '--get-title',
+            `ytsearch1:${effectiveQuery}`,
+          ],
+          { timeout: 7000, windowsHide: true }
+        );
+        const lines = stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const foundId = lines.find((l) => YOUTUBE_VIDEO_ID_RX.test(l));
+        if (foundId) {
+          const title = lines.find((l) => l !== foundId);
+          const urls = buildYoutubeAutoPlayUrls(foundId);
+          return {
+            ok: true,
+            videoId: foundId,
+            title,
+            watchUrl: urls.watchUrl,
+            embedUrl: urls.embedUrl,
+            searchUrl,
+          };
+        }
+      }
+    } catch {
+      // Fallback gracefully to YouTube search URL
+    }
+  }
+
+  return { ok: false, searchUrl };
+}
+
 export async function playMediaTrack(params: {
   query?: string;
+  url?: string;
   mediaType?: 'audio' | 'video';
   preferredSource?: 'auto' | 'local' | 'youtube' | 'spotify';
   preferredBrowser?: string;
+  autoPlay?: boolean;
   approvedFolders: string[];
+  fetchFn?: typeof fetch;
 }): Promise<{
   ok: boolean;
   source: 'local' | 'youtube' | 'spotify';
@@ -637,14 +847,20 @@ export async function playMediaTrack(params: {
   filePath?: string;
   filename?: string;
   url?: string;
+  searchUrl?: string;
+  videoId?: string;
+  embedUrl?: string;
+  autoPlay?: boolean;
   siteName?: string;
   browserName?: string;
   openedLocally?: boolean;
   errorBangla?: string;
 }> {
   const mediaType = params.mediaType === 'video' ? 'video' : 'audio';
-  const preferredSource = params.preferredSource || 'auto';
+  const directUrl = (params.url || '').trim();
+  const preferredSource = directUrl ? 'youtube' : params.preferredSource || 'auto';
   const cleanQuery = (params.query || '').trim();
+  const autoPlay = Boolean(params.autoPlay || directUrl);
 
   if (isEmergencyStopped()) {
     return {
@@ -656,8 +872,8 @@ export async function playMediaTrack(params: {
     };
   }
 
-  // Try safe local audio/video playback first when user requested local or auto
-  if (preferredSource === 'auto' || preferredSource === 'local') {
+  // Try safe local audio/video playback first when user requested local or auto (and no direct URL)
+  if (!directUrl && (preferredSource === 'auto' || preferredSource === 'local')) {
     const localHit = findLocalPlayableMedia({
       mediaType,
       query: cleanQuery,
@@ -699,6 +915,36 @@ export async function playMediaTrack(params: {
         : 'trending music videos'
       : 'top hits');
 
+  if (targetSite === 'youtube' && autoPlay) {
+    const resolvedYt = await resolveYoutubeAutoPlayVideo(directUrl || effectiveQuery, {
+      fetchFn: params.fetchFn,
+      useYtDlp: !params.fetchFn,
+    });
+
+    if (resolvedYt.ok && resolvedYt.watchUrl && resolvedYt.videoId) {
+      const webRes = await openWebsiteInBrowser({
+        urlOrSite: resolvedYt.watchUrl,
+        preferredBrowser: params.preferredBrowser,
+      });
+
+      return {
+        ok: webRes.ok,
+        source: 'youtube',
+        mediaType,
+        title: resolvedYt.title || cleanQuery || 'YouTube Video',
+        url: webRes.url || resolvedYt.watchUrl,
+        searchUrl: resolvedYt.searchUrl,
+        videoId: resolvedYt.videoId,
+        embedUrl: resolvedYt.embedUrl,
+        autoPlay: true,
+        siteName: 'YouTube',
+        browserName: webRes.browserName,
+        openedLocally: webRes.openedLocally,
+        errorBangla: webRes.error,
+      };
+    }
+  }
+
   const webRes = await openWebsiteInBrowser({
     urlOrSite: targetSite,
     searchQuery: effectiveQuery,
@@ -711,6 +957,8 @@ export async function playMediaTrack(params: {
     mediaType,
     title: cleanQuery || (mediaType === 'audio' ? `${targetSite} Song` : `${targetSite} Video`),
     url: webRes.url,
+    searchUrl: webRes.url,
+    autoPlay,
     siteName: webRes.siteName || (targetSite === 'spotify' ? 'Spotify Web' : 'YouTube'),
     browserName: webRes.browserName,
     openedLocally: webRes.openedLocally,

@@ -12,22 +12,129 @@ const APP_ALIASES: Record<string, string[]> = {
   chrome: ['google chrome', 'chrome', 'google-chrome', 'chromium'],
   edge: ['microsoft edge', 'msedge', 'edge'],
   firefox: ['mozilla firefox', 'firefox'],
-  vscode: ['visual studio code', 'code', 'vs code'],
+  brave: ['brave', 'brave browser'],
+  vscode: ['visual studio code', 'vscode', 'vs code', 'code'],
   notepad: ['notepad'],
   calculator: ['calculator', 'calc'],
   paint: ['paint', 'mspaint'],
   explorer: ['file explorer', 'explorer', 'windows explorer'],
-  terminal: ['windows terminal', 'wt', 'terminal'],
+  terminal: ['windows terminal', 'wt', 'wt.exe', 'terminal'],
+  cmd: ['command prompt', 'cmd', 'cmd.exe'],
+  powershell: ['windows powershell', 'powershell', 'pwsh', 'powershell.exe'],
+  settings: ['settings', 'windows settings', 'ms-settings:'],
+  store: ['microsoft store', 'store', 'windows store'],
+  'microsoft store': ['microsoft store', 'store', 'windows store'],
+  'task manager': ['task manager', 'taskmgr'],
+  'snipping tool': ['snipping tool', 'snip & sketch', 'screen sketch'],
+  camera: ['camera', 'windows camera'],
+  photos: ['photos', 'microsoft photos'],
+  clock: ['clock', 'alarms & clock', 'windows clock'],
   word: ['microsoft word', 'winword', 'word'],
   excel: ['microsoft excel', 'excel'],
+  powerpoint: ['microsoft powerpoint', 'powerpoint', 'powerpnt'],
   vlc: ['vlc media player', 'vlc'],
   spotify: ['spotify'],
   discord: ['discord'],
-  obs: ['obs studio', 'obs64'],
+  telegram: ['telegram', 'telegram desktop'],
+  whatsapp: ['whatsapp', 'whatsapp desktop'],
+  photoshop: ['adobe photoshop', 'photoshop'],
+  'android studio': ['android studio', 'studio64'],
+  teams: ['microsoft teams', 'teams', 'ms-teams'],
+  zoom: ['zoom', 'zoom workplace'],
+  obsidian: ['obsidian'],
+  notion: ['notion'],
+  capcut: ['capcut'],
+  obs: ['obs studio', 'obs64', 'obs'],
 };
 
+const SAFE_WINDOWS_URI_TARGETS = new Set([
+  'ms-settings:',
+  'ms-clock:',
+  'ms-photos:',
+  'microsoft.windows.camera:',
+  'ms-windows-store:',
+  'ms-screenclip:',
+]);
+
 function normalizeAppToken(name: string): string {
-  return name.toLowerCase().replace(/\.exe$/i, '').trim();
+  return name.toLowerCase().replace(/\.exe$/i, '').replace(/\s+/g, ' ').trim();
+}
+
+export function isNoiseAppName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  if (!lower) return true;
+  if (lower === 'command prompt') return false;
+  return /\b(?:uninstall|uninstaller|repair|updater|update\s*tool|release\s*notes|readme|eula)\b/i.test(
+    lower
+  );
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function scoreInstalledAppMatch(app: PcAppEntry, rawQuery: string): number {
+  const q = normalizeAppToken(rawQuery);
+  if (!q) return 1;
+
+  const lowerName = normalizeAppToken(app.name);
+  const lowerExe = normalizeAppToken(path.basename(app.executablePath));
+  if (isNoiseAppName(app.name) || isNoiseAppName(lowerExe)) {
+    return -1;
+  }
+
+  const terms = APP_ALIASES[q] ?? [q];
+  let best = 0;
+
+  for (let i = 0; i < terms.length; i++) {
+    const term = normalizeAppToken(terms[i]);
+    if (!term) continue;
+
+    if (lowerName === term || lowerExe === term) {
+      best = Math.max(best, i === 0 ? 1000 : 920);
+      continue;
+    }
+
+    const boundaryRx = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(term)}(?:$|[^a-z0-9])`, 'i');
+    if (boundaryRx.test(lowerName) || boundaryRx.test(lowerExe)) {
+      best = Math.max(best, 650 - Math.min(40, lowerName.length * 0.2));
+      continue;
+    }
+
+    // For very short tokens (<= 3 chars like "obs", "cmd", "vlc"), avoid matching inside unrelated words (e.g. "Obsidian")
+    if (term.length <= 3) {
+      continue;
+    }
+
+    if (lowerName.startsWith(term) || lowerExe.startsWith(term)) {
+      best = Math.max(best, 380 - Math.min(40, lowerName.length * 0.2));
+      continue;
+    }
+
+    if (lowerName.includes(term) || lowerExe.includes(term)) {
+      best = Math.max(best, 160 - Math.min(40, lowerName.length * 0.2));
+    }
+  }
+
+  if (best <= 0) return 0;
+
+  if (/\b(?:insiders|canary|beta|helper|diagnostics|setup)\b/i.test(lowerName)) {
+    best -= 220;
+  }
+
+  const launchBonus = app.launchType === 'uwp' ? 3 : app.launchType === 'uri' ? 1 : 5;
+  return best + launchBonus;
+}
+
+export function rankInstalledApps(apps: PcAppEntry[], query: string): PcAppEntry[] {
+  const q = normalizeAppToken(query);
+  if (!q) return apps.filter((a) => !isNoiseAppName(a.name)).slice(0, 30);
+
+  return apps
+    .map((app) => ({ app, score: scoreInstalledAppMatch(app, q) }))
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.app.name.localeCompare(b.app.name))
+    .map((item) => item.app);
 }
 
 export async function discoverInstalledApps(forceRefresh = false): Promise<PcAppEntry[]> {
@@ -36,13 +143,23 @@ export async function discoverInstalledApps(forceRefresh = false): Promise<PcApp
   }
 
   const discovered = new Map<string, PcAppEntry>();
-  const addEntry = (name: string, executablePath: string, source: string) => {
+  const addEntry = (
+    name: string,
+    executablePath: string,
+    source: string,
+    launchType: 'exe' | 'uwp' | 'uri' = 'exe'
+  ) => {
     const cleanName = name.trim();
     const cleanPath = executablePath.trim();
-    if (!cleanName || !cleanPath || !fs.existsSync(cleanPath)) return;
+    if (!cleanName || !cleanPath || isNoiseAppName(cleanName)) return;
+    if (launchType === 'exe' && !fs.existsSync(cleanPath)) return;
     const key = cleanName.toLowerCase();
-    if (!discovered.has(key)) {
-      discovered.set(key, { name: cleanName, executablePath: cleanPath, source });
+    const existing = discovered.get(key);
+    if (!existing) {
+      discovered.set(key, { name: cleanName, executablePath: cleanPath, source, launchType });
+    } else if (existing.launchType !== 'exe' && launchType === 'exe') {
+      // Prefer direct .exe over UWP/URI if both share the same name
+      discovered.set(key, { name: cleanName, executablePath: cleanPath, source, launchType });
     }
   };
 
@@ -57,11 +174,11 @@ $lnkDirs = @(
 )
 foreach ($d in $lnkDirs) {
   if (Test-Path $d) {
-    Get-ChildItem -Path $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | Select-Object -First 180 | ForEach-Object {
+    Get-ChildItem -Path $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | Select-Object -First 450 | ForEach-Object {
       try {
         $sc = $ws.CreateShortcut($_.FullName)
         if ($sc.TargetPath -and $sc.TargetPath.ToLower().EndsWith('.exe') -and (Test-Path $sc.TargetPath)) {
-          $results += [PSCustomObject]@{ name = $_.BaseName; path = $sc.TargetPath; source = 'start_menu' }
+          $results += [PSCustomObject]@{ name = $_.BaseName; path = $sc.TargetPath; source = 'start_menu'; launchType = 'exe' }
         }
       } catch {}
     }
@@ -78,36 +195,65 @@ foreach ($rp in $regPaths) {
       $clean = $exe.Trim('"')
       if (Test-Path $clean) {
         $n = [System.IO.Path]::GetFileNameWithoutExtension($clean)
-        $results += [PSCustomObject]@{ name = $n; path = $clean; source = 'registry' }
+        $results += [PSCustomObject]@{ name = $n; path = $clean; source = 'registry'; launchType = 'exe' }
       }
     }
   }
 }
-$sysTools = @('notepad.exe','calc.exe','mspaint.exe','explorer.exe')
+$winAppsDir = Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps'
+if (Test-Path $winAppsDir) {
+  Get-ChildItem -Path $winAppsDir -Filter *.exe -File -ErrorAction SilentlyContinue | Select-Object -First 80 | ForEach-Object {
+    $results += [PSCustomObject]@{ name = $_.BaseName; path = $_.FullName; source = 'windows_apps_alias'; launchType = 'exe' }
+  }
+}
+try {
+  Get-StartApps | Select-Object -First 250 | ForEach-Object {
+    if ($_.Name -and $_.AppID) {
+      $results += [PSCustomObject]@{ name = $_.Name; path = ("shell:AppsFolder\\" + $_.AppID); source = 'uwp_store'; launchType = 'uwp' }
+    }
+  }
+} catch {}
+$sysTools = @('notepad.exe','calc.exe','mspaint.exe','explorer.exe','cmd.exe','taskmgr.exe','snippingtool.exe')
 foreach ($st in $sysTools) {
   $p = Join-Path "$env:WINDIR\\System32" $st
   if (Test-Path $p) {
-    $results += [PSCustomObject]@{ name = [System.IO.Path]::GetFileNameWithoutExtension($st); path = $p; source = 'windows_system' }
+    $results += [PSCustomObject]@{ name = [System.IO.Path]::GetFileNameWithoutExtension($st); path = $p; source = 'windows_system'; launchType = 'exe' }
   } elseif ($st -eq 'explorer.exe') {
     $ep = Join-Path "$env:WINDIR" $st
-    if (Test-Path $ep) { $results += [PSCustomObject]@{ name = 'explorer'; path = $ep; source = 'windows_system' } }
+    if (Test-Path $ep) { $results += [PSCustomObject]@{ name = 'explorer'; path = $ep; source = 'windows_system'; launchType = 'exe' } }
   }
+}
+$psExe = Join-Path "$env:WINDIR\\System32\\WindowsPowerShell\\v1.0" 'powershell.exe'
+if (Test-Path $psExe) {
+  $results += [PSCustomObject]@{ name = 'powershell'; path = $psExe; source = 'windows_system'; launchType = 'exe' }
 }
 $results | ConvertTo-Json -Compress
 `;
-      const { stdout } = await runFixedPowerShell(script, 12000);
+      const { stdout } = await runFixedPowerShell(script, 14000);
       if (stdout) {
         const parsed = JSON.parse(stdout) as unknown;
         const arr = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of arr as Array<{ name?: string; path?: string; source?: string }>) {
+        for (const item of arr as Array<{
+          name?: string;
+          path?: string;
+          source?: string;
+          launchType?: 'exe' | 'uwp' | 'uri';
+        }>) {
           if (item.name && item.path) {
-            addEntry(item.name, item.path, item.source || 'windows');
+            addEntry(item.name, item.path, item.source || 'windows', item.launchType || 'exe');
           }
         }
       }
     } catch {
       // fallback to standard verified path scan if PowerShell is restricted
     }
+
+    // Built-in safe Windows URI targets as fallback when Store/UWP discovery wasn't populated
+    addEntry('Settings', 'ms-settings:', 'windows_uri', 'uri');
+    addEntry('Microsoft Store', 'ms-windows-store:', 'windows_uri', 'uri');
+    addEntry('Camera', 'microsoft.windows.camera:', 'windows_uri', 'uri');
+    addEntry('Clock', 'ms-clock:', 'windows_uri', 'uri');
+    addEntry('Photos', 'ms-photos:', 'windows_uri', 'uri');
   } else {
     // Linux / preview environment discovery from standard desktop files and /usr/bin
     const desktopDirs = ['/usr/share/applications', '/usr/local/share/applications'];
@@ -122,7 +268,7 @@ $results | ConvertTo-Json -Compress
           if (nameMatch && execMatch) {
             const bin = execMatch[1].replace(/^["']|["']$/g, '');
             const resolved = path.isAbsolute(bin) ? bin : `/usr/bin/${bin}`;
-            addEntry(nameMatch[1], resolved, 'desktop_entry');
+            addEntry(nameMatch[1], resolved, 'desktop_entry', 'exe');
           }
         } catch {
           // skip unreadable desktop file
@@ -132,7 +278,7 @@ $results | ConvertTo-Json -Compress
     const commonLinuxBins = ['node', 'python3', 'bash', 'git', 'curl', 'sqlite3'];
     for (const bin of commonLinuxBins) {
       const candidate = `/usr/bin/${bin}`;
-      if (fs.existsSync(candidate)) addEntry(bin, candidate, 'usr_bin');
+      if (fs.existsSync(candidate)) addEntry(bin, candidate, 'usr_bin', 'exe');
     }
   }
 
@@ -142,16 +288,16 @@ $results | ConvertTo-Json -Compress
 }
 
 export async function searchInstalledApps(query: string): Promise<PcAppEntry[]> {
-  const apps = await discoverInstalledApps(false);
+  let apps = await discoverInstalledApps(false);
   const q = normalizeAppToken(query);
   if (!q) return apps.slice(0, 30);
 
-  const aliasList = APP_ALIASES[q] ?? [q];
-  return apps.filter((app) => {
-    const lowerName = app.name.toLowerCase();
-    const lowerExe = path.basename(app.executablePath).toLowerCase();
-    return aliasList.some((term) => lowerName.includes(term) || lowerExe.includes(term));
-  });
+  let ranked = rankInstalledApps(apps, q);
+  if (ranked.length === 0 && Date.now() - cacheUpdatedAt > 5000) {
+    apps = await discoverInstalledApps(true);
+    ranked = rankInstalledApps(apps, q);
+  }
+  return ranked;
 }
 
 export async function listRunningApps(): Promise<
@@ -201,7 +347,7 @@ const WEBSITE_ALIASES: Array<{
   searchUrlTemplate?: string;
 }> = [
   {
-    aliases: ['youtube', 'yt', 'ইউটিউব'],
+    aliases: ['youtube', 'youtobe', 'utube', 'you tube', 'youtub', 'yt', 'ইউটিউব'],
     name: 'YouTube',
     baseUrl: 'https://www.youtube.com',
     searchUrlTemplate: 'https://www.youtube.com/results?search_query={q}',
@@ -313,6 +459,39 @@ export function resolveWebsiteTarget(
 
   const lower = input.toLowerCase();
 
+  // Explicit URL or domain with path/query must take precedence over alias substring matching
+  const looksLikeExplicitUrl =
+    /^https?:\/\//i.test(input) ||
+    (/^[a-z0-9-]+(\.[a-z0-9-]+)+(?:\/[^\s]*)?$/i.test(input) && input.includes('/'));
+
+  if (looksLikeExplicitUrl) {
+    const withScheme = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return {
+          ok: false,
+          error: 'নিরাপত্তার জন্য শুধুমাত্র https:// বা http:// ওয়েবসাইট খোলা যাবে।',
+        };
+      }
+      if (parsed.username || parsed.password) {
+        return { ok: false, error: 'অনিরাপদ লিংক খোলা অনুমোদিত নয়।' };
+      }
+      const matchedAlias = WEBSITE_ALIASES.find((entry) =>
+        entry.aliases.some((alias) => parsed.hostname.toLowerCase().includes(alias))
+      );
+      return {
+        ok: true,
+        target: {
+          name: matchedAlias ? matchedAlias.name : parsed.hostname.replace(/^www\./i, ''),
+          url: parsed.href,
+        },
+      };
+    } catch {
+      return { ok: false, error: 'ওয়েবসাইটের ঠিকানাটি সঠিক নয়।' };
+    }
+  }
+
   // Check popular websites first
   for (const entry of WEBSITE_ALIASES) {
     if (entry.aliases.some((alias) => lower === alias || lower.includes(alias))) {
@@ -324,12 +503,8 @@ export function resolveWebsiteTarget(
     }
   }
 
-  // Explicit URL or domain name
-  const withScheme = /^https?:\/\//i.test(input)
-    ? input
-    : /^[a-z0-9-]+(\.[a-z0-9-]+)+(?:\/[^\s]*)?$/i.test(input)
-      ? `https://${input}`
-      : '';
+  // Bare domain name (without scheme or path)
+  const withScheme = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(input) ? `https://${input}` : '';
 
   if (withScheme) {
     try {
@@ -480,6 +655,37 @@ export async function openWebsiteInBrowser(params: {
   };
 }
 
+async function verifyDetachedLaunch(
+  child: ReturnType<typeof spawn>
+): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: { ok: boolean; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.unref();
+      resolve(res);
+    };
+
+    child.once('error', (err) => {
+      finish({ ok: false, error: err.message });
+    });
+
+    child.once('exit', (code) => {
+      if (code !== null && code !== 0) {
+        finish({ ok: false, error: `অ্যাপটি চালু হয়েই বন্ধ হয়ে গেছে (exit code ${code})।` });
+      } else {
+        finish({ ok: true });
+      }
+    });
+
+    const timer = setTimeout(() => {
+      finish({ ok: true });
+    }, 180);
+  });
+}
+
 export async function openApplicationByName(appQuery: string): Promise<{
   ok: boolean;
   app?: PcAppEntry;
@@ -513,6 +719,63 @@ export async function openApplicationByName(appQuery: string): Promise<{
     };
   }
   const chosen = matches[0];
+  const launchType = chosen.launchType || 'exe';
+
+  if (launchType === 'uwp') {
+    if (
+      process.platform !== 'win32' ||
+      !/^shell:AppsFolder\\[A-Za-z0-9._!{}\\\-\s()]+$/i.test(chosen.executablePath)
+    ) {
+      return {
+        ok: false,
+        error: `"${chosen.name}" (Microsoft Store/UWP অ্যাপ) শুধুমাত্র Windows 10/11 ডেস্কটপে চালু করা যায়।`,
+      };
+    }
+    try {
+      const child = spawn('explorer.exe', [chosen.executablePath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      const check = await verifyDetachedLaunch(child);
+      if (!check.ok) {
+        return { ok: false, error: check.error || 'অ্যাপটি চালু করা যায়নি।' };
+      }
+      return { ok: true, app: chosen };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'অ্যাপটি চালু করা যায়নি।',
+      };
+    }
+  }
+
+  if (launchType === 'uri') {
+    if (process.platform !== 'win32' || !SAFE_WINDOWS_URI_TARGETS.has(chosen.executablePath)) {
+      return {
+        ok: false,
+        error: `"${chosen.name}" ওপেন করা অনুমোদিত নয় বা এটি Windows 10/11 ডেস্কটপ পরিবেশে প্রয়োজন।`,
+      };
+    }
+    try {
+      const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', chosen.executablePath], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+      const check = await verifyDetachedLaunch(child);
+      if (!check.ok) {
+        return { ok: false, error: check.error || 'অ্যাপটি চালু করা যায়নি।' };
+      }
+      return { ok: true, app: chosen };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'অ্যাপটি চালু করা যায়নি।',
+      };
+    }
+  }
+
   if (!fs.existsSync(chosen.executablePath)) {
     return {
       ok: false,
@@ -526,7 +789,10 @@ export async function openApplicationByName(appQuery: string): Promise<{
       stdio: 'ignore',
       windowsHide: false,
     });
-    child.unref();
+    const check = await verifyDetachedLaunch(child);
+    if (!check.ok) {
+      return { ok: false, error: check.error || 'অ্যাপটি চালু করা যায়নি।' };
+    }
     return { ok: true, app: chosen };
   } catch (err) {
     return {

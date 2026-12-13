@@ -34,6 +34,9 @@ import type {
   TaskAiActionStatus,
   TodoTaskItem,
   TokenUsageSummary,
+  VaultCategory,
+  VaultItem,
+  VaultTaggedBy,
 } from '../src/types/kitsu.ts';
 
 function resolveDataDir(): string {
@@ -1548,6 +1551,8 @@ export function getSettings(): AppSettings {
     auto_failover: map.get('auto_failover') !== 'false',
     smart_clipboard_enabled: map.get('smart_clipboard_enabled') !== 'false',
     screen_hotkey_enabled: map.get('screen_hotkey_enabled') !== 'false',
+    vault_auto_scan_enabled: map.get('vault_auto_scan_enabled') !== 'false',
+    vault_ai_tagging_enabled: map.get('vault_ai_tagging_enabled') !== 'false',
     voice: {
       voiceEngine: 'kitsu_custom',
       kitsuPersona: 'kitsune_sweet',
@@ -1614,6 +1619,12 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (typeof updates.screen_hotkey_enabled === 'boolean') {
     upsert.run('screen_hotkey_enabled', String(updates.screen_hotkey_enabled), now);
+  }
+  if (typeof updates.vault_auto_scan_enabled === 'boolean') {
+    upsert.run('vault_auto_scan_enabled', String(updates.vault_auto_scan_enabled), now);
+  }
+  if (typeof updates.vault_ai_tagging_enabled === 'boolean') {
+    upsert.run('vault_ai_tagging_enabled', String(updates.vault_ai_tagging_enabled), now);
   }
   if (updates.voice) {
     upsert.run('voice', JSON.stringify(updates.voice), now);
@@ -2195,3 +2206,417 @@ export function deleteStickyNoteDb(id: string): boolean {
   const info = db.prepare('DELETE FROM sticky_notes WHERE id = ?').run(id);
   return Number(info.changes) > 0;
 }
+
+// Smart Screenshot & Receipt Vault CRUD + FTS5
+export const VAULT_UPLOAD_DIR = path.join(DATA_DIR, 'vault-uploads');
+
+interface RawVaultItemRow {
+  id: string;
+  file_path: string;
+  file_name: string;
+  source_folder: string;
+  category: VaultCategory;
+  title: string;
+  summary: string;
+  extracted_text: string;
+  tags_json: string;
+  merchant_or_entity: string;
+  amount_text: string;
+  document_date: string | null;
+  file_hash: string;
+  mime_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
+  captured_at: string;
+  tagged_by: VaultTaggedBy;
+  is_pinned: number;
+  created_at: string;
+  updated_at: string;
+}
+
+const VALID_VAULT_CATEGORIES = new Set<VaultCategory>([
+  'screenshot',
+  'receipt',
+  'routine',
+  'document',
+  'note',
+  'other',
+]);
+
+const VALID_VAULT_TAGGED_BY = new Set<VaultTaggedBy>([
+  'local',
+  'ocr',
+  'gemini_vision',
+  'manual',
+]);
+
+function normalizeTagsArray(raw: unknown): string[] {
+  const arr = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? (() => {
+          try {
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : raw.split(/[,;\n]+/);
+          } catch {
+            return raw.split(/[,;\n]+/);
+          }
+        })()
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of arr) {
+    const clean = String(item || '').trim().slice(0, 60);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+function mapVaultRow(row: RawVaultItemRow): VaultItem {
+  const tags = normalizeTagsArray(row.tags_json);
+  const category = VALID_VAULT_CATEGORIES.has(row.category) ? row.category : 'screenshot';
+  const taggedBy = VALID_VAULT_TAGGED_BY.has(row.tagged_by) ? row.tagged_by : 'local';
+  return {
+    id: row.id,
+    file_path: row.file_path,
+    file_name: row.file_name,
+    source_folder: row.source_folder,
+    category,
+    title: row.title,
+    summary: row.summary || '',
+    extracted_text: row.extracted_text || '',
+    tags,
+    merchant_or_entity: row.merchant_or_entity || '',
+    amount_text: row.amount_text || '',
+    document_date: row.document_date ?? null,
+    mime_type: row.mime_type || 'image/png',
+    width: Number(row.width || 0),
+    height: Number(row.height || 0),
+    size_bytes: Number(row.size_bytes || 0),
+    captured_at: row.captured_at,
+    tagged_by: taggedBy,
+    is_pinned: Number(row.is_pinned || 0),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    image_url: `/api/vault/items/${encodeURIComponent(row.id)}/image`,
+    file_exists: fs.existsSync(row.file_path),
+  };
+}
+
+function syncVaultFtsRow(db: DatabaseSync, row: RawVaultItemRow): void {
+  const tagsText = normalizeTagsArray(row.tags_json).join(' ');
+  db.prepare('DELETE FROM vault_items_fts WHERE vault_id = ?').run(row.id);
+  db.prepare(
+    `INSERT INTO vault_items_fts (
+      vault_id, title, summary, extracted_text, tags_text, merchant_or_entity, file_name, category
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    row.id,
+    row.title || '',
+    row.summary || '',
+    row.extracted_text || '',
+    tagsText,
+    row.merchant_or_entity || '',
+    row.file_name || '',
+    row.category || ''
+  );
+}
+
+export function getVaultItemById(id: string): VaultItem | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM vault_items WHERE id = ?')
+    .get(id) as unknown as RawVaultItemRow | undefined;
+  return row ? mapVaultRow(row) : null;
+}
+
+export function getVaultItemByFilePath(filePath: string): (VaultItem & { file_hash: string }) | null {
+  const db = getDb();
+  const normalized = path.resolve(filePath);
+  const row = db
+    .prepare('SELECT * FROM vault_items WHERE file_path = ?')
+    .get(normalized) as unknown as RawVaultItemRow | undefined;
+  if (!row) return null;
+  return { ...mapVaultRow(row), file_hash: row.file_hash || '' };
+}
+
+export function listVaultItems(options?: {
+  category?: VaultCategory | 'all';
+  limit?: number;
+  pinnedOnly?: boolean;
+}): VaultItem[] {
+  const db = getDb();
+  const limit = Math.min(200, Math.max(1, Math.floor(options?.limit ?? 120)));
+  const category =
+    options?.category && options.category !== 'all' && VALID_VAULT_CATEGORIES.has(options.category)
+      ? options.category
+      : null;
+  const pinnedOnly = options?.pinnedOnly ? 1 : 0;
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM vault_items
+       WHERE (? IS NULL OR category = ?)
+         AND (? = 0 OR is_pinned = 1)
+       ORDER BY is_pinned DESC, captured_at DESC, created_at DESC
+       LIMIT ?`
+    )
+    .all(category, category, pinnedOnly, limit) as unknown as RawVaultItemRow[];
+  return rows.map(mapVaultRow);
+}
+
+export function listVaultItemsNeedingAiTag(limit = 4): VaultItem[] {
+  const db = getDb();
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM vault_items
+       WHERE tagged_by = 'local'
+       ORDER BY captured_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit) as unknown as RawVaultItemRow[];
+  return rows.map(mapVaultRow);
+}
+
+export function upsertVaultItem(input: {
+  id?: string;
+  file_path: string;
+  file_name: string;
+  source_folder: string;
+  category: VaultCategory;
+  title: string;
+  summary?: string;
+  extracted_text?: string;
+  tags?: string[];
+  merchant_or_entity?: string;
+  amount_text?: string;
+  document_date?: string | null;
+  file_hash?: string;
+  mime_type?: string;
+  width?: number;
+  height?: number;
+  size_bytes?: number;
+  captured_at: string;
+  tagged_by?: VaultTaggedBy;
+  is_pinned?: boolean | number;
+}): VaultItem {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const normalizedPath = path.resolve(input.file_path);
+  const existing = db
+    .prepare('SELECT * FROM vault_items WHERE file_path = ?')
+    .get(normalizedPath) as unknown as RawVaultItemRow | undefined;
+
+  const id = existing?.id || input.id?.trim() || crypto.randomUUID();
+  const category: VaultCategory = VALID_VAULT_CATEGORIES.has(input.category)
+    ? input.category
+    : 'screenshot';
+  const taggedBy: VaultTaggedBy =
+    input.tagged_by && VALID_VAULT_TAGGED_BY.has(input.tagged_by) ? input.tagged_by : 'local';
+  const tags = normalizeTagsArray(input.tags ?? []);
+  const tagsJson = JSON.stringify(tags);
+  const title = (input.title || input.file_name).trim().slice(0, 180);
+  const summary = (input.summary || '').trim().slice(0, 600);
+  const extractedText = (input.extracted_text || '').trim().slice(0, 8000);
+  const merchant = (input.merchant_or_entity || '').trim().slice(0, 140);
+  const amountText = (input.amount_text || '').trim().slice(0, 60);
+  const docDate = input.document_date ? String(input.document_date).trim().slice(0, 32) : null;
+  const isPinned =
+    input.is_pinned !== undefined ? (input.is_pinned ? 1 : 0) : existing?.is_pinned ?? 0;
+
+  if (existing) {
+    db.prepare(
+      `UPDATE vault_items
+       SET file_name = ?, source_folder = ?, category = ?, title = ?, summary = ?,
+           extracted_text = ?, tags_json = ?, merchant_or_entity = ?, amount_text = ?,
+           document_date = ?, file_hash = ?, mime_type = ?, width = ?, height = ?,
+           size_bytes = ?, captured_at = ?, tagged_by = ?, is_pinned = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      input.file_name.slice(0, 240),
+      input.source_folder.slice(0, 120),
+      category,
+      title,
+      summary,
+      extractedText,
+      tagsJson,
+      merchant,
+      amountText,
+      docDate,
+      input.file_hash || existing.file_hash || '',
+      input.mime_type || existing.mime_type || 'image/png',
+      Math.max(0, Math.round(input.width ?? existing.width ?? 0)),
+      Math.max(0, Math.round(input.height ?? existing.height ?? 0)),
+      Math.max(0, Math.round(input.size_bytes ?? existing.size_bytes ?? 0)),
+      input.captured_at || existing.captured_at,
+      taggedBy,
+      isPinned,
+      nowIso,
+      id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO vault_items (
+        id, file_path, file_name, source_folder, category, title, summary, extracted_text,
+        tags_json, merchant_or_entity, amount_text, document_date, file_hash, mime_type,
+        width, height, size_bytes, captured_at, tagged_by, is_pinned, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      normalizedPath,
+      input.file_name.slice(0, 240),
+      input.source_folder.slice(0, 120),
+      category,
+      title,
+      summary,
+      extractedText,
+      tagsJson,
+      merchant,
+      amountText,
+      docDate,
+      input.file_hash || '',
+      input.mime_type || 'image/png',
+      Math.max(0, Math.round(input.width ?? 0)),
+      Math.max(0, Math.round(input.height ?? 0)),
+      Math.max(0, Math.round(input.size_bytes ?? 0)),
+      input.captured_at || nowIso,
+      taggedBy,
+      isPinned,
+      nowIso,
+      nowIso
+    );
+  }
+
+  const saved = db
+    .prepare('SELECT * FROM vault_items WHERE id = ?')
+    .get(id) as unknown as RawVaultItemRow;
+  syncVaultFtsRow(db, saved);
+  return mapVaultRow(saved);
+}
+
+export function updateVaultItemMeta(
+  id: string,
+  updates: Partial<{
+    category: VaultCategory;
+    title: string;
+    summary: string;
+    extracted_text: string;
+    tags: string[];
+    merchant_or_entity: string;
+    amount_text: string;
+    document_date: string | null;
+    is_pinned: boolean | number;
+    tagged_by: VaultTaggedBy;
+  }>
+): VaultItem | null {
+  const db = getDb();
+  const existing = db
+    .prepare('SELECT * FROM vault_items WHERE id = ?')
+    .get(id) as unknown as RawVaultItemRow | undefined;
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  const nextCategory =
+    updates.category && VALID_VAULT_CATEGORIES.has(updates.category)
+      ? updates.category
+      : existing.category;
+  const nextTitle =
+    typeof updates.title === 'string' && updates.title.trim()
+      ? updates.title.trim().slice(0, 180)
+      : existing.title;
+  const nextSummary =
+    typeof updates.summary === 'string'
+      ? updates.summary.trim().slice(0, 600)
+      : existing.summary;
+  const nextExtracted =
+    typeof updates.extracted_text === 'string'
+      ? updates.extracted_text.trim().slice(0, 8000)
+      : existing.extracted_text;
+  const nextTagsJson =
+    updates.tags !== undefined
+      ? JSON.stringify(normalizeTagsArray(updates.tags))
+      : existing.tags_json;
+  const nextMerchant =
+    typeof updates.merchant_or_entity === 'string'
+      ? updates.merchant_or_entity.trim().slice(0, 140)
+      : existing.merchant_or_entity;
+  const nextAmount =
+    typeof updates.amount_text === 'string'
+      ? updates.amount_text.trim().slice(0, 60)
+      : existing.amount_text;
+  const nextDocDate =
+    updates.document_date !== undefined
+      ? updates.document_date
+        ? String(updates.document_date).trim().slice(0, 32)
+        : null
+      : existing.document_date;
+  const nextPinned =
+    updates.is_pinned !== undefined ? (updates.is_pinned ? 1 : 0) : existing.is_pinned;
+  const nextTaggedBy =
+    updates.tagged_by && VALID_VAULT_TAGGED_BY.has(updates.tagged_by)
+      ? updates.tagged_by
+      : existing.tagged_by;
+
+  db.prepare(
+    `UPDATE vault_items
+     SET category = ?, title = ?, summary = ?, extracted_text = ?, tags_json = ?,
+         merchant_or_entity = ?, amount_text = ?, document_date = ?, is_pinned = ?,
+         tagged_by = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    nextCategory,
+    nextTitle,
+    nextSummary,
+    nextExtracted,
+    nextTagsJson,
+    nextMerchant,
+    nextAmount,
+    nextDocDate,
+    nextPinned,
+    nextTaggedBy,
+    nowIso,
+    id
+  );
+
+  const saved = db
+    .prepare('SELECT * FROM vault_items WHERE id = ?')
+    .get(id) as unknown as RawVaultItemRow;
+  syncVaultFtsRow(db, saved);
+  return mapVaultRow(saved);
+}
+
+export function deleteVaultItemDb(id: string): boolean {
+  const db = getDb();
+  db.prepare('DELETE FROM vault_items_fts WHERE vault_id = ?').run(id);
+  const res = db.prepare('DELETE FROM vault_items WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export function searchVaultFtsTokens(tokens: string[], limit = 60): Set<string> {
+  const db = getDb();
+  const safeTokens = tokens
+    .map((t) => t.replace(/[^\p{L}\p{N}_-]+/gu, '').trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 10);
+  if (safeTokens.length === 0) return new Set();
+
+  const ftsQuery = safeTokens.map((t) => `"${t}"*`).join(' OR ');
+  try {
+    const rows = db
+      .prepare(
+        `SELECT vault_id FROM vault_items_fts WHERE vault_items_fts MATCH ? LIMIT ?`
+      )
+      .all(ftsQuery, Math.min(120, Math.max(10, limit))) as Array<{ vault_id: string }>;
+    return new Set(rows.map((r) => r.vault_id));
+  } catch {
+    return new Set();
+  }
+}
+

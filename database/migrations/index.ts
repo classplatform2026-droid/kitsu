@@ -608,4 +608,59 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 11,
+    name: 'smart_screenshot_receipt_vault',
+    up: (db, nowIso) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS vault_items (
+          id TEXT PRIMARY KEY,
+          file_path TEXT NOT NULL UNIQUE,
+          file_name TEXT NOT NULL,
+          source_folder TEXT NOT NULL DEFAULT 'Screenshots',
+          category TEXT NOT NULL DEFAULT 'screenshot' CHECK(category IN ('screenshot', 'receipt', 'routine', 'document', 'note', 'other')),
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          extracted_text TEXT NOT NULL DEFAULT '',
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          merchant_or_entity TEXT NOT NULL DEFAULT '',
+          amount_text TEXT NOT NULL DEFAULT '',
+          document_date TEXT,
+          file_hash TEXT NOT NULL DEFAULT '',
+          mime_type TEXT NOT NULL DEFAULT 'image/png',
+          width INTEGER NOT NULL DEFAULT 0,
+          height INTEGER NOT NULL DEFAULT 0,
+          size_bytes INTEGER NOT NULL DEFAULT 0,
+          captured_at TEXT NOT NULL,
+          tagged_by TEXT NOT NULL DEFAULT 'local' CHECK(tagged_by IN ('local', 'ocr', 'gemini_vision', 'manual')),
+          is_pinned INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_vault_items_category ON vault_items(category, captured_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_vault_items_captured ON vault_items(is_pinned DESC, captured_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_vault_items_tagged_by ON vault_items(tagged_by, captured_at DESC);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS vault_items_fts USING fts5(
+          vault_id UNINDEXED,
+          title,
+          summary,
+          extracted_text,
+          tags_text,
+          merchant_or_entity,
+          file_name,
+          category
+        );
+      `);
+
+      db.prepare(`
+        INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('vault_auto_scan_enabled', 'true', ?)
+      `).run(nowIso);
+      db.prepare(`
+        INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ('vault_ai_tagging_enabled', 'true', ?)
+      `).run(nowIso);
+    },
+  },
 ];
+

@@ -58,12 +58,12 @@ import type {
 type PcTab = 'system' | 'apps' | 'files' | 'automation';
 
 const SAMPLE_COMMANDS = [
+  'আমার হয়ে বস/স্যারকে একটা ছুটির মেসেজ লিখে টাইপ করে দাও।',
   'Kitsu, Chrome চালু করো।',
   'আমার Downloads ফোল্ডার গুছিয়ে দাও।',
   'Downloads এ বড় ও অপ্রয়োজনীয় ফাইল খুঁজে দেখাও।',
   'আমার কম্পিউটারের RAM কত ব্যবহার হচ্ছে?',
   'Volume কমিয়ে দাও।',
-  'একটা Screenshot নাও।',
 ];
 
 interface StorageFindingUi {
@@ -166,6 +166,10 @@ export function PcControlPage() {
   const [typeText, setTypeText] = useState('');
   const [mouseX, setMouseX] = useState('400');
   const [mouseY, setMouseY] = useState('400');
+  const [smartPrompt, setSmartPrompt] = useState('');
+  const [smartLang, setSmartLang] = useState<'auto' | 'bangla' | 'english'>('auto');
+  const [smartTargetApp, setSmartTargetApp] = useState('');
+  const [copiedSmartDraft, setCopiedSmartDraft] = useState(false);
 
   const [history, setHistory] = useState<PcActionRecord[]>([]);
 
@@ -864,38 +868,68 @@ export function PcControlPage() {
 
         {/* Pending Confirmation Banner for MEDIUM / HIGH Risk Actions */}
         {pendingConfirm && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F5B74F]/60 bg-[#F5B74F]/10 p-3.5">
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="h-4 w-4 text-[#F5B74F] shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <div className="text-xs font-semibold text-[#E8F0FF]">
-                  অনুমতি প্রয়োজন ({pendingConfirm.riskLevel.toUpperCase()} Risk · {pendingConfirm.toolName})
+          <div className="space-y-3 rounded-xl border border-[#F5B74F]/60 bg-[#F5B74F]/10 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-[#F5B74F] shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-[#E8F0FF]">
+                    অনুমতি প্রয়োজন ({pendingConfirm.riskLevel.toUpperCase()} Risk · {pendingConfirm.toolName})
+                  </div>
+                  <p className="text-xs text-[#E8F0FF]/90">
+                    {pendingConfirm.confirmPromptBangla || pendingConfirm.bengaliResponse}
+                  </p>
                 </div>
-                <p className="text-xs text-[#E8F0FF]/90">
-                  {pendingConfirm.confirmPromptBangla || pendingConfirm.bengaliResponse}
-                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConfirmDecision(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>হ্যাঁ, করো (Approve)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleConfirmDecision(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#222630] px-3.5 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#F06D78] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5 text-[#F06D78]" />
+                  <span>বাতিল (Cancel)</span>
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleConfirmDecision(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" />
-                <span>হ্যাঁ, করো (Approve)</span>
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleConfirmDecision(false)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#222630] px-3.5 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#F06D78] cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5 text-[#F06D78]" />
-                <span>বাতিল (Cancel)</span>
-              </button>
-            </div>
+            {typeof pendingConfirm.data?.draftText === 'string' &&
+              pendingConfirm.data.draftText.trim() && (
+                <div className="rounded-lg border border-[#343B48] bg-[#161A22] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#929DAD]">
+                      Draft Preview ·{' '}
+                      {String(pendingConfirm.data?.targetWindow || 'Active App')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(
+                          String(pendingConfirm.data?.draftText || '')
+                        );
+                        setCopiedSmartDraft(true);
+                        window.setTimeout(() => setCopiedSmartDraft(false), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#343B48] bg-[#222630] px-2 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3 text-[#5BA2FF]" />
+                      <span>{copiedSmartDraft ? 'Copied' : 'Copy Draft'}</span>
+                    </button>
+                  </div>
+                  <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-[#E8F0FF]">
+                    {String(pendingConfirm.data.draftText)}
+                  </pre>
+                </div>
+              )}
           </div>
         )}
       </section>
@@ -1688,6 +1722,140 @@ export function PcControlPage() {
 
       {/* TAB 4: AUTOMATION & AUDIT HISTORY */}
       {activeTab === 'automation' && (
+        <div className="space-y-4">
+          <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                  Smart Context Typer & Quick Email / Application Writer
+                </h3>
+                <p className="text-xs text-[#929DAD]">
+                  Drafts a formal Bangla or English message/application for your active Word, Notepad, or browser chat window and types it safely after preview confirmation.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                {
+                  label: 'Leave to Boss (BN)',
+                  prompt: 'আমার হয়ে বসকে আজ অসুস্থতার জন্য একটা ছুটির মেসেজ লিখে টাইপ করে দাও',
+                  lang: 'bangla' as const,
+                },
+                {
+                  label: 'Leave Application (BN)',
+                  prompt: 'স্যারকে অসুস্থতার ছুটির দরখাস্ত লিখে টাইপ করো',
+                  lang: 'bangla' as const,
+                },
+                {
+                  label: 'Sick Leave Email (EN)',
+                  prompt: 'Write a formal sick leave email to my manager and type it',
+                  lang: 'english' as const,
+                },
+                {
+                  label: 'Delay Apology',
+                  prompt: 'মিটিংয়ে সামান্য দেরি হবে জানিয়ে বসকে একটা ভদ্র মেসেজ লিখে দাও',
+                  lang: 'auto' as const,
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => {
+                    setSmartPrompt(preset.prompt);
+                    setSmartLang(preset.lang);
+                  }}
+                  className="rounded-lg border border-[#343B48] bg-[#191D25] px-2.5 py-1 text-[11px] text-[#929DAD] hover:border-[#368BFF] hover:text-[#E8F0FF] cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!smartPrompt.trim()) return;
+                void runDirectTool('SMART_CONTEXT_TYPE', {
+                  topic: smartPrompt.trim(),
+                  language: smartLang,
+                  targetApp: smartTargetApp,
+                });
+              }}
+              className="grid grid-cols-1 gap-2.5 md:grid-cols-12"
+            >
+              <input
+                type="text"
+                value={smartPrompt}
+                onChange={(e) => setSmartPrompt(e.target.value)}
+                placeholder='e.g. আমার হয়ে বসকে একটা ছুটির মেসেজ লিখে টাইপ করে দাও'
+                className="md:col-span-6 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              />
+              <select
+                value={smartLang}
+                onChange={(e) =>
+                  setSmartLang(e.target.value as 'auto' | 'bangla' | 'english')
+                }
+                aria-label="Draft language"
+                className="md:col-span-2 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              >
+                <option value="auto">Auto Lang</option>
+                <option value="bangla">বাংলা</option>
+                <option value="english">English</option>
+              </select>
+              <select
+                value={smartTargetApp}
+                onChange={(e) => setSmartTargetApp(e.target.value)}
+                aria-label="Target application"
+                className="md:col-span-2 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              >
+                <option value="">Active Window</option>
+                <option value="word">Word</option>
+                <option value="notepad">Notepad</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="gmail">Gmail / Email</option>
+                <option value="chrome">Chrome Chat</option>
+              </select>
+              <button
+                type="submit"
+                disabled={busy || !smartPrompt.trim() || emergencyActive}
+                className="md:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Draft & Type</span>
+              </button>
+            </form>
+
+            {lastResult?.toolName === 'SMART_CONTEXT_TYPE' &&
+              typeof lastResult.data?.draftText === 'string' &&
+              lastResult.data.draftText.trim() && (
+                <div className="rounded-lg border border-[#343B48] bg-[#161A22] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#929DAD]">
+                      Latest Draft · {String(lastResult.data.targetWindow || 'Active App')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(
+                          String(lastResult.data?.draftText || '')
+                        );
+                        setCopiedSmartDraft(true);
+                        window.setTimeout(() => setCopiedSmartDraft(false), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#343B48] bg-[#222630] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3 text-[#5BA2FF]" />
+                      <span>{copiedSmartDraft ? 'Copied' : 'Copy Draft'}</span>
+                    </button>
+                  </div>
+                  <pre className="max-h-52 overflow-y-auto whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-[#E8F0FF]">
+                    {String(lastResult.data.draftText)}
+                  </pre>
+                </div>
+              )}
+          </section>
+
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <section className="lg:col-span-5 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-4">
             <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
@@ -1820,6 +1988,7 @@ export function PcControlPage() {
               )}
             </div>
           </section>
+        </div>
         </div>
       )}
     </div>
