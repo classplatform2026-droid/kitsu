@@ -423,6 +423,9 @@ export interface CharacterPreferences {
   floating_enabled: number;
   floating_x: number;
   floating_y: number;
+  window_sitting_enabled: number;
+  cursor_play_enabled: number;
+  audio_vibe_sync_enabled: number;
   updated_at: string;
 }
 
@@ -825,4 +828,32 @@ export interface LiveNewsResult {
 export type LiveInfoPayload =
   | { kind: 'weather'; weather: LiveWeatherResult }
   | { kind: 'news'; news: LiveNewsResult };
+
+export interface DroppedTrashCandidate {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+  sizeFormatted: string;
+  allowed: boolean;
+  reasonBangla?: string;
+}
+
+export interface DroppedTrashInspectResponse {
+  ok: boolean;
+  items: DroppedTrashCandidate[];
+  allowedCount: number;
+  blockedCount: number;
+  error?: string;
+}
+
+export interface DroppedTrashRecycleResponse {
+  ok: boolean;
+  recycledCount: number;
+  failedCount: number;
+  recycledItems: Array<{ name: string; recycledPath: string }>;
+  errors: Array<{ path: string; reason: string }>;
+  bengaliResponse: string;
+  error?: string;
+}
 

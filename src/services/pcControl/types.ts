@@ -22,6 +22,15 @@ export interface PcToolDefinition {
   description: string;
   riskLevel: PcRiskLevel;
   confirmPromptBangla?: (params: Record<string, unknown>) => string;
+  prepareConfirmation?: (
+    params: Record<string, unknown>,
+    ctx: PcToolContext
+  ) => {
+    ok: boolean;
+    promptBangla?: string;
+    previewData?: Record<string, unknown>;
+    errorBangla?: string;
+  };
   validate: (params: Record<string, unknown>) => {
     valid: boolean;
     normalized: Record<string, unknown>;

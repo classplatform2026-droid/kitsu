@@ -51,6 +51,7 @@ import {
   listStickyNotes,
   listTasks,
   recordMemoryAudit,
+  recordPcAction,
   recordTokenUsage,
   renameConversation,
   reorderProviders,
@@ -113,9 +114,14 @@ import {
 import { generateNextStoryRpgStep } from './src/services/games/storyRpgAiServer.ts';
 import { fetchLiveNews, fetchLiveWeather } from './src/services/info/liveWeatherNewsService.ts';
 import {
+  isEmergencyStopped,
   resetEmergencyStop,
   triggerEmergencyStop,
 } from './src/services/pcControl/securityEngine.ts';
+import {
+  inspectDroppedFilesForRecycleBin,
+  recycleDroppedFilesSafely,
+} from './src/services/pcControl/fileController.ts';
 import {
   controlSystemVolume,
   getSystemSnapshot,
@@ -658,12 +664,20 @@ export async function startServer(options?: {
       return;
     }
 
-    const resolvedCategory = typeof category === 'string' ? category : 'user_approved';
+    const resolvedCategory =
+      typeof category === 'string' && category.trim() ? category.trim() : 'user_approved';
     if (!VALID_MEMORY_CATEGORIES.has(resolvedCategory)) {
       res.status(400).json({ error: 'Invalid memory category.' });
       return;
     }
-    if (memory_type !== undefined && (typeof memory_type !== 'string' || !VALID_MEMORY_LAYERS.has(memory_type))) {
+    const rawMemoryType =
+      typeof memory_type === 'string' && memory_type.trim() ? memory_type.trim() : undefined;
+    if (
+      memory_type !== undefined &&
+      memory_type !== null &&
+      !(typeof memory_type === 'string' && memory_type.trim() === '') &&
+      (!rawMemoryType || !VALID_MEMORY_LAYERS.has(rawMemoryType))
+    ) {
       res.status(400).json({ error: 'Invalid memory layer.' });
       return;
     }
@@ -681,7 +695,7 @@ export async function startServer(options?: {
     }
 
     const resolvedLayer =
-      (typeof memory_type === 'string' ? memory_type : undefined) ??
+      rawMemoryType ??
       inferMemoryLayerFromCategory(resolvedCategory as Parameters<typeof createMemory>[0]['category']);
     const scopePerm = isMemoryScopeAllowed(resolvedLayer);
     if (!scopePerm.allowed) {
@@ -711,36 +725,55 @@ export async function startServer(options?: {
       }
     }
 
-    if (merge_slot === true && !isSensitive) {
-      const merged = ingestAiSuggestedMemory({
-        suggested: {
-          title: title.trim(),
-          category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
-          content: content.trim(),
-        },
-        conversationId: typeof source_conversation_id === 'string' ? source_conversation_id : '',
-      });
-      if (merged.saved && merged.item) {
-        res.status(201).json({ memory: merged.item });
-        return;
+    try {
+      if (merge_slot === true && !isSensitive) {
+        const merged = ingestAiSuggestedMemory({
+          suggested: {
+            title: title.trim(),
+            category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
+            content: content.trim(),
+          },
+          conversationId: typeof source_conversation_id === 'string' ? source_conversation_id : '',
+        });
+        if (merged.saved && merged.item) {
+          res.status(201).json({ memory: merged.item });
+          return;
+        }
       }
-    }
 
-    const memory = createMemory({
-      category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
-      memory_type: resolvedLayer as Parameters<typeof createMemory>[0]['memory_type'],
-      title,
-      content,
-      tags: typeof tags === 'string' ? tags : '',
-      importance: typeof importance === 'number' && Number.isFinite(importance) ? importance : undefined,
-      topic: typeof topic === 'string' ? topic : undefined,
-      emotional_valence: typeof emotional_valence === 'string' ? emotional_valence : undefined,
-      is_sensitive: isSensitive,
-      consent_status: consentStatus,
-      isEnabled: is_enabled !== 0 && is_enabled !== false,
-      sourceConversationId: typeof source_conversation_id === 'string' ? source_conversation_id : null,
-    });
-    res.status(201).json({ memory });
+      const parsedImportance =
+        typeof importance === 'number'
+          ? importance
+          : typeof importance === 'string' && importance.trim()
+            ? Number(importance)
+            : undefined;
+
+      const memory = createMemory({
+        category: resolvedCategory as Parameters<typeof createMemory>[0]['category'],
+        memory_type: resolvedLayer as Parameters<typeof createMemory>[0]['memory_type'],
+        title,
+        content,
+        tags: typeof tags === 'string' ? tags : '',
+        importance:
+          typeof parsedImportance === 'number' && Number.isFinite(parsedImportance)
+            ? parsedImportance
+            : undefined,
+        topic: typeof topic === 'string' ? topic : undefined,
+        emotional_valence: typeof emotional_valence === 'string' ? emotional_valence : undefined,
+        is_sensitive: isSensitive,
+        consent_status: consentStatus,
+        isEnabled: is_enabled !== 0 && is_enabled !== false,
+        sourceConversationId:
+          typeof source_conversation_id === 'string' && source_conversation_id.trim()
+            ? source_conversation_id.trim()
+            : null,
+      });
+      res.status(201).json({ memory });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to create memory.',
+      });
+    }
   });
 
   app.get('/api/memories/diagnostics', (_req, res) => {
@@ -911,12 +944,18 @@ export async function startServer(options?: {
     if (typeof body.is_enabled === 'number') safeUpdates.is_enabled = body.is_enabled ? 1 : 0;
     else if (typeof body.is_enabled === 'boolean') safeUpdates.is_enabled = body.is_enabled ? 1 : 0;
 
-    const updated = updateMemory(req.params.id, safeUpdates);
-    if (!updated) {
-      res.status(404).json({ error: 'Memory not found.' });
-      return;
+    try {
+      const updated = updateMemory(req.params.id, safeUpdates);
+      if (!updated) {
+        res.status(404).json({ error: 'Memory not found.' });
+        return;
+      }
+      res.json({ memory: updated });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to update memory.',
+      });
     }
-    res.json({ memory: updated });
   });
 
   app.delete('/api/memories/:id', (req, res) => {
@@ -1022,7 +1061,45 @@ export async function startServer(options?: {
   });
 
   app.patch('/api/character', (req, res) => {
-    const preferences = updateCharacterPreferences(req.body || {});
+    const raw = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const sanitized: Record<string, number> = {};
+    const toggleKeys = [
+      'idle_breathing',
+      'gentle_floating',
+      'blinking',
+      'tail_wagging',
+      'ear_movement',
+      'head_tilting',
+      'floating_enabled',
+      'window_sitting_enabled',
+      'cursor_play_enabled',
+      'audio_vibe_sync_enabled',
+    ] as const;
+
+    for (const k of toggleKeys) {
+      if (typeof raw[k] === 'number' && Number.isFinite(raw[k])) {
+        sanitized[k] = raw[k] ? 1 : 0;
+      } else if (typeof raw[k] === 'boolean') {
+        sanitized[k] = raw[k] ? 1 : 0;
+      }
+    }
+    if (typeof raw.character_size === 'number' && Number.isFinite(raw.character_size)) {
+      sanitized.character_size = Math.max(0.5, Math.min(2.0, raw.character_size));
+    }
+    if (typeof raw.floating_size === 'number' && Number.isFinite(raw.floating_size)) {
+      sanitized.floating_size = Math.max(80, Math.min(340, Math.round(raw.floating_size)));
+    }
+    if (typeof raw.animation_speed === 'number' && Number.isFinite(raw.animation_speed)) {
+      sanitized.animation_speed = Math.max(0.3, Math.min(3.0, raw.animation_speed));
+    }
+    if (typeof raw.floating_x === 'number' && Number.isFinite(raw.floating_x)) {
+      sanitized.floating_x = Math.max(-4000, Math.min(8000, Math.round(raw.floating_x)));
+    }
+    if (typeof raw.floating_y === 'number' && Number.isFinite(raw.floating_y)) {
+      sanitized.floating_y = Math.max(-4000, Math.min(8000, Math.round(raw.floating_y)));
+    }
+
+    const preferences = updateCharacterPreferences(sanitized);
     res.json({ preferences });
   });
 
@@ -1899,6 +1976,110 @@ export async function startServer(options?: {
       res.sendFile(safePath);
     } catch {
       res.status(400).json({ error: 'Invalid screenshot filename.' });
+    }
+  });
+
+  app.post('/api/pc/desk-trash/inspect', (req, res) => {
+    try {
+      const currentSettings = getSettings();
+      if (currentSettings.pc_control?.enabled === false) {
+        res.status(403).json({
+          ok: false,
+          items: [],
+          allowedCount: 0,
+          blockedCount: 0,
+          error: 'Windows PC Control is disabled in Settings.',
+        });
+        return;
+      }
+      if (isEmergencyStopped()) {
+        res.status(403).json({
+          ok: false,
+          items: [],
+          allowedCount: 0,
+          blockedCount: 0,
+          error: 'Emergency Stop চালু আছে—ফাইল অপারেশন আপাতত বন্ধ।',
+        });
+        return;
+      }
+      const inspected = inspectDroppedFilesForRecycleBin({
+        paths: req.body?.paths,
+        approvedFolders: currentSettings.approved_folders,
+      });
+      res.json(inspected);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        items: [],
+        allowedCount: 0,
+        blockedCount: 0,
+        error: err instanceof Error ? err.message : 'Failed to inspect dropped files.',
+      });
+    }
+  });
+
+  app.post('/api/pc/desk-trash/recycle', async (req, res) => {
+    try {
+      const currentSettings = getSettings();
+      if (currentSettings.pc_control?.enabled === false) {
+        res.status(403).json({
+          ok: false,
+          recycledCount: 0,
+          failedCount: 0,
+          recycledItems: [],
+          errors: [],
+          bengaliResponse: 'Settings থেকে PC Control চালু করো।',
+          error: 'Windows PC Control is disabled in Settings.',
+        });
+        return;
+      }
+      if (isEmergencyStopped()) {
+        res.status(403).json({
+          ok: false,
+          recycledCount: 0,
+          failedCount: 0,
+          recycledItems: [],
+          errors: [],
+          bengaliResponse: 'Emergency Stop চালু আছে—ফাইল Recycle Bin-এ পাঠানো যায়নি।',
+          error: 'Emergency Stop is active.',
+        });
+        return;
+      }
+
+      const result = await recycleDroppedFilesSafely({
+        paths: req.body?.paths,
+        approvedFolders: currentSettings.approved_folders,
+      });
+
+      recordPcAction({
+        toolName: 'DESK_FOX_RECYCLE_DROP',
+        intent: 'DELETE_FILE',
+        riskLevel: 'high',
+        parameters: {
+          count: Array.isArray(req.body?.paths) ? req.body.paths.length : 0,
+          names: result.recycledItems.map((i) => i.name),
+        },
+        status: result.ok ? 'confirmed' : 'failed',
+        confirmationState: result.ok ? 'approved' : 'denied',
+        resultSummary: result.ok
+          ? `Sent ${result.recycledCount} dropped item(s) to Recycle Bin`
+          : result.errors[0]?.reason || 'Blocked or failed dropped file recycle',
+        errorMessage: result.errors[0]?.reason || '',
+        bengaliResponse: result.bengaliResponse,
+        source: 'ui',
+      });
+
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        recycledCount: 0,
+        failedCount: 0,
+        recycledItems: [],
+        errors: [],
+        bengaliResponse: 'ফাইলটি Recycle Bin-এ পাঠানো যায়নি।',
+        error: err instanceof Error ? err.message : 'Recycle failed.',
+      });
     }
   });
 

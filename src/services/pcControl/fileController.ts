@@ -45,13 +45,24 @@ export function resolveSafeFolderOrPath(
 
   if (FOLDER_ALIASES[aliasKey]) {
     candidate = path.join(home, FOLDER_ALIASES[aliasKey]);
+  } else if (/^(?:approved(?:\s+folder)?|অনুমোদিত(?:\s+ফোল্ডার)?)$/i.test(cleaned)) {
+    const firstApproved = approvedFolders.find((f) => f && f.trim());
+    candidate = firstApproved ? firstApproved.trim() : path.join(home, 'Downloads');
   } else if (!path.isAbsolute(cleaned)) {
-    // Check if relative to user roots
-    const roots = getAllowedUserRoots(approvedFolders);
-    const firstExisting = roots
-      .map((r) => path.resolve(r, cleaned))
-      .find((p) => fs.existsSync(p));
-    candidate = firstExisting || path.resolve(roots[0] || home, cleaned);
+    // Check if matches an approved custom folder by basename first
+    const matchedApproved = approvedFolders.find(
+      (f) => f && path.basename(path.resolve(f.trim())).toLowerCase() === aliasKey
+    );
+    if (matchedApproved) {
+      candidate = path.resolve(matchedApproved.trim());
+    } else {
+      // Check if relative to user roots
+      const roots = getAllowedUserRoots(approvedFolders);
+      const firstExisting = roots
+        .map((r) => path.resolve(r, cleaned))
+        .find((p) => fs.existsSync(p));
+      candidate = firstExisting || path.resolve(roots[0] || home, cleaned);
+    }
   }
 
   const resolved = path.resolve(candidate);
@@ -72,6 +83,16 @@ export function resolveSafeFolderOrPath(
   }
 
   return { ok: true, resolvedPath: resolved };
+}
+
+function isRealPathWithinRoot(targetPath: string, rootPath: string): boolean {
+  try {
+    const realRoot = fs.realpathSync(rootPath);
+    const realTarget = fs.realpathSync(targetPath);
+    return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
+  } catch {
+    return false;
+  }
 }
 
 export function searchFilesAndFolders(params: {
@@ -117,9 +138,11 @@ export function searchFilesAndFolders(params: {
 
       for (const entry of entries) {
         if (results.length >= maxResults) break;
+        if (entry.isSymbolicLink()) continue;
         const fullPath = path.resolve(current.dir, entry.name);
         if (isSensitivePath(fullPath)) continue;
         if (!fullPath.startsWith(root + path.sep) && fullPath !== root) continue;
+        if (!isRealPathWithinRoot(fullPath, root)) continue;
 
         const lowerName = entry.name.toLowerCase();
         const matchesQuery = !q || lowerName.includes(q);
@@ -315,71 +338,558 @@ export function copyOrMoveSafeFile(params: {
   return { ok: true, destPath: finalDest };
 }
 
-const ORGANIZE_MAP: Record<string, string> = {
+export const ORGANIZE_MAP: Record<string, string> = {
+  // Images (ছবি)
   '.png': 'Images',
   '.jpg': 'Images',
   '.jpeg': 'Images',
   '.webp': 'Images',
   '.gif': 'Images',
   '.svg': 'Images',
-  '.pdf': 'Documents',
+  '.heic': 'Images',
+  '.heif': 'Images',
+  '.avif': 'Images',
+  '.bmp': 'Images',
+  '.ico': 'Images',
+  '.tiff': 'Images',
+  // PDFs (পিডিএফ)
+  '.pdf': 'PDFs',
+  // Videos (ভিডিও)
+  '.mp4': 'Videos',
+  '.mkv': 'Videos',
+  '.mov': 'Videos',
+  '.webm': 'Videos',
+  '.avi': 'Videos',
+  '.wmv': 'Videos',
+  '.flv': 'Videos',
+  '.m4v': 'Videos',
+  '.3gp': 'Videos',
+  // Software / Installers (সফটওয়্যার)
+  '.exe': 'Software',
+  '.msi': 'Software',
+  '.msix': 'Software',
+  '.msixbundle': 'Software',
+  '.dmg': 'Software',
+  '.pkg': 'Software',
+  '.deb': 'Software',
+  '.rpm': 'Software',
+  '.appimage': 'Software',
+  '.apk': 'Software',
+  '.apkm': 'Software',
+  '.xapk': 'Software',
+  '.bat': 'Software',
+  '.cmd': 'Software',
+  // Documents (ডকুমেন্টস)
   '.doc': 'Documents',
   '.docx': 'Documents',
   '.txt': 'Documents',
   '.md': 'Documents',
+  '.rtf': 'Documents',
+  '.odt': 'Documents',
   '.xlsx': 'Documents',
+  '.xls': 'Documents',
   '.csv': 'Documents',
+  '.pptx': 'Documents',
+  '.ppt': 'Documents',
+  '.epub': 'Documents',
+  // Audio (অডিও)
   '.mp3': 'Audio',
   '.wav': 'Audio',
   '.flac': 'Audio',
-  '.mp4': 'Videos',
-  '.mkv': 'Videos',
-  '.mov': 'Videos',
+  '.aac': 'Audio',
+  '.ogg': 'Audio',
+  '.m4a': 'Audio',
+  '.opus': 'Audio',
+  '.wma': 'Audio',
+  // Archives (আর্কাইভ)
   '.zip': 'Archives',
   '.rar': 'Archives',
   '.7z': 'Archives',
+  '.tar': 'Archives',
+  '.gz': 'Archives',
+  '.bz2': 'Archives',
+  '.xz': 'Archives',
+  '.iso': 'Archives',
+  // Code (কোড)
   '.ts': 'Code',
   '.tsx': 'Code',
   '.js': 'Code',
+  '.jsx': 'Code',
   '.py': 'Code',
   '.json': 'Code',
+  '.html': 'Code',
+  '.css': 'Code',
+  '.scss': 'Code',
+  '.sql': 'Code',
+  '.yaml': 'Code',
+  '.yml': 'Code',
+  '.xml': 'Code',
 };
+
+const PARTIAL_DOWNLOAD_EXTS = new Set([
+  '.crdownload',
+  '.part',
+  '.opdownload',
+  '.download',
+  '.!ut',
+  '.tmp',
+]);
+
+const TEMP_CLUTTER_EXTS = new Set([
+  '.tmp',
+  '.bak',
+  '.old',
+  '.crdownload',
+  '.part',
+  '.opdownload',
+  '.download',
+  '.!ut',
+  '.dmp',
+]);
+
+const TEMP_SYSTEM_FILENAMES = new Set(['thumbs.db', '.ds_store', 'desktop.ini']);
+
+const INSTALLER_CLUTTER_EXTS = new Set([
+  '.exe',
+  '.msi',
+  '.msix',
+  '.msixbundle',
+  '.dmg',
+  '.pkg',
+  '.deb',
+  '.appimage',
+  '.iso',
+]);
+
+export type ClutterReasonCode =
+  | 'large_file'
+  | 'temp_partial'
+  | 'empty_file'
+  | 'duplicate_copy'
+  | 'bulky_installer';
+
+export interface StorageFileFinding {
+  name: string;
+  fullPath: string;
+  parentDir: string;
+  relativePath: string;
+  category: string;
+  sizeBytes: number;
+  sizeFormatted: string;
+  modifiedAt: string;
+  reasonCode: ClutterReasonCode;
+  reasonLabel: string;
+  reasonBangla: string;
+}
+
+export interface FolderStorageAudit {
+  ok: boolean;
+  folderPath?: string;
+  folderName?: string;
+  totalFilesScanned: number;
+  totalSizeBytes: number;
+  totalSizeFormatted: string;
+  largeThresholdMb: number;
+  categoryBreakdown: Array<{
+    category: string;
+    count: number;
+    totalBytes: number;
+    totalSizeFormatted: string;
+  }>;
+  largeFiles: StorageFileFinding[];
+  unnecessaryFiles: StorageFileFinding[];
+  reclaimableBytes: number;
+  reclaimableFormatted: string;
+  errorBangla?: string;
+}
+
+export function formatBytesReadable(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  const gb = mb / 1024;
+  return `${gb.toFixed(2)} GB`;
+}
+
+function classifyOrganizeCategory(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  return ORGANIZE_MAP[ext] || 'Others';
+}
+
+function detectUnnecessaryClutter(
+  filename: string,
+  ext: string,
+  sizeBytes: number
+): { code: ClutterReasonCode; label: string; bangla: string } | null {
+  const lower = filename.toLowerCase();
+  if (TEMP_CLUTTER_EXTS.has(ext) || TEMP_SYSTEM_FILENAMES.has(lower) || lower.startsWith('~$')) {
+    return {
+      code: 'temp_partial',
+      label: 'Temp / Incomplete File',
+      bangla: 'অস্থায়ী বা অসম্পূর্ণ ফাইল',
+    };
+  }
+  if (ext === '.log' && sizeBytes >= 1024 * 1024) {
+    return {
+      code: 'temp_partial',
+      label: 'Large Log File',
+      bangla: 'অপ্রয়োজনীয় বড় লগ ফাইল',
+    };
+  }
+  if (sizeBytes === 0) {
+    return {
+      code: 'empty_file',
+      label: 'Empty (0-byte) File',
+      bangla: 'খালি ফাইল (0 byte)',
+    };
+  }
+  const stem = ext ? filename.slice(0, -ext.length) : filename;
+  if (/\(\d+\)$/.test(stem) || /\s-\sCopy(?:\s*\(\d+\))?$/i.test(stem) || /\s-\sকপি$/i.test(stem)) {
+    return {
+      code: 'duplicate_copy',
+      label: 'Duplicate Copy',
+      bangla: 'ডুপ্লিকেট কপি ফাইল',
+    };
+  }
+  if (INSTALLER_CLUTTER_EXTS.has(ext) && sizeBytes >= 10 * 1024 * 1024) {
+    return {
+      code: 'bulky_installer',
+      label: 'Large Installer / Disk Image',
+      bangla: 'বড় সফটওয়্যার ইনস্টলার / ইমেজ',
+    };
+  }
+  return null;
+}
+
+export function auditSafeFolderStorage(params: {
+  folder: string;
+  approvedFolders: string[];
+  largeThresholdMb?: number;
+  maxFiles?: number;
+}): FolderStorageAudit {
+  const dir = resolveSafeFolderOrPath(params.folder, params.approvedFolders);
+  if (!dir.ok || !dir.resolvedPath) {
+    return {
+      ok: false,
+      totalFilesScanned: 0,
+      totalSizeBytes: 0,
+      totalSizeFormatted: '0 B',
+      largeThresholdMb: params.largeThresholdMb ?? 50,
+      categoryBreakdown: [],
+      largeFiles: [],
+      unnecessaryFiles: [],
+      reclaimableBytes: 0,
+      reclaimableFormatted: '0 B',
+      errorBangla: dir.errorBangla,
+    };
+  }
+  if (!fs.existsSync(dir.resolvedPath) || !fs.statSync(dir.resolvedPath).isDirectory()) {
+    return {
+      ok: false,
+      totalFilesScanned: 0,
+      totalSizeBytes: 0,
+      totalSizeFormatted: '0 B',
+      largeThresholdMb: params.largeThresholdMb ?? 50,
+      categoryBreakdown: [],
+      largeFiles: [],
+      unnecessaryFiles: [],
+      reclaimableBytes: 0,
+      reclaimableFormatted: '0 B',
+      errorBangla: 'ফোল্ডারটি খুঁজে পাওয়া যায়নি।',
+    };
+  }
+
+  const rootDir = dir.resolvedPath;
+  const largeThresholdMb =
+    typeof params.largeThresholdMb === 'number' && Number.isFinite(params.largeThresholdMb)
+      ? Math.max(1, params.largeThresholdMb)
+      : 50;
+  const largeThresholdBytes = largeThresholdMb * 1024 * 1024;
+  const maxFiles = Math.min(2500, Math.max(50, params.maxFiles ?? 1500));
+
+  const categoryTotals = new Map<string, { count: number; totalBytes: number }>();
+  const largeFiles: StorageFileFinding[] = [];
+  const unnecessaryFiles: StorageFileFinding[] = [];
+  const reclaimablePaths = new Set<string>();
+
+  let totalFilesScanned = 0;
+  let totalSizeBytes = 0;
+  let reclaimableBytes = 0;
+
+  const queue: Array<{ dirPath: string; depth: number }> = [{ dirPath: rootDir, depth: 0 }];
+
+  while (queue.length > 0 && totalFilesScanned < maxFiles) {
+    const current = queue.shift()!;
+    if (current.depth > 3) continue;
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current.dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (totalFilesScanned >= maxFiles) break;
+      if (entry.isSymbolicLink()) continue;
+
+      const fullPath = path.resolve(current.dirPath, entry.name);
+      if (!fullPath.startsWith(rootDir + path.sep) && fullPath !== rootDir) continue;
+      if (isSensitivePath(fullPath) || !isRealPathWithinRoot(fullPath, rootDir)) continue;
+
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith('.') && entry.name !== 'node_modules') {
+          queue.push({ dirPath: fullPath, depth: current.depth + 1 });
+        }
+        continue;
+      }
+
+      if (!entry.isFile()) continue;
+
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(fullPath);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+
+      totalFilesScanned++;
+      totalSizeBytes += st.size;
+
+      const ext = path.extname(entry.name).toLowerCase();
+      const category = classifyOrganizeCategory(entry.name);
+      const bucketStat = categoryTotals.get(category) ?? { count: 0, totalBytes: 0 };
+      bucketStat.count += 1;
+      bucketStat.totalBytes += st.size;
+      categoryTotals.set(category, bucketStat);
+
+      const relPath = path.relative(rootDir, fullPath);
+      const modifiedAt = st.mtime.toISOString();
+
+      if (st.size >= largeThresholdBytes) {
+        largeFiles.push({
+          name: entry.name,
+          fullPath,
+          parentDir: path.dirname(fullPath),
+          relativePath: relPath,
+          category,
+          sizeBytes: st.size,
+          sizeFormatted: formatBytesReadable(st.size),
+          modifiedAt,
+          reasonCode: 'large_file',
+          reasonLabel: `Large File (>= ${largeThresholdMb} MB)`,
+          reasonBangla: `বড় ফাইল (${formatBytesReadable(st.size)})`,
+        });
+      }
+
+      const clutter = detectUnnecessaryClutter(entry.name, ext, st.size);
+      if (clutter) {
+        unnecessaryFiles.push({
+          name: entry.name,
+          fullPath,
+          parentDir: path.dirname(fullPath),
+          relativePath: relPath,
+          category,
+          sizeBytes: st.size,
+          sizeFormatted: formatBytesReadable(st.size),
+          modifiedAt,
+          reasonCode: clutter.code,
+          reasonLabel: clutter.label,
+          reasonBangla: clutter.bangla,
+        });
+        if (!reclaimablePaths.has(fullPath)) {
+          reclaimablePaths.add(fullPath);
+          reclaimableBytes += st.size;
+        }
+      }
+    }
+  }
+
+  for (const lf of largeFiles) {
+    if (!reclaimablePaths.has(lf.fullPath)) {
+      reclaimablePaths.add(lf.fullPath);
+      reclaimableBytes += lf.sizeBytes;
+    }
+  }
+
+  largeFiles.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  unnecessaryFiles.sort((a, b) => b.sizeBytes - a.sizeBytes);
+
+  const categoryBreakdown = Array.from(categoryTotals.entries())
+    .map(([category, info]) => ({
+      category,
+      count: info.count,
+      totalBytes: info.totalBytes,
+      totalSizeFormatted: formatBytesReadable(info.totalBytes),
+    }))
+    .sort((a, b) => b.totalBytes - a.totalBytes || b.count - a.count);
+
+  return {
+    ok: true,
+    folderPath: rootDir,
+    folderName: path.basename(rootDir),
+    totalFilesScanned,
+    totalSizeBytes,
+    totalSizeFormatted: formatBytesReadable(totalSizeBytes),
+    largeThresholdMb,
+    categoryBreakdown,
+    largeFiles: largeFiles.slice(0, 25),
+    unnecessaryFiles: unnecessaryFiles.slice(0, 40),
+    reclaimableBytes,
+    reclaimableFormatted: formatBytesReadable(reclaimableBytes),
+  };
+}
 
 export function organizeSafeFolder(params: {
   folder: string;
   approvedFolders: string[];
-}): { ok: boolean; movedCount: number; summary: string[]; errorBangla?: string } {
+  dryRun?: boolean;
+  largeThresholdMb?: number;
+}): {
+  ok: boolean;
+  folderPath?: string;
+  movedCount: number;
+  skippedCount: number;
+  skippedPartialCount: number;
+  categoryCounts: Record<string, number>;
+  summary: string[];
+  movedItems: Array<{
+    name: string;
+    category: string;
+    sizeBytes: number;
+    fromPath: string;
+    toPath: string;
+  }>;
+  audit?: FolderStorageAudit;
+  errorBangla?: string;
+} {
   const dir = resolveSafeFolderOrPath(params.folder, params.approvedFolders);
   if (!dir.ok || !dir.resolvedPath) {
-    return { ok: false, movedCount: 0, summary: [], errorBangla: dir.errorBangla };
+    return {
+      ok: false,
+      movedCount: 0,
+      skippedCount: 0,
+      skippedPartialCount: 0,
+      categoryCounts: {},
+      summary: [],
+      movedItems: [],
+      errorBangla: dir.errorBangla,
+    };
   }
   if (!fs.existsSync(dir.resolvedPath) || !fs.statSync(dir.resolvedPath).isDirectory()) {
-    return { ok: false, movedCount: 0, summary: [], errorBangla: 'ফোল্ডারটি খুঁজে পাওয়া যায়নি।' };
+    return {
+      ok: false,
+      movedCount: 0,
+      skippedCount: 0,
+      skippedPartialCount: 0,
+      categoryCounts: {},
+      summary: [],
+      movedItems: [],
+      errorBangla: 'ফোল্ডারটি খুঁজে পাওয়া যায়নি।',
+    };
   }
 
-  const entries = fs.readdirSync(dir.resolvedPath, { withFileTypes: true });
+  const rootDir = dir.resolvedPath;
+  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
   let movedCount = 0;
+  let skippedCount = 0;
+  let skippedPartialCount = 0;
+  const categoryCounts: Record<string, number> = {};
   const summary: string[] = [];
+  const movedItems: Array<{
+    name: string;
+    category: string;
+    sizeBytes: number;
+    fromPath: string;
+    toPath: string;
+  }> = [];
 
   for (const entry of entries) {
-    if (!entry.isFile() || entry.name.startsWith('.')) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    const bucket = ORGANIZE_MAP[ext] || 'Others';
-    const srcPath = path.resolve(dir.resolvedPath, entry.name);
-    if (isSensitivePath(srcPath)) continue;
+    if (entry.isSymbolicLink() || !entry.isFile() || entry.name.startsWith('.')) continue;
 
-    const bucketDir = path.resolve(dir.resolvedPath, bucket);
-    if (!fs.existsSync(bucketDir)) {
-      fs.mkdirSync(bucketDir);
+    const ext = path.extname(entry.name).toLowerCase();
+    if (PARTIAL_DOWNLOAD_EXTS.has(ext) || TEMP_SYSTEM_FILENAMES.has(entry.name.toLowerCase())) {
+      skippedPartialCount++;
+      continue;
     }
+
+    const srcPath = path.resolve(rootDir, entry.name);
+    if (
+      !srcPath.startsWith(rootDir + path.sep) ||
+      isSensitivePath(srcPath) ||
+      !isRealPathWithinRoot(srcPath, rootDir)
+    ) {
+      skippedCount++;
+      continue;
+    }
+
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(srcPath);
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+    } catch {
+      skippedCount++;
+      continue;
+    }
+
+    const bucket = ORGANIZE_MAP[ext] || 'Others';
+    const bucketDir = path.resolve(rootDir, bucket);
+    if (!bucketDir.startsWith(rootDir + path.sep)) {
+      skippedCount++;
+      continue;
+    }
+
     const destPath = path.resolve(bucketDir, entry.name);
-    if (fs.existsSync(destPath)) continue; // Never overwrite existing file
-    fs.renameSync(srcPath, destPath);
+    if (!destPath.startsWith(bucketDir + path.sep)) {
+      skippedCount++;
+      continue;
+    }
+
+    if (fs.existsSync(destPath)) {
+      skippedCount++;
+      continue; // Never overwrite existing file
+    }
+
+    if (!params.dryRun) {
+      if (!fs.existsSync(bucketDir)) {
+        fs.mkdirSync(bucketDir);
+      }
+      fs.renameSync(srcPath, destPath);
+    }
+
     movedCount++;
+    categoryCounts[bucket] = (categoryCounts[bucket] ?? 0) + 1;
     summary.push(`${entry.name} -> ${bucket}/`);
+    movedItems.push({
+      name: entry.name,
+      category: bucket,
+      sizeBytes: st.size,
+      fromPath: srcPath,
+      toPath: destPath,
+    });
   }
 
-  return { ok: true, movedCount, summary };
+  const audit = auditSafeFolderStorage({
+    folder: rootDir,
+    approvedFolders: params.approvedFolders,
+    largeThresholdMb: params.largeThresholdMb,
+  });
+
+  return {
+    ok: true,
+    folderPath: rootDir,
+    movedCount,
+    skippedCount,
+    skippedPartialCount,
+    categoryCounts,
+    summary,
+    movedItems,
+    audit,
+  };
 }
 
 export async function sendSafeItemToRecycleBin(params: {
@@ -428,3 +938,265 @@ Add-Type -AssemblyName Microsoft.VisualBasic
   }
   return { ok: true, recycledPath: dest };
 }
+
+export interface DroppedTrashCandidateInfo {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+  sizeFormatted: string;
+  allowed: boolean;
+  reasonBangla?: string;
+}
+
+const MAX_DROPPED_TRASH_ITEMS = 10;
+
+export function inspectDroppedFilesForRecycleBin(params: {
+  paths: unknown;
+  approvedFolders: string[];
+}): {
+  ok: boolean;
+  items: DroppedTrashCandidateInfo[];
+  allowedCount: number;
+  blockedCount: number;
+  error?: string;
+} {
+  if (!Array.isArray(params.paths) || params.paths.length === 0) {
+    return {
+      ok: false,
+      items: [],
+      allowedCount: 0,
+      blockedCount: 0,
+      error: 'কোনো বৈধ ফাইল পাওয়া যায়নি।',
+    };
+  }
+
+  const allowedRoots = getAllowedUserRoots(params.approvedFolders);
+  const seen = new Set<string>();
+  const items: DroppedTrashCandidateInfo[] = [];
+
+  for (const rawEntry of params.paths.slice(0, MAX_DROPPED_TRASH_ITEMS)) {
+    if (typeof rawEntry !== 'string') continue;
+    const raw = rawEntry.trim();
+    if (!raw || raw.includes('\0')) continue;
+
+    const fallbackName = path.basename(raw) || raw;
+    if (/[*?]/.test(raw) || !path.isAbsolute(raw)) {
+      items.push({
+        path: raw,
+        name: fallbackName,
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'নিরাপত্তার জন্য অসম্পূর্ণ বা ওয়াইল্ডকার্ড পাথ অনুমোদিত নয়।',
+      });
+      continue;
+    }
+
+    const resolved = path.resolve(raw);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+
+    if (isSensitivePath(resolved)) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'সিস্টেম বা সংবেদনশীল ফাইল Recycle Bin-এ পাঠানো যাবে না।',
+      });
+      continue;
+    }
+
+    if (!isPathWithinAllowedRoots(resolved, allowedRoots)) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'ফাইলটি অনুমোদিত ফোল্ডারের বাইরে—Settings থেকে ফোল্ডারটি অনুমোদন করো।',
+      });
+      continue;
+    }
+
+    // Never allow trashing a top-level user root directory itself (e.g. Downloads, Desktop)
+    if (allowedRoots.some((root) => path.resolve(root) === resolved)) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: true,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'মূল ইউজার ফোল্ডার সরাসরি Recycle Bin-এ পাঠানো যাবে না।',
+      });
+      continue;
+    }
+
+    if (!fs.existsSync(resolved)) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'ফাইলটি খুঁজে পাওয়া যায়নি।',
+      });
+      continue;
+    }
+
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(resolved);
+    } catch {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'ফাইলটির তথ্য পড়া যায়নি।',
+      });
+      continue;
+    }
+
+    if (st.isSymbolicLink()) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: false,
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'নিরাপত্তার জন্য সিম্বলিক লিংক ট্র্যাশ করা অনুমোদিত নয়।',
+      });
+      continue;
+    }
+
+    const matchingRoot = allowedRoots.find((root) => {
+      const r = path.resolve(root);
+      return resolved.startsWith(r + path.sep);
+    });
+    if (!matchingRoot || !isRealPathWithinRoot(resolved, matchingRoot)) {
+      items.push({
+        path: resolved,
+        name: path.basename(resolved),
+        isDirectory: st.isDirectory(),
+        sizeBytes: 0,
+        sizeFormatted: '0 B',
+        allowed: false,
+        reasonBangla: 'ফাইলের আসল পাথ অনুমোদিত ফোল্ডারের বাইরে।',
+      });
+      continue;
+    }
+
+    items.push({
+      path: resolved,
+      name: path.basename(resolved),
+      isDirectory: st.isDirectory(),
+      sizeBytes: st.isDirectory() ? 0 : st.size,
+      sizeFormatted: st.isDirectory() ? 'Folder' : formatBytesReadable(st.size),
+      allowed: true,
+    });
+  }
+
+  const allowedCount = items.filter((item) => item.allowed).length;
+  const blockedCount = items.length - allowedCount;
+
+  return {
+    ok: items.length > 0,
+    items,
+    allowedCount,
+    blockedCount,
+  };
+}
+
+export async function recycleDroppedFilesSafely(params: {
+  paths: unknown;
+  approvedFolders: string[];
+}): Promise<{
+  ok: boolean;
+  recycledCount: number;
+  failedCount: number;
+  recycledItems: Array<{ name: string; recycledPath: string }>;
+  errors: Array<{ path: string; reason: string }>;
+  bengaliResponse: string;
+}> {
+  const inspected = inspectDroppedFilesForRecycleBin({
+    paths: params.paths,
+    approvedFolders: params.approvedFolders,
+  });
+
+  if (!inspected.ok) {
+    return {
+      ok: false,
+      recycledCount: 0,
+      failedCount: 0,
+      recycledItems: [],
+      errors: [],
+      bengaliResponse: inspected.error || 'ডিলিট করার মতো বৈধ ফাইল পাওয়া যায়নি।',
+    };
+  }
+
+  const recycledItems: Array<{ name: string; recycledPath: string }> = [];
+  const errors: Array<{ path: string; reason: string }> = [];
+
+  for (const item of inspected.items) {
+    if (!item.allowed) {
+      errors.push({
+        path: item.path,
+        reason: item.reasonBangla || 'অনুমোদিত নয়।',
+      });
+      continue;
+    }
+
+    try {
+      const res = await sendSafeItemToRecycleBin({
+        targetPath: item.path,
+        approvedFolders: params.approvedFolders,
+      });
+      if (res.ok) {
+        recycledItems.push({
+          name: item.name,
+          recycledPath: res.recycledPath || item.path,
+        });
+      } else {
+        errors.push({
+          path: item.path,
+          reason: res.errorBangla || 'Recycle Bin-এ পাঠানো যায়নি।',
+        });
+      }
+    } catch (err) {
+      errors.push({
+        path: item.path,
+        reason: err instanceof Error ? err.message : 'Recycle Bin ত্রুটি।',
+      });
+    }
+  }
+
+  const recycledCount = recycledItems.length;
+  const failedCount = errors.length;
+  const bengaliResponse =
+    recycledCount > 0
+      ? recycledCount === 1
+        ? `খপ! "${recycledItems[0].name}" নিরাপদে Recycle Bin-এ পাঠিয়ে দিয়েছি~`
+        : `খপ! ${recycledCount}টি ফাইল নিরাপদে Recycle Bin-এ পাঠিয়ে দিয়েছি~`
+      : errors[0]?.reason || 'কোনো ফাইল Recycle Bin-এ পাঠানো যায়নি।';
+
+  return {
+    ok: recycledCount > 0,
+    recycledCount,
+    failedCount,
+    recycledItems,
+    errors,
+    bengaliResponse,
+  };
+}
+

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -61,6 +61,20 @@ const SCOPE_LABELS: Record<string, { name: string; desc: string }> = {
   sensitive_pii: { name: 'Sensitive PII', desc: 'Personal identifiers requiring explicit approval.' },
 };
 
+function inferLayerForCategory(category: MemoryCategory): MemoryLayerType {
+  switch (category) {
+    case 'user_preferences':
+      return 'personal';
+    case 'conversation_facts':
+      return 'episodic';
+    case 'important_instructions':
+    case 'ongoing_projects':
+    case 'user_approved':
+    default:
+      return 'long_term';
+  }
+}
+
 export function MemoryPage() {
   const { memories, settings, activeConversationId, updateAppSettings, refreshMemories } = useKitsu();
 
@@ -80,7 +94,11 @@ export function MemoryPage() {
   const [topic, setTopic] = useState('general');
   const [content, setContent] = useState('');
   const [tags, setTags] = useState('');
+  const [layerManuallySet, setLayerManuallySet] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   const [links, setLinks] = useState<MemoryLink[]>([]);
   const [events, setEvents] = useState<MemoryEvent[]>([]);
@@ -132,58 +150,110 @@ export function MemoryPage() {
   }, [tab, refreshSubViews]);
 
   const openCreateForm = () => {
+    const initialCategory: MemoryCategory =
+      categoryFilter !== 'all' ? (categoryFilter as MemoryCategory) : 'user_preferences';
+    const initialLayer: MemoryLayerType =
+      layerFilter !== 'all' ? layerFilter : inferLayerForCategory(initialCategory);
+
     setEditing(null);
     setFormError(null);
     setTitle('');
-    setCategory('user_preferences');
-    setMemoryType('personal');
+    setCategory(initialCategory);
+    setMemoryType(initialLayer);
+    setLayerManuallySet(layerFilter !== 'all');
     setImportance(7);
     setTopic('general');
     setContent('');
     setTags('');
     setShowForm(true);
+    window.setTimeout(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      titleInputRef.current?.focus();
+    }, 30);
   };
 
   const openEditForm = (item: MemoryItem) => {
     setEditing(item);
     setFormError(null);
-    setTitle(item.title);
+    setTitle(item.title || '');
     setCategory(item.category);
-    setMemoryType(item.memory_type ?? 'long_term');
+    setMemoryType(item.memory_type ?? inferLayerForCategory(item.category));
+    setLayerManuallySet(true);
     setImportance(item.importance ?? 5);
     setTopic(item.topic || 'general');
-    setContent(item.content);
-    setTags(item.tags);
+    setContent(item.content || '');
+    setTags(item.tags || '');
     setShowForm(true);
+    window.setTimeout(() => {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      titleInputRef.current?.focus();
+    }, 30);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !content.trim()) return;
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (!trimmedTitle || !trimmedContent) {
+      setFormError('Please enter both a memory title and content.');
+      return;
+    }
+
     setSaving(true);
     setFormError(null);
+    setActionNotice(null);
     try {
+      let savedMemory: MemoryItem;
       if (editing) {
-        await api.updateMemory(editing.id, {
-          title,
+        const res = await api.updateMemory(editing.id, {
+          title: trimmedTitle,
           category,
           memory_type: memoryType,
           importance,
-          topic,
-          content,
-          tags,
+          topic: topic.trim() || 'general',
+          content: trimmedContent,
+          tags: tags.trim(),
         });
+        savedMemory = res.memory;
+        setActionNotice(`Updated memory "${savedMemory.title}".`);
       } else {
-        await api.createMemory({
-          title,
+        const res = await api.createMemory({
+          title: trimmedTitle,
           category,
           memory_type: memoryType,
           importance,
-          topic,
-          content,
-          tags,
+          topic: topic.trim() || 'general',
+          content: trimmedContent,
+          tags: tags.trim(),
         });
+        savedMemory = res.memory;
+
+        // Ensure newly created memory is never hidden behind mismatched active filters
+        if (categoryFilter !== 'all' && categoryFilter !== savedMemory.category) {
+          setCategoryFilter('all');
+        }
+        const savedLayer = savedMemory.memory_type || 'long_term';
+        if (layerFilter !== 'all' && layerFilter !== savedLayer) {
+          setLayerFilter('all');
+        }
+        const q = search.trim().toLowerCase();
+        if (
+          q &&
+          !savedMemory.title.toLowerCase().includes(q) &&
+          !savedMemory.content.toLowerCase().includes(q) &&
+          !(savedMemory.tags || '').toLowerCase().includes(q) &&
+          !(savedMemory.topic || '').toLowerCase().includes(q)
+        ) {
+          setSearch('');
+        }
+
+        setActionNotice(
+          savedMemory.consent_status === 'pending'
+            ? `Saved "${savedMemory.title}" — approval required in the list below.`
+            : `Saved new memory "${savedMemory.title}".`
+        );
       }
+
       setShowForm(false);
       await refreshMemories();
       if (tab !== 'memories') await refreshSubViews();
@@ -355,9 +425,9 @@ export function MemoryPage() {
     const q = search.trim().toLowerCase();
     const matchesSearch =
       !q ||
-      m.title.toLowerCase().includes(q) ||
-      m.content.toLowerCase().includes(q) ||
-      m.tags.toLowerCase().includes(q) ||
+      (m.title || '').toLowerCase().includes(q) ||
+      (m.content || '').toLowerCase().includes(q) ||
+      (m.tags || '').toLowerCase().includes(q) ||
       (m.topic || '').toLowerCase().includes(q);
     return matchesCat && matchesLayer && matchesSearch;
   });
@@ -464,6 +534,7 @@ export function MemoryPage() {
         <div className="space-y-4">
           {showForm && (
             <form
+              ref={formRef}
               onSubmit={handleSave}
               className="space-y-4 rounded-xl border border-[#368BFF]/50 bg-[#1D222B] p-5"
             >
@@ -491,10 +562,14 @@ export function MemoryPage() {
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Title</label>
                   <input
+                    ref={titleInputRef}
                     type="text"
                     required
                     value={title}
-                    onChange={(e) => setTitle(e.target.value)}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     placeholder="e.g., Preferred Coding Language"
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   />
@@ -503,7 +578,13 @@ export function MemoryPage() {
                   <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Category</label>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as MemoryCategory)}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as MemoryCategory;
+                      setCategory(nextCat);
+                      if (!editing && !layerManuallySet) {
+                        setMemoryType(inferLayerForCategory(nextCat));
+                      }
+                    }}
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   >
                     {CATEGORIES.filter((c) => c.id !== 'all').map((c) => (
@@ -517,7 +598,10 @@ export function MemoryPage() {
                   <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Memory Layer</label>
                   <select
                     value={memoryType}
-                    onChange={(e) => setMemoryType(e.target.value as MemoryLayerType)}
+                    onChange={(e) => {
+                      setMemoryType(e.target.value as MemoryLayerType);
+                      setLayerManuallySet(true);
+                    }}
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   >
                     {LAYERS.filter((l) => l.id !== 'all').map((l) => (

@@ -583,4 +583,29 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 9,
+    name: 'desk_fox_preferences',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(character_preferences)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('window_sitting_enabled')) {
+        db.exec('ALTER TABLE character_preferences ADD COLUMN window_sitting_enabled INTEGER NOT NULL DEFAULT 1;');
+      }
+      if (!colNames.has('cursor_play_enabled')) {
+        db.exec('ALTER TABLE character_preferences ADD COLUMN cursor_play_enabled INTEGER NOT NULL DEFAULT 1;');
+      }
+    },
+  },
+  {
+    version: 10,
+    name: 'audio_vibe_sync_preference',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(character_preferences)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('audio_vibe_sync_enabled')) {
+        db.exec('ALTER TABLE character_preferences ADD COLUMN audio_vibe_sync_enabled INTEGER NOT NULL DEFAULT 1;');
+      }
+    },
+  },
 ];

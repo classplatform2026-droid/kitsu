@@ -6,6 +6,7 @@ import {
   MessageSquare,
   Monitor,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -13,16 +14,40 @@ import {
   type KitsuParticleBurst,
   type KitsuPetZone,
 } from './KitsuCharacter';
+import type { DeskTrashAnimState } from './KitsuPaws';
 import { useKitsu } from '../../store/KitsuContext';
+import {
+  createCursorPlayTrackerState,
+  stepCursorPlayTelemetry,
+  type DeskFoxTelemetry,
+} from '../../services/companion/deskFoxEngine';
 import { buildLiveContextReaction } from '../../utils/liveReactionHelper';
 import type {
   ClipboardAssistMode,
+  DroppedTrashCandidate,
   KitsuEmotion,
   ScreenAssistMode,
 } from '../../types/kitsu';
 
 interface FloatingCompanionProps {
   mode: 'overlay' | 'electron-window';
+}
+
+interface PendingTrashDropState {
+  source: 'electron' | 'web-preview';
+  items: DroppedTrashCandidate[];
+  allowedPaths: string[];
+  allowedCount: number;
+  blockedCount: number;
+  error?: string;
+}
+
+function formatPreviewFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 const MIN_FLOATING_SIZE = 80;
@@ -93,6 +118,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     companionMood,
     kitsuLore,
     recordMoodInteraction,
+    audioBeatState,
   } = useKitsu();
 
   const initialSize = clampSize(characterPrefs.floating_size || 180);
@@ -111,6 +137,16 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const [showAssistCard, setShowAssistCard] = useState(false);
   const [activeCardKind, setActiveCardKind] = useState<'screen' | 'clipboard'>('screen');
   const [copiedCardType, setCopiedCardType] = useState<'screen' | 'clipboard' | null>(null);
+  const [deskTelemetry, setDeskTelemetry] = useState<DeskFoxTelemetry | null>(null);
+  const [overlayCursorHeat, setOverlayCursorHeat] = useState(0);
+  const [overlayCuriosityTilt, setOverlayCuriosityTilt] = useState(0);
+  const [overlayPerched, setOverlayPerched] = useState(() =>
+    (characterPrefs.window_sitting_enabled ?? 1) === 1 && (characterPrefs.floating_y ?? 40) <= 36
+  );
+  const [isDragFileOver, setIsDragFileOver] = useState(false);
+  const [dragTrashState, setDragTrashState] = useState<DeskTrashAnimState>('none');
+  const [pendingTrashDrop, setPendingTrashDrop] = useState<PendingTrashDropState | null>(null);
+  const [isRecyclingTrash, setIsRecyclingTrash] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const posRef = useRef(pos);
@@ -118,6 +154,10 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const bubbleTimerRef = useRef<number | null>(null);
   const burstTimerRef = useRef<number | null>(null);
   const wheelSaveTimerRef = useRef<number | null>(null);
+  const trashAnimTimersRef = useRef<number[]>([]);
+  const dragDepthRef = useRef(0);
+  const overlayCursorTrackerRef = useRef(createCursorPlayTrackerState());
+  const lastCursorPlayBubbleAtRef = useRef(0);
   const suppressClickUntilRef = useRef(0);
   const clickTimestampsRef = useRef<number[]>([]);
   const hasShownReunionRef = useRef(false);
@@ -188,6 +228,10 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
       if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
       if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
+      for (const timer of trashAnimTimersRef.current) {
+        window.clearTimeout(timer);
+      }
+      trashAnimTimersRef.current = [];
     };
   }, []);
 
@@ -339,26 +383,145 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     return () => window.removeEventListener('click', closeMenu);
   }, []);
 
-  // Sensitive real-time cursor eye tracking across the viewport
+  // Listen to Electron Desk Fox telemetry (foreground window perch + global cursor tracking)
   useEffect(() => {
+    if (mode !== 'electron-window' || !window.kitsuDesktop?.onDeskFoxTelemetry) return;
+    return window.kitsuDesktop.onDeskFoxTelemetry((telemetry) => {
+      setDeskTelemetry(telemetry);
+    });
+  }, [mode]);
+
+  // Keep overlay perch synced with user setting
+  useEffect(() => {
+    if ((characterPrefs.window_sitting_enabled ?? 1) === 0) {
+      setOverlayPerched(false);
+    }
+  }, [characterPrefs.window_sitting_enabled]);
+
+  // Sensitive real-time cursor play & eye tracking across the viewport (web/overlay)
+  useEffect(() => {
+    if (mode !== 'overlay') return;
+    const cursorEnabled = (characterPrefs.cursor_play_enabled ?? 1) !== 0;
+
+    if (!cursorEnabled) {
+      overlayCursorTrackerRef.current = createCursorPlayTrackerState();
+      setGazeOffset({ x: 0, y: 0 });
+      setOverlayCursorHeat(0);
+      setOverlayCuriosityTilt(0);
+      return;
+    }
+
     const onGlobalPointerMove = (e: PointerEvent) => {
       const el = containerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height * 0.44;
-      const dx = e.clientX - cx;
-      const dy = e.clientY - cy;
-      const dist = Math.hypot(dx, dy) || 1;
-      const strength = Math.min(1, dist / 260);
-      setGazeOffset({
-        x: Number(((dx / dist) * 3.2 * strength).toFixed(2)),
-        y: Number(((dy / dist) * 2.4 * strength).toFixed(2)),
+
+      const step = stepCursorPlayTelemetry({
+        tracker: overlayCursorTrackerRef.current,
+        cursorX: e.clientX,
+        cursorY: e.clientY,
+        foxCenterX: cx,
+        foxCenterY: cy,
+        nowMs: Date.now(),
+        enabled: true,
       });
+
+      setGazeOffset(step.gazeOffset);
+      setOverlayCursorHeat(step.cursorPlayHeat);
+      setOverlayCuriosityTilt(step.curiosityTilt);
     };
+
+    const decayTimer = window.setInterval(() => {
+      const tracker = overlayCursorTrackerRef.current;
+      if (tracker.heat <= 0.01) return;
+      const el = containerRef.current;
+      if (!el || tracker.prevX === null || tracker.prevY === null) return;
+      const rect = el.getBoundingClientRect();
+      const step = stepCursorPlayTelemetry({
+        tracker,
+        cursorX: tracker.prevX,
+        cursorY: tracker.prevY,
+        foxCenterX: rect.left + rect.width / 2,
+        foxCenterY: rect.top + rect.height * 0.44,
+        nowMs: Date.now(),
+        enabled: true,
+      });
+      setOverlayCursorHeat(step.cursorPlayHeat);
+      setOverlayCuriosityTilt(step.curiosityTilt);
+    }, 220);
+
     window.addEventListener('pointermove', onGlobalPointerMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onGlobalPointerMove);
-  }, []);
+    return () => {
+      window.removeEventListener('pointermove', onGlobalPointerMove);
+      window.clearInterval(decayTimer);
+    };
+  }, [characterPrefs.cursor_play_enabled, mode]);
+
+  const activeCursorPlayHeat =
+    (characterPrefs.cursor_play_enabled ?? 1) === 0
+      ? 0
+      : mode === 'electron-window'
+        ? (deskTelemetry?.cursorPlayHeat ?? 0)
+        : overlayCursorHeat;
+
+  const activeGazeOffset =
+    (characterPrefs.cursor_play_enabled ?? 1) === 0
+      ? { x: 0, y: 0 }
+      : mode === 'electron-window'
+        ? (deskTelemetry?.gazeOffset ?? gazeOffset)
+        : gazeOffset;
+
+  const activeCuriosityTilt =
+    (characterPrefs.cursor_play_enabled ?? 1) === 0
+      ? 0
+      : mode === 'electron-window'
+        ? (deskTelemetry?.curiosityTilt ?? 0)
+        : overlayCuriosityTilt;
+
+  const isFoxPerched =
+    (characterPrefs.window_sitting_enabled ?? 1) !== 0 &&
+    !isDragging &&
+    (mode === 'electron-window' ? Boolean(deskTelemetry?.isPerched) : overlayPerched);
+
+  // Subtle zero-AI playful reaction when user playfully waves cursor near Kitsu
+  useEffect(() => {
+    if (activeCursorPlayHeat < 0.68) return;
+    if (
+      isDragging ||
+      isSpeaking ||
+      isLiveVoiceActive ||
+      isScreenAssisting ||
+      isClipboardAssisting ||
+      pendingTrashDrop ||
+      proactiveCheckIn ||
+      clipboardPrompt ||
+      clipboardAssistResult
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastCursorPlayBubbleAtRef.current < 16_000) return;
+    lastCursorPlayBubbleAtRef.current = now;
+
+    triggerBurst('sparkles');
+    showBubble('হাহা! কার্সর নিয়ে খেলছো নাকি~?', 2200);
+  }, [
+    activeCursorPlayHeat,
+    clipboardAssistResult,
+    clipboardPrompt,
+    isClipboardAssisting,
+    isDragging,
+    isLiveVoiceActive,
+    isScreenAssisting,
+    isSpeaking,
+    pendingTrashDrop,
+    proactiveCheckIn,
+    showBubble,
+    triggerBurst,
+  ]);
 
   // Unified drag tracking for both web overlay and Electron frameless desktop window
   useEffect(() => {
@@ -421,6 +584,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
       setIsDragging(false);
       setDragTilt(0);
+      if (mode === 'electron-window') {
+        window.kitsuDesktop?.setDeskFoxDragging?.(false);
+      }
 
       if (wasMoved) {
         suppressClickUntilRef.current = Date.now() + 260;
@@ -432,6 +598,11 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           window.kitsuDesktop?.saveCompanionPosition?.(finalX, finalY);
         } else {
           const finalPos = posRef.current;
+          if ((characterPrefs.window_sitting_enabled ?? 1) !== 0) {
+            setOverlayPerched(finalPos.y <= 42);
+          } else {
+            setOverlayPerched(false);
+          }
           void updateCharacterPrefs({
             floating_x: Math.round(finalPos.x),
             floating_y: Math.round(finalPos.y),
@@ -517,6 +688,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     e.preventDefault();
 
     if (mode === 'electron-window') {
+      window.kitsuDesktop?.setDeskFoxDragging?.(true);
       const bounds = window.kitsuDesktop?.getCompanionBounds?.();
       const originX = bounds?.x ?? characterPrefs.floating_x ?? 40;
       const originY = bounds?.y ?? characterPrefs.floating_y ?? 40;
@@ -669,7 +841,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
 
   const showingScreenCard = (activeCardKind === 'screen' && hasScreenCard) || (!hasClipboardCard && hasScreenCard);
   const showingClipboardCard = !showingScreenCard && hasClipboardCard;
-  const hasAnyInteractiveCard = showingScreenCard || showingClipboardCard || Boolean(proactiveCheckIn);
+  const showingTrashCard = !showingScreenCard && !showingClipboardCard && Boolean(pendingTrashDrop);
+  const hasAnyInteractiveCard =
+    showingScreenCard || showingClipboardCard || showingTrashCard || Boolean(proactiveCheckIn);
 
   useEffect(() => {
     if (mode !== 'electron-window') return;
@@ -682,6 +856,169 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       window.kitsuDesktop?.setCompanionCardOpen?.(false);
     };
   }, [mode]);
+
+  const scheduleTrashTimer = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms);
+    trashAnimTimersRef.current.push(id);
+  }, []);
+
+  const hasDraggedFiles = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    return Array.from(dt.types || []).includes('Files');
+  };
+
+  const handleContainerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDragFileOver(true);
+    setEmotion('excited', { durationMs: 2400 });
+  };
+
+  const handleContainerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    if (!isDragFileOver) setIsDragFileOver(true);
+  };
+
+  const handleContainerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!isDragFileOver) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragFileOver(false);
+    }
+  };
+
+  const handleContainerDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragFileOver(false);
+    notifyUserInteraction();
+
+    const droppedFiles = Array.from(e.dataTransfer?.files || []).slice(0, 10);
+    if (droppedFiles.length === 0) {
+      showBubble('কোনো ফাইল পাওয়া যায়নি—আবার চেষ্টা করো!', 2400);
+      return;
+    }
+
+    if (
+      mode === 'electron-window' &&
+      window.kitsuDesktop?.extractDroppedFilePaths &&
+      window.kitsuDesktop?.inspectDroppedTrash
+    ) {
+      const nativePaths = window.kitsuDesktop.extractDroppedFilePaths(droppedFiles);
+      if (nativePaths.length === 0) {
+        showBubble('ফাইলের পাথ পড়া যায়নি—ফোল্ডার থেকে ফাইল এনে ছাড়ো।', 2800);
+        return;
+      }
+
+      try {
+        const inspected = await window.kitsuDesktop.inspectDroppedTrash(nativePaths);
+        const allowedPaths = inspected.items.filter((i) => i.allowed).map((i) => i.path);
+        setPendingTrashDrop({
+          source: 'electron',
+          items: inspected.items,
+          allowedPaths,
+          allowedCount: inspected.allowedCount,
+          blockedCount: inspected.blockedCount,
+          error: inspected.error,
+        });
+        setEmotion(allowedPaths.length > 0 ? 'happy' : 'thinking', { durationMs: 3200 });
+      } catch (err) {
+        showBubble(
+          err instanceof Error ? err.message : 'ফাইল যাচাই করা যায়নি।',
+          2800
+        );
+      }
+      return;
+    }
+
+    const previewItems: DroppedTrashCandidate[] = droppedFiles.map((file) => ({
+      path: file.name,
+      name: file.name,
+      isDirectory: false,
+      sizeBytes: file.size || 0,
+      sizeFormatted: formatPreviewFileSize(file.size || 0),
+      allowed: false,
+      reasonBangla: 'ব্রাউজার মোড থেকে আসল ফাইল Recycle Bin-এ পাঠানো যায় না।',
+    }));
+
+    setPendingTrashDrop({
+      source: 'web-preview',
+      items: previewItems,
+      allowedPaths: [],
+      allowedCount: 0,
+      blockedCount: previewItems.length,
+    });
+    setEmotion('shy', { durationMs: 2800 });
+  };
+
+  const handleConfirmDroppedTrash = async () => {
+    if (!pendingTrashDrop || pendingTrashDrop.allowedPaths.length === 0 || isRecyclingTrash) {
+      return;
+    }
+    if (!window.kitsuDesktop?.confirmDroppedTrash) return;
+
+    const targetPaths = [...pendingTrashDrop.allowedPaths];
+    setIsRecyclingTrash(true);
+
+    try {
+      const res = await window.kitsuDesktop.confirmDroppedTrash(targetPaths);
+      setPendingTrashDrop(null);
+      setIsRecyclingTrash(false);
+
+      if (res.ok && res.recycledCount > 0) {
+        setDragTrashState('eating');
+        setEmotion('excited', { durationMs: 3200 });
+        showBubble('খপ! চিবুচ্ছি... মজা হচ্ছে~', 1100);
+
+        scheduleTrashTimer(() => {
+          setDragTrashState('celebrating');
+          triggerBurst('sparkles');
+          showBubble(res.bengaliResponse, 3600);
+        }, 780);
+
+        scheduleTrashTimer(() => {
+          setDragTrashState('none');
+        }, 1800);
+      } else {
+        setEmotion('sad', { durationMs: 2800 });
+        showBubble(res.bengaliResponse || res.error || 'Recycle Bin-এ পাঠানো যায়নি।', 3400);
+      }
+    } catch (err) {
+      setIsRecyclingTrash(false);
+      setPendingTrashDrop(null);
+      setEmotion('sad', { durationMs: 2600 });
+      showBubble(err instanceof Error ? err.message : 'Recycle Bin ত্রুটি হয়েছে।', 3200);
+    }
+  };
+
+  const toggleOverlayPerch = () => {
+    const sittingEnabled = (characterPrefs.window_sitting_enabled ?? 1) !== 0;
+    if (!sittingEnabled) {
+      void updateCharacterPrefs({ window_sitting_enabled: 1 });
+    }
+    const next = !overlayPerched;
+    setOverlayPerched(next);
+    if (next) {
+      const snapped = clampPosToViewport(posRef.current.x, 14, liveSizeRef.current);
+      posRef.current = snapped;
+      setPos(snapped);
+      void updateCharacterPrefs({ floating_x: Math.round(snapped.x), floating_y: Math.round(snapped.y) });
+      showBubble('উইন্ডোর উপরে বসে পা দোলাচ্ছি~', 2200);
+    } else {
+      showBubble('ফ্রি ফ্লোটিং মোডে আসলাম~', 1800);
+    }
+    setContextMenu(null);
+  };
 
   const triggerFloatingScreenMode = (nextMode: ScreenAssistMode) => {
     if (lastHotkeyScreenFrame?.imageBase64) {
@@ -696,14 +1033,22 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     }
   };
 
+  const effectiveTrashAnim: DeskTrashAnimState = isDragFileOver ? 'hovering' : dragTrashState;
+
   return (
     <div
       ref={containerRef}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
+      onDragEnter={handleContainerDragEnter}
+      onDragOver={handleContainerDragOver}
+      onDragLeave={handleContainerDragLeave}
+      onDrop={(e) => void handleContainerDrop(e)}
       className={
         mode === 'electron-window'
-          ? `flex h-screen w-screen flex-col items-center justify-end pb-3.5 bg-transparent select-none overflow-hidden ${
+          ? `flex h-screen w-screen flex-col items-center justify-end ${
+              isFoxPerched ? 'pb-2.5' : 'pb-3.5'
+            } bg-transparent select-none overflow-hidden ${
               isDragging ? 'cursor-grabbing' : 'cursor-grab'
             }`
           : `fixed z-50 select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`
@@ -965,8 +1310,103 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           </div>
         )}
 
+        {/* Interactive Drag-and-Drop Recycle Bin Confirmation Card */}
+        {showingTrashCard && pendingTrashDrop && !isDragging && (
+          <div
+            data-kitsu-interactive-bubble="true"
+            data-kitsu-ignore-copy="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute left-1/2 -translate-x-1/2 w-[268px] rounded-xl border border-[#368BFF]/65 bg-[#161A22]/96 p-2.5 text-[11px] text-[#E8F0FF] shadow-xl ${bubblePlacementClass}`}
+          >
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#2C3340]">
+              <span className="font-semibold text-[#5BA2FF] inline-flex items-center gap-1.5 truncate">
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Recycle Bin-এ পাঠাবো?</span>
+              </span>
+              <button
+                type="button"
+                disabled={isRecyclingTrash}
+                onClick={() => setPendingTrashDrop(null)}
+                className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer shrink-0 disabled:opacity-50"
+                title="Close"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {pendingTrashDrop.error && (
+              <p className="mt-1.5 text-[10px] text-[#F06D78] leading-snug">
+                {pendingTrashDrop.error}
+              </p>
+            )}
+
+            <div className="mt-1.5 space-y-1 max-h-28 overflow-y-auto">
+              {pendingTrashDrop.items.map((item) => (
+                <div
+                  key={item.path}
+                  className="rounded border border-[#2C3340] bg-[#111318] px-2 py-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium text-[#E8F0FF]">{item.name}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-[#929DAD] tabular-nums">
+                      {item.sizeFormatted}
+                    </span>
+                  </div>
+                  {!item.allowed && item.reasonBangla && (
+                    <p className="mt-0.5 text-[10px] leading-snug text-[#F06D78]">
+                      {item.reasonBangla}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {pendingTrashDrop.source === 'web-preview' ? (
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="text-[10px] text-[#929DAD]">
+                  Desktop অ্যাপে সরাসরি ট্র্যাশ করা যায়।
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPendingTrashDrop(null)}
+                  className="rounded border border-[#343B48] bg-[#222630] px-2 py-0.5 text-[10px] font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  বন্ধ করো
+                </button>
+              </div>
+            ) : (
+              <div className="mt-2 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  disabled={isRecyclingTrash}
+                  onClick={() => setPendingTrashDrop(null)}
+                  className="rounded border border-[#343B48] bg-[#222630] px-2.5 py-1 text-[10px] font-medium text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  বাতিল
+                </button>
+                {pendingTrashDrop.allowedPaths.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={isRecyclingTrash}
+                    onClick={() => void handleConfirmDroppedTrash()}
+                    className="inline-flex items-center gap-1 rounded bg-[#D94F5C] px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-[#E75E6B] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                    <span>
+                      {isRecyclingTrash
+                        ? 'পাঠাচ্ছি...'
+                        : `Recycle Bin-এ পাঠাও (${pendingTrashDrop.allowedPaths.length})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Interactive Proactive Check-In Bubble */}
-        {!showingScreenCard && !showingClipboardCard && proactiveCheckIn && !isDragging && (
+        {!showingScreenCard && !showingClipboardCard && !showingTrashCard && proactiveCheckIn && !isDragging && (
           <div
             data-kitsu-interactive-bubble="true"
             onPointerDown={(e) => e.stopPropagation()}
@@ -1004,37 +1444,48 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         )}
 
         {/* Lightweight Transient Speech Bubble */}
-        {!showingScreenCard && !showingClipboardCard && !proactiveCheckIn && bubbleText && (
-          <div
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
-              bubbleText.length > 34
-                ? 'w-[228px] whitespace-normal text-center leading-snug'
-                : 'whitespace-nowrap'
-            } ${bubblePlacementClass}`}
-          >
-            {bubbleText}
-          </div>
-        )}
+        {!showingScreenCard &&
+          !showingClipboardCard &&
+          !showingTrashCard &&
+          !proactiveCheckIn &&
+          (isDragFileOver || bubbleText) && (
+            <div
+              className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
+                (isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText || '').length > 34
+                  ? 'w-[228px] whitespace-normal text-center leading-snug'
+                  : 'whitespace-nowrap'
+              } ${bubblePlacementClass}`}
+            >
+              {isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText}
+            </div>
+          )}
 
         <KitsuCharacter
           emotion={
-            isScreenAssisting
-              ? 'thinking'
-              : !isDragging &&
-                  !isSpeaking &&
-                  !isLiveVoiceActive &&
-                  emotion === 'neutral' &&
-                  autonomousState.activity !== 'idle'
-                ? autonomousState.emotion
-                : emotion
+            isDragFileOver
+              ? 'excited'
+              : isScreenAssisting
+                ? 'thinking'
+                : !isDragging &&
+                    !isSpeaking &&
+                    !isLiveVoiceActive &&
+                    emotion === 'neutral' &&
+                    autonomousState.activity !== 'idle'
+                  ? autonomousState.emotion
+                  : emotion
           }
           preferences={characterPrefs}
           isSpeaking={isSpeaking}
           isListening={isLiveVoiceActive}
           mouthLevel={mouthLevel}
           sizePx={liveSize}
-          gazeOffset={gazeOffset}
+          gazeOffset={activeGazeOffset}
           externalTilt={dragTilt}
+          cursorPlayHeat={activeCursorPlayHeat}
+          curiosityTilt={activeCuriosityTilt}
+          isPerched={isFoxPerched}
+          dragTrashState={effectiveTrashAnim}
+          audioBeat={isSpeaking || isLiveVoiceActive || isDragging ? null : audioBeatState}
           autonomousActivity={
             !isDragging && !isSpeaking && !isLiveVoiceActive && !isScreenAssisting && emotion === 'neutral'
               ? autonomousState.activity
@@ -1117,6 +1568,53 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           >
             <span>Cheer Up Kitsu</span>
           </button>
+
+          {mode === 'overlay' && (
+            <>
+              <button
+                type="button"
+                onClick={toggleOverlayPerch}
+                className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
+              >
+                <span>Sit on Top Edge</span>
+                <span className={isFoxPerched ? 'text-[#42C98A]' : 'text-[#929DAD]'}>
+                  {isFoxPerched ? 'On' : 'Off'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = (characterPrefs.cursor_play_enabled ?? 1) === 1 ? 0 : 1;
+                  void updateCharacterPrefs({ cursor_play_enabled: next });
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
+              >
+                <span>Follow Cursor</span>
+                <span
+                  className={(characterPrefs.cursor_play_enabled ?? 1) === 1 ? 'text-[#42C98A]' : 'text-[#929DAD]'}
+                >
+                  {(characterPrefs.cursor_play_enabled ?? 1) === 1 ? 'On' : 'Off'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = (characterPrefs.audio_vibe_sync_enabled ?? 1) === 1 ? 0 : 1;
+                  void updateCharacterPrefs({ audio_vibe_sync_enabled: next });
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
+              >
+                <span>Audio Beat Vibe</span>
+                <span
+                  className={(characterPrefs.audio_vibe_sync_enabled ?? 1) === 1 ? 'text-[#42C98A]' : 'text-[#929DAD]'}
+                >
+                  {(characterPrefs.audio_vibe_sync_enabled ?? 1) === 1 ? 'On' : 'Off'}
+                </span>
+              </button>
+            </>
+          )}
 
           <div className="my-1 border-t border-[#343B48]" />
 

@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
+import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 export type IdleMicroAction = 'none' | 'ear_perk' | 'head_curious' | 'happy_wag' | 'stretch';
@@ -12,6 +13,7 @@ interface KitsuTailProps {
   tailGradId: string;
   microAction?: IdleMicroAction;
   autonomousActivity?: AutonomousActivityId;
+  audioBeat?: AudioBeatTelemetry | null;
 }
 
 const PIVOT_X = 142;
@@ -24,10 +26,12 @@ export function KitsuTail({
   tailGradId,
   microAction = 'none',
   autonomousActivity = 'idle',
+  audioBeat = null,
 }: KitsuTailProps) {
   const uid = useId();
   const clipId = `${uid}-tail-clip`;
 
+  const beatActive = Boolean(enabled && audioBeat?.active);
   const isTailPlay = autonomousActivity === 'play_tails';
   const isWalking = autonomousActivity === 'walk_room';
   const isNapping = autonomousActivity === 'nap';
@@ -75,21 +79,49 @@ export function KitsuTail({
   const tailPath =
     'M 124 212 C 168 214, 224 188, 228 134 C 231 96, 198 86, 178 108 C 164 124, 158 164, 126 194 Z';
 
+  const beatAccentStroke = !beatActive || !audioBeat
+    ? isTailPlay
+      ? '#93C5FD'
+      : '#FFE4CC'
+    : audioBeat.vibe === 'match'
+      ? '#FBBF24'
+      : audioBeat.vibe === 'cinema'
+        ? '#F472B6'
+        : '#60A5FA';
+
+  const beatAccentOpacity = beatActive && audioBeat
+    ? String(Math.min(0.92, 0.48 + audioBeat.beatPulse * 0.42))
+    : isTailPlay
+      ? '0.8'
+      : '0.55';
+
   return (
     <g transform={`translate(${PIVOT_X}, ${PIVOT_Y})`}>
       <motion.g
         style={{ transformOrigin: '0px 0px' }}
-        animate={{
-          rotate: rotateKeyframes,
-          scaleX: plushFlex,
-        }}
-        transition={
-          enabled
+        animate={
+          beatActive && audioBeat
             ? {
-                rotate: { duration, repeat: Infinity, ease: 'easeInOut' },
-                scaleX: { duration: duration * 1.1, repeat: Infinity, ease: 'easeInOut' },
+                rotate: audioBeat.tailGrooveDeg,
+                scaleX: 1 + audioBeat.beatPulse * 0.07,
               }
-            : { duration: 0.25 }
+            : {
+                rotate: rotateKeyframes,
+                scaleX: plushFlex,
+              }
+        }
+        transition={
+          beatActive
+            ? {
+                rotate: { duration: 0.09, ease: 'easeOut' },
+                scaleX: { duration: 0.09, ease: 'easeOut' },
+              }
+            : enabled
+              ? {
+                  rotate: { duration, repeat: Infinity, ease: 'easeInOut' },
+                  scaleX: { duration: duration * 1.1, repeat: Infinity, ease: 'easeInOut' },
+                }
+              : { duration: 0.25 }
         }
       >
         <g transform={`translate(${-PIVOT_X}, ${-PIVOT_Y})`}>
@@ -113,10 +145,10 @@ export function KitsuTail({
             <path
               d="M 172 168 C 186 154, 196 140, 202 126"
               fill="none"
-              stroke={isTailPlay ? '#93C5FD' : '#FFE4CC'}
+              stroke={beatAccentStroke}
               strokeWidth="3"
               strokeLinecap="round"
-              opacity={isTailPlay ? '0.8' : '0.55'}
+              opacity={beatAccentOpacity}
             />
           </g>
 

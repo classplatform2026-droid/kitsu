@@ -131,12 +131,23 @@ function extractAppName(text: string): string | null {
 }
 
 function extractFolderAlias(text: string): string | null {
+  const absPathMatch = /([a-zA-Z]:\\[^\s"'|<>]+|\/(?:home|Users)\/[^\s"'|<>]+)/.exec(text);
+  if (absPathMatch) return absPathMatch[1].trim();
   if (/\bdownloads?\b|ডাউনলোডস?/i.test(text)) return 'Downloads';
   if (/\bdesktop\b|ডেস্কটপ/i.test(text)) return 'Desktop';
   if (/\bdocuments?\b|ডকুমেন্টস?/i.test(text)) return 'Documents';
-  if (/\bpictures?\b|ছবি/i.test(text)) return 'Pictures';
-  if (/\bmusic\b|গান/i.test(text)) return 'Music';
-  if (/\bvideos?\b|ভিডিও/i.test(text)) return 'Videos';
+  if (/\bvideos?\b|ভিডিও/i.test(text)) {
+    // Avoid mistaking "ছবি, PDF, ভিডিও ও সফটওয়্যার" category list for the Videos folder
+    if (!/গুছিয়ে|সাজাও|অর্গানাইজ|বড়|অপ্রয়োজনীয়|pdf|সফটওয়্যার|\borganize\b|\bsort\b/i.test(text)) {
+      return 'Videos';
+    }
+  }
+  if (/\bpictures?\b/i.test(text)) return 'Pictures';
+  if (/ছবি/i.test(text) && !/গুছিয়ে|সাজাও|অর্গানাইজ|pdf|ভিডিও|সফটওয়্যার|\borganize\b/i.test(text)) {
+    return 'Pictures';
+  }
+  if (/\bmusic\b|গান/i.test(text) && !/গুছিয়ে|সাজাও|অর্গানাইজ/i.test(text)) return 'Music';
+  if (/অনুমোদিত\s*ফোল্ডার|\bapproved\s*folder\b/i.test(text)) return 'অনুমোদিত ফোল্ডার';
   return null;
 }
 
@@ -672,16 +683,38 @@ export function parseLocalBengaliIntent(
     };
   }
 
-  // 7. Folder open / organize / create / search
+  // 7. Folder organize / storage audit / open / create / search
   const folder = extractFolderAlias(cleaned);
-  if (folder && /গুছিয়ে|সাজাও|অর্গানাইজ|gujhiye|guchiye|sajao|shajao|\borganize\b/i.test(cleaned)) {
+  const mentionsOrganize =
+    /গুছিয়ে|গুঁছিয়ে|সাজিয়ে|সাজাও|অর্গানাইজ|আলাদা\s*ফোল্ডার|gujhiye|guchiye|sajao|shajao|sajiye|\borganize\b|\bsort\s+(?:my\s+)?(?:files|downloads|folder)\b/i.test(
+      cleaned
+    );
+  const mentionsClutterAudit =
+    /(?:বড়(?:\s*ও)?\s*অপ্রয়োজনীয়|অপ্রয়োজনীয়|ডুপ্লিকেট|বাড়তি|জমে\s*থাকা|অদরকারি|বড়\s*ফাইল|জায়গা\s*(?:খালি|বাঁচা|দখল)|ক্লিন\s*আপ|\b(?:large|big|huge|unnecessary|junk|clutter|duplicate|unused|temp)\s*files?\b|\bstorage\s*audit\b|\bspace\s*(?:cleanup|clean|hog)\b)/i.test(
+      cleaned
+    );
+
+  if (mentionsOrganize && (folder || /ফোল্ডার|\bfolder\b|সফটওয়্যার|pdf|ছবি|ভিডিও/i.test(cleaned))) {
     return {
       kind: 'tool',
       toolName: 'ORGANIZE_FOLDER',
       intent: 'ORGANIZE_FOLDER',
-      parameters: { folder },
+      parameters: { folder: folder || 'Downloads' },
       riskLevel: 'medium',
-      confidence: 0.95,
+      confidence: 0.96,
+      usedAiRouter: false,
+      emotion: 'thinking',
+    };
+  }
+
+  if (mentionsClutterAudit && (folder || /ফোল্ডার|\bfolder\b|ডাউনলোড|ফাইল|\bfiles?\b/i.test(cleaned))) {
+    return {
+      kind: 'tool',
+      toolName: 'AUDIT_FOLDER_STORAGE',
+      intent: 'AUDIT_FOLDER_STORAGE',
+      parameters: { folder: folder || 'Downloads' },
+      riskLevel: 'low',
+      confidence: 0.94,
       usedAiRouter: false,
       emotion: 'thinking',
     };
@@ -1123,11 +1156,11 @@ function shouldTryChatPcFallback(rawText: string): boolean {
     return false;
   }
   const hasPcCue =
-    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|edge|firefox|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk|youtube|yt|google|facebook|browser|website|tab|window|screen|fullscreen|minimal|minimize|maximize|soto|choto|small|song|songs|gan|gaan|music|video|audio|mp3|mp4)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|স্ক্রিন|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি|ইউটিউব|গুগল|ফেসবুক|ব্রাউজার|ওয়েবসাইট|ট্যাব|উইন্ডো|মিনিমাইজ|ফুল\s*স্ক্রিন|ছোট\s*স্ক্রিন|গান|ভিডিও|মিউজিক/i.test(
+    /\b(?:pc|computer|laptop|windows|speaker|volum(?:e)?|sound|awaj|aowaj|screenshot|folder|downloads?|desktop|documents?|app|chrome|edge|firefox|vscode|notepad|calculator|vlc|spotify|shutdown|restart|lock|battery|ram|cpu|disk|youtube|yt|google|facebook|browser|website|tab|window|screen|fullscreen|minimal|minimize|maximize|soto|choto|small|song|songs|gan|gaan|music|video|audio|mp3|mp4|pdf|software|large|junk|clutter|duplicate|unnecessary)\b|ভলিউম|সাউন্ড|আওয়াজ|আওয়াজ|স্ক্রিনশট|স্ক্রিন|ফোল্ডার|কম্পিউটার|পিসি|অ্যাপ|ব্যাটারি|ইউটিউব|গুগল|ফেসবুক|ব্রাউজার|ওয়েবসাইট|ট্যাব|উইন্ডো|মিনিমাইজ|ফুল\s*স্ক্রিন|ছোট\s*স্ক্রিন|গান|ভিডিও|মিউজিক|সফটওয়্যার|পিডিএফ|অপ্রয়োজনীয়|ডুপ্লিকেট|বড়\s*ফাইল/i.test(
       cleaned
     );
   const hasActionVerb =
-    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take|download|namaw|namao|minimize|minimal|maximize|fullscreen|dhuko|duko|jao|jaw|chalao|chala|search|watch|play|sunao|shunao|shuna|bajao)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজাও|ডাউনলোড|মিনিমাইজ|ম্যাক্সিমাইজ|ঢুকো|যাও|চালাও|প্লে|শোনাও|বাজাও/i.test(
+    /\b(?:koro|kor|dao|daw|nao|naw|khulo|kholo|chalu|bondho|bandho|barao|baraw|barai|komao|komaw|komai|banao|banaw|gujhiye|guchiye|sajao|sajiye|check|open|close|increase|decrease|mute|unmute|lock|shutdown|restart|take|download|namaw|namao|minimize|minimal|maximize|fullscreen|dhuko|duko|jao|jaw|chalao|chala|search|watch|play|sunao|shunao|shuna|bajao|organize|sort|scan|clean|find)\b|করো|দাও|নাও|খোলো|খুলো|চালু|বন্ধ|বাড়াও|বাড়াও|কমাও|চেক|বানাও|গুছিয়ে|সাজিয়ে|সাজাও|ডাউনলোড|মিনিমাইজ|ম্যাক্সিমাইজ|ঢুকো|যাও|চালাও|প্লে|শোনাও|বাজাও|খুঁজে|দেখাও/i.test(
       cleaned
     );
   return hasPcCue && hasActionVerb;

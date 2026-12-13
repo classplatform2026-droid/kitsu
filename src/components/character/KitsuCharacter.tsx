@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
+import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import type { GameReactionState } from '../../services/games/gameTypes';
 import type { CharacterPreferences, KitsuEmotion } from '../../types/kitsu';
 import { KitsuTail, type IdleMicroAction } from './KitsuTail';
 import { KitsuBody } from './KitsuBody';
-import { KitsuPaws } from './KitsuPaws';
+import { KitsuPaws, type DeskTrashAnimState } from './KitsuPaws';
 import { KitsuScarf } from './KitsuScarf';
 import { KitsuBell } from './KitsuBell';
 import { KitsuEars } from './KitsuEars';
@@ -32,6 +33,11 @@ interface KitsuCharacterProps {
   activityFacing?: -1 | 1;
   gameReaction?: GameReactionState;
   isDragging?: boolean;
+  isPerched?: boolean;
+  cursorPlayHeat?: number;
+  curiosityTilt?: number;
+  dragTrashState?: DeskTrashAnimState;
+  audioBeat?: AudioBeatTelemetry | null;
   particleBurst?: KitsuParticleBurst;
   particleBurstKey?: number;
   onInteractClick?: () => void;
@@ -61,6 +67,11 @@ export function KitsuCharacter({
   activityFacing = 1,
   gameReaction = 'idle',
   isDragging = false,
+  isPerched = false,
+  cursorPlayHeat = 0,
+  curiosityTilt = 0,
+  dragTrashState = 'none',
+  audioBeat = null,
   particleBurst = 'none',
   particleBurstKey = 0,
   onInteractClick,
@@ -199,28 +210,34 @@ export function KitsuCharacter({
     };
   }, [emotion, isDragging, isSpeaking, externalAction, autonomousActivity]);
 
-  const isCelebrating = gameReaction === 'celebrating' || gameReaction === 'winning';
+  const isCelebrating =
+    gameReaction === 'celebrating' || gameReaction === 'winning' || dragTrashState === 'celebrating';
   const isTeasing = gameReaction === 'teasing';
   const isGameLosing = gameReaction === 'losing';
   const isGameThinking = gameReaction === 'thinking';
   const isInvited = gameReaction === 'invited';
+  const isCursorCurious = cursorPlayHeat >= 0.42;
 
   const effectiveMicroAction: IdleMicroAction =
     externalAction && externalAction !== 'none'
       ? externalAction
-      : isCelebrating
+      : dragTrashState === 'eating'
         ? 'happy_wag'
-        : isInvited
-          ? 'ear_perk'
-          : autonomousActivity === 'stretch_yawn'
-            ? 'stretch'
-            : autonomousActivity === 'play_tails'
-              ? 'happy_wag'
-              : autonomousActivity === 'sit_relax'
-                ? 'head_curious'
-                : autonomousActivity === 'seek_attention'
-                  ? 'ear_perk'
-                  : idleAction;
+        : isCelebrating
+          ? 'happy_wag'
+          : isCursorCurious
+            ? 'ear_perk'
+            : isInvited
+              ? 'ear_perk'
+              : autonomousActivity === 'stretch_yawn'
+                ? 'stretch'
+                : autonomousActivity === 'play_tails'
+                  ? 'happy_wag'
+                  : autonomousActivity === 'sit_relax'
+                    ? 'head_curious'
+                    : autonomousActivity === 'seek_attention'
+                      ? 'ear_perk'
+                      : idleAction;
 
   const isWalking = autonomousActivity === 'walk_room';
   const isNapping = autonomousActivity === 'nap';
@@ -281,29 +298,44 @@ export function KitsuCharacter({
             ? 0.9 / speed
             : (isHappyHop ? 0.86 : emotion === 'happy' ? 1.45 : isNapping ? 3.8 : 3.2) / speed;
 
-  const squashX = isDragging
-    ? [1]
-    : isCelebrating
-      ? [1, 1.07, 0.95, 1.04, 1]
-      : isHappyHop
-        ? [1, 1.055, 0.96, 1.03, 1]
-        : effectiveMicroAction === 'stretch'
-          ? [1, 0.95, 0.94, 1]
-          : isNapping
-            ? [1.03, 1.05, 1.03]
-            : [1];
+  const beatActive = Boolean(
+    audioBeat?.active &&
+      preferences.audio_vibe_sync_enabled !== 0 &&
+      !isSpeaking &&
+      !isListening &&
+      !isDragging &&
+      !isCelebrating &&
+      dragTrashState === 'none'
+  );
+  const beatPulse = beatActive && audioBeat ? audioBeat.beatPulse : 0;
 
-  const squashY = isDragging
+  const squashX: number | number[] = isDragging
     ? [1]
-    : isCelebrating
-      ? [1, 0.93, 1.07, 0.96, 1]
-      : isHappyHop
-        ? [1, 0.94, 1.055, 0.97, 1]
-        : effectiveMicroAction === 'stretch'
-          ? [1, 1.065, 1.08, 1]
-          : isNapping
-            ? [0.95, 0.935, 0.95]
-            : [1];
+    : beatActive
+      ? 1 + beatPulse * 0.045
+      : isCelebrating
+        ? [1, 1.07, 0.95, 1.04, 1]
+        : isHappyHop
+          ? [1, 1.055, 0.96, 1.03, 1]
+          : effectiveMicroAction === 'stretch'
+            ? [1, 0.95, 0.94, 1]
+            : isNapping
+              ? [1.03, 1.05, 1.03]
+              : [1];
+
+  const squashY: number | number[] = isDragging
+    ? [1]
+    : beatActive
+      ? 1 - beatPulse * 0.045
+      : isCelebrating
+        ? [1, 0.93, 1.07, 0.96, 1]
+        : isHappyHop
+          ? [1, 0.94, 1.055, 0.97, 1]
+          : effectiveMicroAction === 'stretch'
+            ? [1, 1.065, 1.08, 1]
+            : isNapping
+              ? [0.95, 0.935, 0.95]
+              : [1];
 
   const squashDuration =
     effectiveMicroAction === 'stretch' ? 2.1 / speed : floatDuration;
@@ -341,21 +373,25 @@ export function KitsuCharacter({
   const resolvedGaze = hasPointerGaze ? gazeOffset : activityGaze;
 
   const gazeTilt = resolvedGaze ? resolvedGaze.x * 1.15 : 0;
+  const cursorExtraTilt = preferences.head_tilting ? curiosityTilt * 0.7 : 0;
   const speakingTilt = isSpeaking ? ((mouthLevel ?? 0.35) - 0.25) * 4.5 : 0;
-  const headTilt = baseHeadTilt + gazeTilt + speakingTilt;
+  const beatHeadTilt = beatActive && preferences.head_tilting && audioBeat ? audioBeat.headBobDeg : 0;
+  const headTilt = baseHeadTilt + gazeTilt + cursorExtraTilt + speakingTilt + beatHeadTilt;
 
   const breathScale = preferences.idle_breathing
     ? isNapping
       ? [1, 1.028, 1]
       : [1, 1.018, 1]
     : [1];
-  const headBreathY = isSpeaking
-    ? [0, -1.6, 0.4, -1.2, 0]
-    : isListening
-      ? [0, -1.5, 0]
-      : preferences.idle_breathing
-        ? [0, -1.1, 0]
-        : [0];
+  const headBreathY: number | number[] = beatActive && preferences.head_tilting && audioBeat
+    ? audioBeat.headBounceY
+    : isSpeaking
+      ? [0, -1.6, 0.4, -1.2, 0]
+      : isListening
+        ? [0, -1.5, 0]
+        : preferences.idle_breathing
+          ? [0, -1.1, 0]
+          : [0];
   const shadowScaleX = isDragging ? [0.78] : floatY.length > 1 ? [1, 0.89, 1] : [1];
   const facingSign = isWalking && activityFacing === -1 ? -1 : 1;
 
@@ -455,10 +491,16 @@ export function KitsuCharacter({
         <g transform="translate(124, 242)">
           <motion.ellipse
             cx="0"
-            cy="0"
-            rx="56"
-            ry="8"
-            fill={isDragging ? 'rgba(0,0,0,0.16)' : 'rgba(0,0,0,0.3)'}
+            cy={isPerched ? -12 : 0}
+            rx={isPerched ? 46 : 56}
+            ry={isPerched ? 4.5 : 8}
+            fill={
+              isDragging
+                ? 'rgba(0,0,0,0.16)'
+                : isPerched
+                  ? 'rgba(0,0,0,0.22)'
+                  : 'rgba(0,0,0,0.3)'
+            }
             style={{ transformOrigin: '0px 0px' }}
             animate={{ scaleX: shadowScaleX }}
             transition={{
@@ -473,11 +515,15 @@ export function KitsuCharacter({
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
             animate={{ scaleX: squashX, scaleY: squashY }}
-            transition={{
-              duration: squashDuration,
-              repeat: squashX.length > 1 ? Infinity : 0,
-              ease: 'easeInOut',
-            }}
+            transition={
+              beatActive
+                ? { duration: 0.09, ease: 'easeOut' }
+                : {
+                    duration: squashDuration,
+                    repeat: Array.isArray(squashX) && squashX.length > 1 ? Infinity : 0,
+                    ease: 'easeInOut',
+                  }
+            }
           >
             <g transform={`translate(${-HIP_PIVOT.x}, ${-HIP_PIVOT.y})`}>
               <KitsuTail
@@ -487,6 +533,7 @@ export function KitsuCharacter({
                 tailGradId={tailGradId}
                 microAction={effectiveMicroAction}
                 autonomousActivity={autonomousActivity}
+                audioBeat={beatActive ? audioBeat : null}
               />
 
               <g transform={`translate(${HIP_PIVOT.x}, ${HIP_PIVOT.y})`}>
@@ -508,6 +555,8 @@ export function KitsuCharacter({
                       microAction={effectiveMicroAction}
                       autonomousActivity={autonomousActivity}
                       gameReaction={gameReaction}
+                      isPerched={isPerched}
+                      dragTrashState={dragTrashState}
                     />
                     <KitsuScarf emotion={emotion} speed={speed} scarfGradId={scarfGradId} />
                     <KitsuBell emotion={emotion} speed={speed} bellGradId={bellGradId} />
@@ -525,12 +574,16 @@ export function KitsuCharacter({
                   transition={{
                     rotate: isTeasing
                       ? { duration: 0.95 / speed, repeat: Infinity, ease: 'easeInOut' }
-                      : { type: 'spring', stiffness: 210, damping: 16 },
-                    y: {
-                      duration: (isNapping ? 3.4 : 2.6) / speed,
-                      repeat: headBreathY.length > 1 ? Infinity : 0,
-                      ease: 'easeInOut',
-                    },
+                      : beatActive
+                        ? { duration: 0.09, ease: 'easeOut' }
+                        : { type: 'spring', stiffness: 210, damping: 16 },
+                    y: beatActive && preferences.head_tilting
+                      ? { duration: 0.09, ease: 'easeOut' }
+                      : {
+                          duration: (isNapping ? 3.4 : 2.6) / speed,
+                          repeat: Array.isArray(headBreathY) && headBreathY.length > 1 ? Infinity : 0,
+                          ease: 'easeInOut',
+                        },
                   }}
                 >
                   <g transform={`translate(${-NECK_PIVOT.x}, ${-NECK_PIVOT.y})`}>
@@ -540,8 +593,9 @@ export function KitsuCharacter({
                       speed={speed}
                       furGradId={furGradId}
                       microAction={effectiveMicroAction}
-                      isListening={isListening}
+                      isListening={isListening || isCursorCurious}
                       isInterrupted={isInterrupted}
+                      audioBeat={beatActive ? audioBeat : null}
                     />
                     <KitsuHead emotion={emotion} furGradId={furGradId} />
                     <KitsuEyes
@@ -555,6 +609,8 @@ export function KitsuCharacter({
                       isSpeaking={isSpeaking}
                       mouthLevel={mouthLevel}
                       isYawning={isYawning}
+                      isCatchingFile={dragTrashState === 'hovering'}
+                      isEatingSnack={dragTrashState === 'eating'}
                     />
                   </g>
                 </motion.g>
@@ -985,6 +1041,84 @@ export function KitsuCharacter({
               </motion.text>
             ))}
           </g>
+        )}
+        {beatActive && audioBeat && audioBeat.beatPulse > 0.35 && !isMusic && (
+          <g pointerEvents="none">
+            <text
+              x="44"
+              y={70 - Math.round(audioBeat.beatPulse * 6)}
+              fill={
+                audioBeat.vibe === 'match'
+                  ? '#FBBF24'
+                  : audioBeat.vibe === 'cinema'
+                    ? '#F472B6'
+                    : '#60A5FA'
+              }
+              fontFamily="Plus Jakarta Sans, sans-serif"
+              fontSize="14"
+              fontWeight="700"
+              opacity={Math.min(0.95, 0.4 + audioBeat.beatPulse * 0.55)}
+            >
+              {audioBeat.vibe === 'match' ? '✦' : audioBeat.vibe === 'cinema' ? '◈' : '♪'}
+            </text>
+            <text
+              x="194"
+              y={60 - Math.round(audioBeat.beatPulse * 8)}
+              fill={
+                audioBeat.vibe === 'match'
+                  ? '#FBBF24'
+                  : audioBeat.vibe === 'cinema'
+                    ? '#F472B6'
+                    : '#60A5FA'
+              }
+              fontFamily="Plus Jakarta Sans, sans-serif"
+              fontSize="15"
+              fontWeight="700"
+              opacity={Math.min(0.95, 0.35 + audioBeat.beatPulse * 0.55)}
+            >
+              {audioBeat.vibe === 'match' ? '★' : audioBeat.vibe === 'cinema' ? '✦' : '♫'}
+            </text>
+          </g>
+        )}
+
+        {/* Prop: Drag-to-Recycle-Bin Catch Halo & Snack Munch Animation */}
+        {dragTrashState === 'hovering' && (
+          <motion.circle
+            cx="124"
+            cy="158"
+            r="68"
+            fill="rgba(54, 139, 255, 0.1)"
+            stroke="#5BA2FF"
+            strokeWidth="2.2"
+            strokeDasharray="7 5"
+            animate={{ rotate: [0, 360], scale: [0.97, 1.04, 0.97] }}
+            transition={{
+              rotate: { duration: 8, repeat: Infinity, ease: 'linear' },
+              scale: { duration: 0.9, repeat: Infinity, ease: 'easeInOut' },
+            }}
+            style={{ transformOrigin: '124px 158px' }}
+          />
+        )}
+
+        {dragTrashState === 'eating' && (
+          <motion.g
+            initial={{ y: -22, scale: 1.05, opacity: 1 }}
+            animate={{ y: [0, 10, 18], scale: [1, 0.65, 0.1], opacity: [1, 0.95, 0] }}
+            transition={{ duration: 0.72, ease: 'easeInOut' }}
+            style={{ transformOrigin: '124px 156px' }}
+          >
+            <rect
+              x="113"
+              y="142"
+              width="22"
+              height="26"
+              rx="3"
+              fill="#E8F0FF"
+              stroke="#368BFF"
+              strokeWidth="1.8"
+            />
+            <path d="M 118 150 L 130 150 M 118 156 L 128 156 M 118 162 L 125 162" stroke="#5BA2FF" strokeWidth="1.6" strokeLinecap="round" />
+          </motion.g>
         )}
       </svg>
     </motion.div>

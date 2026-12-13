@@ -6,6 +6,8 @@ interface KitsuMouthProps {
   isSpeaking?: boolean;
   mouthLevel?: number;
   isYawning?: boolean;
+  isCatchingFile?: boolean;
+  isEatingSnack?: boolean;
 }
 
 const MOUTH_CENTER = { x: 124, y: 136.5 };
@@ -15,6 +17,8 @@ export function KitsuMouth({
   isSpeaking,
   mouthLevel,
   isYawning = false,
+  isCatchingFile = false,
+  isEatingSnack = false,
 }: KitsuMouthProps) {
   const hasLiveAudio = typeof mouthLevel === 'number' && mouthLevel > 0.015;
   const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.05 : undefined;
@@ -28,7 +32,25 @@ export function KitsuMouth({
       />
       <circle cx="122.8" cy="123.8" r="0.9" fill="#FFF8EE" opacity="0.8" />
 
-      {isSpeaking ? (
+      {isEatingSnack ? (
+        <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
+          <motion.g
+            style={{ transformOrigin: '0px 0px' }}
+            animate={{
+              scaleY: [0.3, 1.25, 0.25, 1.15, 0.3],
+              scaleX: [1.08, 0.92, 1.1, 0.94, 1.08],
+            }}
+            transition={{ duration: 0.46, repeat: Infinity, ease: 'easeInOut' }}
+          >
+            <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
+              <ellipse cx="124" cy="136.5" rx="6.2" ry="5.2" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
+              <path d="M 120.2 138.8 Q 124 136 127.8 138.8 Q 124 141.5 120.2 138.8 Z" fill="#F06D78" />
+            </g>
+          </motion.g>
+        </g>
+      ) : isCatchingFile ? (
+        <ellipse cx="124" cy="136.2" rx="6.6" ry="5.8" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.9" />
+      ) : isSpeaking ? (
         <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
           <motion.g
             style={{ transformOrigin: '0px 0px' }}

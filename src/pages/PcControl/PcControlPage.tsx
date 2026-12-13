@@ -59,11 +59,55 @@ type PcTab = 'system' | 'apps' | 'files' | 'automation';
 
 const SAMPLE_COMMANDS = [
   'Kitsu, Chrome চালু করো।',
-  'Downloads folder খোলো।',
+  'আমার Downloads ফোল্ডার গুছিয়ে দাও।',
+  'Downloads এ বড় ও অপ্রয়োজনীয় ফাইল খুঁজে দেখাও।',
   'আমার কম্পিউটারের RAM কত ব্যবহার হচ্ছে?',
   'Volume কমিয়ে দাও।',
   'একটা Screenshot নাও।',
 ];
+
+interface StorageFindingUi {
+  name: string;
+  fullPath: string;
+  parentDir: string;
+  relativePath: string;
+  category: string;
+  sizeBytes: number;
+  sizeFormatted: string;
+  reasonCode: string;
+  reasonLabel: string;
+  reasonBangla: string;
+}
+
+interface StorageAuditUi {
+  ok: boolean;
+  folderPath?: string;
+  folderName?: string;
+  totalFilesScanned: number;
+  totalSizeBytes: number;
+  totalSizeFormatted: string;
+  largeThresholdMb: number;
+  categoryBreakdown: Array<{
+    category: string;
+    count: number;
+    totalBytes: number;
+    totalSizeFormatted: string;
+  }>;
+  largeFiles: StorageFindingUi[];
+  unnecessaryFiles: StorageFindingUi[];
+  reclaimableBytes: number;
+  reclaimableFormatted: string;
+}
+
+interface OrganizeSummaryUi {
+  folderPath?: string;
+  movedCount: number;
+  skippedCount?: number;
+  skippedPartialCount?: number;
+  categoryCounts?: Record<string, number>;
+  summary?: string[];
+  isPreview?: boolean;
+}
 
 const RISK_BADGE: Record<'low' | 'medium' | 'high', string> = {
   low: 'border-[#42C98A]/40 bg-[#42C98A]/10 text-[#42C98A]',
@@ -112,6 +156,8 @@ export function PcControlPage() {
   const [fileResults, setFileResults] = useState<
     Array<{ name: string; fullPath: string; isDirectory: boolean; sizeBytes: number }>
   >([]);
+  const [organizeSummary, setOrganizeSummary] = useState<OrganizeSummaryUi | null>(null);
+  const [storageAudit, setStorageAudit] = useState<StorageAuditUi | null>(null);
 
   const [latestScreenshot, setLatestScreenshot] = useState<string | null>(null);
   const [ocrText, setOcrText] = useState<string | null>(null);
@@ -316,6 +362,37 @@ export function PcControlPage() {
             sizeBytes: number;
           }>
         );
+      }
+      if (
+        (res.toolName === 'ORGANIZE_FOLDER' || res.toolName === 'AUDIT_FOLDER_STORAGE') &&
+        res.data
+      ) {
+        const auditData = res.data.audit as StorageAuditUi | undefined;
+        if (auditData && typeof auditData === 'object' && auditData.ok) {
+          setStorageAudit(auditData);
+        }
+        if (res.toolName === 'ORGANIZE_FOLDER') {
+          const isPreview = Boolean(res.data.dryRun);
+          const count = isPreview
+            ? Number(res.data.previewCount ?? 0)
+            : Number(res.data.movedCount ?? 0);
+          setOrganizeSummary({
+            folderPath: typeof res.data.folderPath === 'string' ? res.data.folderPath : undefined,
+            movedCount: Number.isFinite(count) ? count : 0,
+            skippedCount:
+              typeof res.data.skippedCount === 'number' ? res.data.skippedCount : undefined,
+            skippedPartialCount:
+              typeof res.data.skippedPartialCount === 'number'
+                ? res.data.skippedPartialCount
+                : undefined,
+            categoryCounts:
+              res.data.categoryCounts && typeof res.data.categoryCounts === 'object'
+                ? (res.data.categoryCounts as Record<string, number>)
+                : {},
+            summary: Array.isArray(res.data.summary) ? (res.data.summary as string[]) : [],
+            isPreview,
+          });
+        }
       }
       if (res.toolName === 'EXTRACT_SCREEN_OCR' && typeof res.data?.text === 'string') {
         setOcrText(res.data.text);
@@ -1212,150 +1289,400 @@ export function PcControlPage() {
 
       {/* TAB 3: SAFE FILES */}
       {activeTab === 'files' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <section className="lg:col-span-5 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
-            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-              Safe Folder & File Actions
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              {['Downloads', 'Desktop', 'Documents', 'Pictures'].map((folder) => (
-                <button
-                  key={folder}
-                  type="button"
-                  onClick={() => void runDirectTool('OPEN_FOLDER', { folder })}
-                  className="flex items-center gap-2 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <section className="lg:col-span-5 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                  Smart File & Downloads Organizer
+                </h3>
+                <span className="rounded-md border border-[#343B48] bg-[#191D25] px-2 py-0.5 text-[10px] text-[#929DAD]">
+                  Approved Folders Only
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {['Downloads', 'Desktop', 'Documents', 'Pictures'].map((folder) => (
+                  <button
+                    key={folder}
+                    type="button"
+                    onClick={() => void runDirectTool('OPEN_FOLDER', { folder })}
+                    className="flex items-center gap-2 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                    <span>Open {folder}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-[#343B48]">
+                <label className="block text-[11px] font-medium text-[#929DAD]">
+                  Target Approved Folder
+                </label>
+                <select
+                  value={fileFolder}
+                  onChange={(e) => setFileFolder(e.target.value)}
+                  className="w-full rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                 >
-                  <FolderOpen className="h-3.5 w-3.5 text-[#5BA2FF]" />
-                  <span>Open {folder}</span>
-                </button>
-              ))}
-            </div>
+                  {['Downloads', 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music'].map((f) => (
+                    <option key={f} value={f}>
+                      {f}
+                    </option>
+                  ))}
+                  {(settings.approved_folders || []).map((customFolder) => (
+                    <option key={customFolder} value={customFolder}>
+                      Approved: {customFolder}
+                    </option>
+                  ))}
+                </select>
 
-            <button
-              type="button"
-              onClick={() => void runDirectTool('ORGANIZE_FOLDER', { folder: fileFolder })}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-3 py-2 text-xs font-medium text-[#F5B74F] hover:bg-[#F5B74F]/20 cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Organize {fileFolder} Folder (Confirm)</span>
-            </button>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newFolderName.trim()) return;
-                void runDirectTool('CREATE_FOLDER', {
-                  parentFolder: fileFolder,
-                  folderName: newFolderName.trim(),
-                });
-                setNewFolderName('');
-              }}
-              className="flex gap-2 pt-2 border-t border-[#343B48]"
-            >
-              <input
-                type="text"
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder={`New folder in ${fileFolder}...`}
-                className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>Create</span>
-              </button>
-            </form>
-          </section>
-
-          <section className="lg:col-span-7 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
-            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-              Search Safe User & Approved Directories
-            </h3>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void runDirectTool('SEARCH_FILES', {
-                  query: fileQuery,
-                  extension: fileExt,
-                  folder: fileFolder,
-                });
-              }}
-              className="grid grid-cols-1 gap-2 sm:grid-cols-12"
-            >
-              <input
-                type="text"
-                value={fileQuery}
-                onChange={(e) => setFileQuery(e.target.value)}
-                placeholder="File name..."
-                className="sm:col-span-5 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={fileExt}
-                onChange={(e) => setFileExt(e.target.value)}
-                placeholder="Ext (.pdf)"
-                className="sm:col-span-2 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
-              />
-              <select
-                value={fileFolder}
-                onChange={(e) => setFileFolder(e.target.value)}
-                className="sm:col-span-3 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
-              >
-                <option value="Downloads">Downloads</option>
-                <option value="Desktop">Desktop</option>
-                <option value="Documents">Documents</option>
-                <option value="Pictures">Pictures</option>
-              </select>
-              <button
-                type="submit"
-                className="sm:col-span-2 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
-              >
-                Search
-              </button>
-            </form>
-
-            <div className="max-h-72 overflow-y-auto divide-y divide-[#343B48]">
-              {fileResults.length === 0 ? (
-                <p className="py-4 text-xs text-[#929DAD]">
-                  Search results from allowed folders appear here. System files and sensitive credentials remain strictly blocked.
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => void runDirectTool('ORGANIZE_FOLDER', { folder: fileFolder })}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-[#F5B74F]/45 bg-[#F5B74F]/12 px-3 py-2 text-xs font-medium text-[#F5B74F] hover:bg-[#F5B74F]/20 cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                    <span>Organize Folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void runDirectTool('AUDIT_FOLDER_STORAGE', { folder: fileFolder })
+                    }
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-[#368BFF]/45 bg-[#368BFF]/12 px-3 py-2 text-xs font-medium text-[#5BA2FF] hover:bg-[#368BFF]/20 cursor-pointer"
+                  >
+                    <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                    <span>Scan Large & Clutter</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#929DAD]">
+                  Sorts loose files into <span className="text-[#E8F0FF]">Images</span>,{' '}
+                  <span className="text-[#E8F0FF]">PDFs</span>,{' '}
+                  <span className="text-[#E8F0FF]">Videos</span>,{' '}
+                  <span className="text-[#E8F0FF]">Software</span>,{' '}
+                  <span className="text-[#E8F0FF]">Documents</span> &{' '}
+                  <span className="text-[#E8F0FF]">Archives</span> without overwriting files, and spots large or duplicate clutter.
                 </p>
-              ) : (
-                fileResults.map((f) => (
-                  <div key={f.fullPath} className="flex items-center justify-between gap-2 py-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#E8F0FF] truncate">{f.name}</div>
-                      <div className="font-mono text-[10px] text-[#929DAD] truncate">
-                        {f.fullPath}
+              </div>
+
+              {organizeSummary && (
+                <div className="rounded-lg border border-[#343B48] bg-[#191D25] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#E8F0FF]">
+                      {organizeSummary.isPreview ? 'Organize Preview' : 'Organized Summary'}
+                    </span>
+                    <span className="font-mono text-[11px] text-[#42C98A]">
+                      {organizeSummary.movedCount}{' '}
+                      {organizeSummary.isPreview ? 'ready to sort' : 'files moved'}
+                    </span>
+                  </div>
+                  {organizeSummary.categoryCounts &&
+                    Object.keys(organizeSummary.categoryCounts).length > 0 && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {Object.entries(organizeSummary.categoryCounts).map(([cat, count]) => (
+                          <div
+                            key={cat}
+                            className="flex items-center justify-between rounded-md border border-[#343B48] bg-[#111318] px-2 py-1 text-[11px]"
+                          >
+                            <span className="text-[#E8F0FF]">{cat}</span>
+                            <span className="font-mono text-[#5BA2FF]">{count}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newFolderName.trim()) return;
+                  void runDirectTool('CREATE_FOLDER', {
+                    parentFolder: fileFolder,
+                    folderName: newFolderName.trim(),
+                  });
+                  setNewFolderName('');
+                }}
+                className="flex gap-2 pt-2 border-t border-[#343B48]"
+              >
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder={`New folder in ${fileFolder}...`}
+                  className="min-w-0 flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>Create</span>
+                </button>
+              </form>
+            </section>
+
+            <section className="lg:col-span-7 rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                Search Safe User & Approved Directories
+              </h3>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runDirectTool('SEARCH_FILES', {
+                    query: fileQuery,
+                    extension: fileExt,
+                    folder: fileFolder,
+                  });
+                }}
+                className="grid grid-cols-1 gap-2 sm:grid-cols-12"
+              >
+                <input
+                  type="text"
+                  value={fileQuery}
+                  onChange={(e) => setFileQuery(e.target.value)}
+                  placeholder="File name..."
+                  className="sm:col-span-5 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={fileExt}
+                  onChange={(e) => setFileExt(e.target.value)}
+                  placeholder="Ext (.pdf)"
+                  className="sm:col-span-2 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                />
+                <select
+                  value={fileFolder}
+                  onChange={(e) => setFileFolder(e.target.value)}
+                  className="sm:col-span-3 rounded-lg border border-[#343B48] bg-[#111318] px-2.5 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                >
+                  <option value="Downloads">Downloads</option>
+                  <option value="Desktop">Desktop</option>
+                  <option value="Documents">Documents</option>
+                  <option value="Pictures">Pictures</option>
+                  <option value="Videos">Videos</option>
+                  <option value="Music">Music</option>
+                  {(settings.approved_folders || []).map((customFolder) => (
+                    <option key={customFolder} value={customFolder}>
+                      {customFolder}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="sm:col-span-2 rounded-lg bg-[#368BFF] px-3 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                >
+                  Search
+                </button>
+              </form>
+
+              <div className="max-h-72 overflow-y-auto divide-y divide-[#343B48]">
+                {fileResults.length === 0 ? (
+                  <p className="py-4 text-xs text-[#929DAD]">
+                    Search results from allowed folders appear here. System files and sensitive credentials remain strictly blocked.
+                  </p>
+                ) : (
+                  fileResults.map((f) => (
+                    <div key={f.fullPath} className="flex items-center justify-between gap-2 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[#E8F0FF] truncate">{f.name}</div>
+                        <div className="font-mono text-[10px] text-[#929DAD] truncate">
+                          {f.fullPath}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void runDirectTool(f.isDirectory ? 'OPEN_FOLDER' : 'OPEN_FILE', {
+                              [f.isDirectory ? 'folder' : 'path']: f.fullPath,
+                            })
+                          }
+                          className="rounded border border-[#343B48] bg-[#2B3240] px-2 py-1 text-[10px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                        >
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void runDirectTool('DELETE_FILE', { path: f.fullPath })}
+                          className="rounded border border-[#F06D78]/40 bg-[#F06D78]/10 p-1 text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                          title="Move to Recycle Bin (Confirm)"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void runDirectTool(f.isDirectory ? 'OPEN_FOLDER' : 'OPEN_FILE', {
-                            [f.isDirectory ? 'folder' : 'path']: f.fullPath,
-                          })
-                        }
-                        className="rounded border border-[#343B48] bg-[#2B3240] px-2 py-1 text-[10px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
-                      >
-                        Open
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void runDirectTool('DELETE_FILE', { path: f.fullPath })}
-                        className="rounded border border-[#F06D78]/40 bg-[#F06D78]/10 p-1 text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
-                        title="Move to Recycle Bin (Confirm)"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                  ))
+                )}
+              </div>
+            </section>
+          </div>
+
+          {storageAudit && (
+            <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+                    Large & Unnecessary Files Report · {storageAudit.folderName || fileFolder}
+                  </h3>
+                  <p className="text-xs text-[#929DAD]">
+                    Scanned {storageAudit.totalFilesScanned} files ({storageAudit.totalSizeFormatted}) · Reclaimable candidate space:{' '}
+                    <span className="font-semibold text-[#F5B74F]">
+                      {storageAudit.reclaimableFormatted}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void runDirectTool('AUDIT_FOLDER_STORAGE', { folder: fileFolder })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#343B48] bg-[#2B3240] px-3 py-1.5 text-xs text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Rescan Folder</span>
+                </button>
+              </div>
+
+              {storageAudit.categoryBreakdown.length > 0 && (
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+                  {storageAudit.categoryBreakdown.map((bucket) => (
+                    <div
+                      key={bucket.category}
+                      className="rounded-lg border border-[#343B48] bg-[#191D25] px-3 py-2"
+                    >
+                      <div className="text-[11px] font-medium text-[#E8F0FF]">{bucket.category}</div>
+                      <div className="mt-0.5 flex items-baseline justify-between font-mono text-[10px] text-[#929DAD]">
+                        <span>{bucket.count} files</span>
+                        <span className="text-[#5BA2FF]">{bucket.totalSizeFormatted}</span>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
-            </div>
-          </section>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="rounded-lg border border-[#343B48] bg-[#191D25] p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#E8F0FF]">
+                      Large Files (&ge; {storageAudit.largeThresholdMb} MB)
+                    </span>
+                    <span className="font-mono text-[11px] text-[#F5B74F]">
+                      {storageAudit.largeFiles.length} found
+                    </span>
+                  </div>
+                  {storageAudit.largeFiles.length === 0 ? (
+                    <p className="py-3 text-xs text-[#929DAD]">
+                      No files larger than {storageAudit.largeThresholdMb} MB detected.
+                    </p>
+                  ) : (
+                    <div className="max-h-60 overflow-y-auto divide-y divide-[#343B48]">
+                      {storageAudit.largeFiles.map((item) => (
+                        <div
+                          key={item.fullPath}
+                          className="flex items-center justify-between gap-2 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-[#E8F0FF] truncate">
+                                {item.name}
+                              </span>
+                              <span className="rounded border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#F5B74F] shrink-0">
+                                {item.sizeFormatted}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-[#929DAD] truncate">
+                              {item.relativePath} · {item.category}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void runDirectTool('OPEN_FOLDER', { folder: item.parentDir })
+                              }
+                              className="rounded border border-[#343B48] bg-[#2B3240] px-2 py-1 text-[10px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                            >
+                              Folder
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void runDirectTool('DELETE_FILE', { path: item.fullPath })
+                              }
+                              className="rounded border border-[#F06D78]/40 bg-[#F06D78]/10 p-1 text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                              title="Move to Recycle Bin (Confirm)"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-[#343B48] bg-[#191D25] p-3 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#E8F0FF]">
+                      Unnecessary / Duplicate / Temp Files
+                    </span>
+                    <span className="font-mono text-[11px] text-[#F06D78]">
+                      {storageAudit.unnecessaryFiles.length} found
+                    </span>
+                  </div>
+                  {storageAudit.unnecessaryFiles.length === 0 ? (
+                    <p className="py-3 text-xs text-[#929DAD]">
+                      No duplicate copies, temp files, or clutter installers detected.
+                    </p>
+                  ) : (
+                    <div className="max-h-60 overflow-y-auto divide-y divide-[#343B48]">
+                      {storageAudit.unnecessaryFiles.map((item) => (
+                        <div
+                          key={item.fullPath}
+                          className="flex items-center justify-between gap-2 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-[#E8F0FF] truncate">
+                                {item.name}
+                              </span>
+                              <span className="rounded border border-[#343B48] bg-[#111318] px-1.5 py-0.5 font-mono text-[10px] text-[#929DAD] shrink-0">
+                                {item.sizeFormatted}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#F5B74F] truncate">
+                              {item.reasonBangla} · <span className="text-[#929DAD] font-mono">{item.relativePath}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void runDirectTool('OPEN_FOLDER', { folder: item.parentDir })
+                              }
+                              className="rounded border border-[#343B48] bg-[#2B3240] px-2 py-1 text-[10px] text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+                            >
+                              Folder
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void runDirectTool('DELETE_FILE', { path: item.fullPath })
+                              }
+                              className="rounded border border-[#F06D78]/40 bg-[#F06D78]/10 p-1 text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                              title="Move to Recycle Bin (Confirm)"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
         </div>
       )}
 

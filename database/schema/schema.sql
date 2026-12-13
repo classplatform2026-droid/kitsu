@@ -203,6 +203,9 @@ CREATE TABLE IF NOT EXISTS character_preferences (
   floating_enabled INTEGER NOT NULL DEFAULT 1,
   floating_x INTEGER NOT NULL DEFAULT 40,
   floating_y INTEGER NOT NULL DEFAULT 40,
+  window_sitting_enabled INTEGER NOT NULL DEFAULT 1,
+  cursor_play_enabled INTEGER NOT NULL DEFAULT 1,
+  audio_vibe_sync_enabled INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL
 );
 

@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { motion } from 'motion/react';
+import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import type { KitsuEmotion } from '../../types/kitsu';
 import type { IdleMicroAction } from './KitsuTail';
 
@@ -11,6 +12,7 @@ interface KitsuEarsProps {
   microAction?: IdleMicroAction;
   isListening?: boolean;
   isInterrupted?: boolean;
+  audioBeat?: AudioBeatTelemetry | null;
 }
 
 const LEFT_PIVOT = { x: 86, y: 86 };
@@ -24,13 +26,15 @@ export function KitsuEars({
   microAction = 'none',
   isListening = false,
   isInterrupted = false,
+  audioBeat = null,
 }: KitsuEarsProps) {
   const uid = useId();
   const leftClipId = `${uid}-left-ear`;
   const rightClipId = `${uid}-right-ear`;
 
   const dur = 2.4 / Math.max(0.3, speed);
-  const droopy = !isListening && !isInterrupted && (emotion === 'sad' || emotion === 'sleepy' || emotion === 'shy');
+  const beatActive = Boolean(enabled && audioBeat?.active && !isListening && !isInterrupted);
+  const droopy = !isListening && !isInterrupted && !beatActive && (emotion === 'sad' || emotion === 'sleepy' || emotion === 'shy');
   const perked =
     isListening ||
     isInterrupted ||
@@ -40,27 +44,31 @@ export function KitsuEars({
 
   const leftAnim = !enabled
     ? { rotate: droopy ? -10 : isListening ? 4 : 0 }
-    : isInterrupted || microAction === 'ear_perk'
-      ? { rotate: [0, 9, -3, 7, 0] }
-      : droopy
-        ? { rotate: [-10, -14, -10] }
-        : isListening
-          ? { rotate: [4, -1, 4] }
-          : perked
-            ? { rotate: [5, -4, 5] }
-            : { rotate: [0, -5, 0, -2, 0] };
+    : beatActive && audioBeat
+      ? { rotate: audioBeat.earGrooveDeg * 0.9 - audioBeat.beatPulse * 4.5 }
+      : isInterrupted || microAction === 'ear_perk'
+        ? { rotate: [0, 9, -3, 7, 0] }
+        : droopy
+          ? { rotate: [-10, -14, -10] }
+          : isListening
+            ? { rotate: [4, -1, 4] }
+            : perked
+              ? { rotate: [5, -4, 5] }
+              : { rotate: [0, -5, 0, -2, 0] };
 
   const rightAnim = !enabled
     ? { rotate: droopy ? 10 : isListening ? -4 : 0 }
-    : isInterrupted || microAction === 'ear_perk'
-      ? { rotate: [0, -8, 3, -6, 0] }
-      : droopy
-        ? { rotate: [10, 14, 10] }
-        : isListening
-          ? { rotate: [-4, 1, -4] }
-          : perked
-            ? { rotate: [-5, 4, -5] }
-            : { rotate: [0, 5, 0, 2, 0] };
+    : beatActive && audioBeat
+      ? { rotate: -audioBeat.earGrooveDeg * 0.9 + audioBeat.beatPulse * 4.5 }
+      : isInterrupted || microAction === 'ear_perk'
+        ? { rotate: [0, -8, 3, -6, 0] }
+        : droopy
+          ? { rotate: [10, 14, 10] }
+          : isListening
+            ? { rotate: [-4, 1, -4] }
+            : perked
+              ? { rotate: [-5, 4, -5] }
+              : { rotate: [0, 5, 0, 2, 0] };
 
   const leftEarPath = 'M 66 102 C 52 64, 56 30, 73 25 C 89 22, 104 48, 110 86 Z';
   const rightEarPath = 'M 182 102 C 196 64, 192 30, 175 25 C 159 22, 144 48, 138 86 Z';
@@ -81,13 +89,15 @@ export function KitsuEars({
           style={{ transformOrigin: '0px 0px' }}
           animate={leftAnim}
           transition={
-            enabled
-              ? {
-                  duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
-                  repeat: Infinity,
-                  ease: 'easeInOut',
-                }
-              : { duration: 0.3 }
+            beatActive
+              ? { duration: 0.09, ease: 'easeOut' }
+              : enabled
+                ? {
+                    duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
+                    repeat: Infinity,
+                    ease: 'easeInOut',
+                  }
+                : { duration: 0.3 }
           }
         >
           <g transform={`translate(${-LEFT_PIVOT.x}, ${-LEFT_PIVOT.y})`}>
@@ -117,14 +127,16 @@ export function KitsuEars({
           style={{ transformOrigin: '0px 0px' }}
           animate={rightAnim}
           transition={
-            enabled
-              ? {
-                  duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
-                  delay: microAction === 'ear_perk' ? 0.06 : 0.14,
-                  repeat: Infinity,
-                  ease: 'easeInOut',
-                }
-              : { duration: 0.3 }
+            beatActive
+              ? { duration: 0.09, ease: 'easeOut' }
+              : enabled
+                ? {
+                    duration: microAction === 'ear_perk' ? 0.55 / Math.max(0.3, speed) : dur,
+                    delay: microAction === 'ear_perk' ? 0.06 : 0.14,
+                    repeat: Infinity,
+                    ease: 'easeInOut',
+                  }
+                : { duration: 0.3 }
           }
         >
           <g transform={`translate(${-RIGHT_PIVOT.x}, ${-RIGHT_PIVOT.y})`}>

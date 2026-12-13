@@ -365,4 +365,19 @@ describe('Kitsu Low-Cost Preference Memory System', () => {
       `Expected ${tight.estimatedTokens} <= ${tight.budgetTokens}`
     );
   });
+
+  it('preserves Bengali Unicode topic slugs when creating memories manually', () => {
+    const banglaMem = createMemory({
+      category: 'ongoing_projects',
+      memory_type: 'long_term',
+      title: 'কিৎসু বাংলা প্রজেক্ট',
+      content: 'ডাউনলোড অর্গানাইজার ও মেমরি সিস্টেম নিয়ে কাজ করছি',
+      topic: 'প্রজেক্ট আপডেট',
+      tags: 'kitsu,bangla',
+    });
+    assert.equal(banglaMem.topic, 'প্রজেক্ট-আপডেট');
+    const topicRow = listMemoryTopics().find((t) => t.slug === 'প্রজেক্ট-আপডেট');
+    assert.ok(topicRow);
+    assert.equal(topicRow.memory_count, 1);
+  });
 });

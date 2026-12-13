@@ -366,14 +366,18 @@ function syncMemoryFtsRow(db: DatabaseSync, mem: MemoryItem): void {
 }
 
 export function upsertMemoryTopicCount(db: DatabaseSync, topicSlug: string, nowIso = new Date().toISOString()): void {
-  const cleanSlug = (topicSlug || 'general')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-|-$/g, '') || 'general';
+  const cleanSlug =
+    (topicSlug || 'general')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60)
+      .replace(/^-+|-+$/g, '') || 'general';
   const label = cleanSlug
     .split('-')
+    .filter(Boolean)
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ');
+    .join(' ') || 'General';
   const countRow = db
     .prepare('SELECT COUNT(*) AS cnt FROM memories WHERE topic = ? AND is_archived = 0')
     .get(cleanSlug) as { cnt: number };
@@ -543,9 +547,10 @@ export function createMemory(input: {
   const cleanTopic =
     (input.topic || 'general')
       .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 60) || 'general';
+      .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60)
+      .replace(/^-+|-+$/g, '') || 'general';
   const memType = input.memory_type ?? inferMemoryLayerFromCategory(input.category);
   const defaultImportanceByCategory: Record<MemoryCategory, number> = {
     important_instructions: 8,
@@ -631,9 +636,10 @@ export function updateMemory(
   const nextTopic =
     (updates.topic ?? existing.topic ?? 'general')
       .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 60) || 'general';
+      .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60)
+      .replace(/^-+|-+$/g, '') || 'general';
   const nextHash = computeMemoryHash(nextTitle, nextContent);
 
   db.prepare(`
@@ -1471,7 +1477,15 @@ export function getTokenUsageSummary(): TokenUsageSummary {
 // Character Preferences
 export function getCharacterPreferences(): CharacterPreferences {
   const db = getDb();
-  return db.prepare('SELECT * FROM character_preferences WHERE id = 1').get() as unknown as CharacterPreferences;
+  const row = db
+    .prepare('SELECT * FROM character_preferences WHERE id = 1')
+    .get() as unknown as Partial<CharacterPreferences>;
+  return {
+    ...(row as CharacterPreferences),
+    window_sitting_enabled: row.window_sitting_enabled ?? 1,
+    cursor_play_enabled: row.cursor_play_enabled ?? 1,
+    audio_vibe_sync_enabled: row.audio_vibe_sync_enabled ?? 1,
+  };
 }
 
 export function updateCharacterPreferences(updates: Partial<CharacterPreferences>): CharacterPreferences {
@@ -1483,7 +1497,8 @@ export function updateCharacterPreferences(updates: Partial<CharacterPreferences
     SET character_size = ?, floating_size = ?, animation_speed = ?,
         idle_breathing = ?, gentle_floating = ?, blinking = ?,
         tail_wagging = ?, ear_movement = ?, head_tilting = ?,
-        floating_enabled = ?, floating_x = ?, floating_y = ?, updated_at = ?
+        floating_enabled = ?, floating_x = ?, floating_y = ?,
+        window_sitting_enabled = ?, cursor_play_enabled = ?, audio_vibe_sync_enabled = ?, updated_at = ?
     WHERE id = 1
   `).run(
     updates.character_size ?? curr.character_size,
@@ -1498,6 +1513,9 @@ export function updateCharacterPreferences(updates: Partial<CharacterPreferences
     updates.floating_enabled ?? curr.floating_enabled,
     updates.floating_x ?? curr.floating_x,
     updates.floating_y ?? curr.floating_y,
+    updates.window_sitting_enabled ?? curr.window_sitting_enabled ?? 1,
+    updates.cursor_play_enabled ?? curr.cursor_play_enabled ?? 1,
+    updates.audio_vibe_sync_enabled ?? curr.audio_vibe_sync_enabled ?? 1,
     now
   );
   return getCharacterPreferences();

@@ -16,6 +16,10 @@ import type {
   ActiveMiniActivityId,
   AutonomousActivityId,
 } from '../../services/activity/autonomousActivityScheduler';
+import {
+  stepAmbientContextVibe,
+  type AudioBeatTelemetry,
+} from '../../services/companion/audioBeatEngine';
 import { useKitsu } from '../../store/KitsuContext';
 import type { KitsuEmotion } from '../../types/kitsu';
 
@@ -61,7 +65,10 @@ const MOTION_CHANNELS: Array<{
     | 'blinking'
     | 'tail_wagging'
     | 'ear_movement'
-    | 'head_tilting';
+    | 'head_tilting'
+    | 'window_sitting_enabled'
+    | 'cursor_play_enabled'
+    | 'audio_vibe_sync_enabled';
   label: string;
 }> = [
   { key: 'idle_breathing', label: 'Breathing' },
@@ -70,6 +77,9 @@ const MOTION_CHANNELS: Array<{
   { key: 'tail_wagging', label: 'Tail Wag' },
   { key: 'ear_movement', label: 'Ears' },
   { key: 'head_tilting', label: 'Head Tilt' },
+  { key: 'window_sitting_enabled', label: 'Window Sit' },
+  { key: 'cursor_play_enabled', label: 'Cursor Play' },
+  { key: 'audio_vibe_sync_enabled', label: 'Beat Vibe' },
 ];
 
 export function CharacterStudioPage() {
@@ -89,10 +99,14 @@ export function CharacterStudioPage() {
     companionContext,
     recordMoodInteraction,
     updateKitsuLore,
+    audioBeatState,
   } = useKitsu();
 
   const [studioAction, setStudioAction] = useState<IdleMicroAction>('none');
   const [previewActivity, setPreviewActivity] = useState<AutonomousActivityId>('idle');
+  const [previewPerched, setPreviewPerched] = useState(false);
+  const [previewBeatActive, setPreviewBeatActive] = useState(false);
+  const [previewBeat, setPreviewBeat] = useState<AudioBeatTelemetry | null>(null);
   const [stageBubble, setStageBubble] = useState<string | null>(null);
   const [stageBurst, setStageBurst] = useState<KitsuParticleBurst>('none');
   const [stageBurstKey, setStageBurstKey] = useState(0);
@@ -100,6 +114,22 @@ export function CharacterStudioPage() {
   const actionTimerRef = useRef<number | null>(null);
   const activityTimerRef = useRef<number | null>(null);
   const bubbleTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!previewBeatActive) {
+      setPreviewBeat(null);
+      return;
+    }
+    const tick = () => {
+      const sample = stepAmbientContextVibe('music', Date.now());
+      setPreviewBeat({ ...sample, bpm: 122 });
+    };
+    tick();
+    const timer = window.setInterval(tick, 65);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [previewBeatActive]);
 
   useEffect(() => {
     return () => {
@@ -161,6 +191,8 @@ export function CharacterStudioPage() {
   const resetDefaults = () => {
     setStudioAction('none');
     setPreviewActivity('idle');
+    setPreviewPerched(false);
+    setPreviewBeatActive(false);
     setEmotion('neutral', { persistent: true });
     setAutonomousEnabled(true);
     void updateCharacterPrefs({
@@ -173,6 +205,9 @@ export function CharacterStudioPage() {
       tail_wagging: 1,
       ear_movement: 1,
       head_tilting: 1,
+      window_sitting_enabled: 1,
+      cursor_play_enabled: 1,
+      audio_vibe_sync_enabled: 1,
     });
   };
 
@@ -193,6 +228,8 @@ export function CharacterStudioPage() {
             mouthLevel={mouthLevel}
             externalAction={studioAction}
             autonomousActivity={previewActivity}
+            isPerched={previewPerched}
+            audioBeat={previewBeat ?? (isSpeaking ? null : audioBeatState)}
             particleBurst={stageBurst}
             particleBurstKey={stageBurstKey}
             onInteractClick={() => setEmotion('excited', { persistent: true })}
@@ -200,19 +237,46 @@ export function CharacterStudioPage() {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-[#2C3340] pt-4">
-          <button
-            type="button"
-            onClick={() => setIsSpeaking(!isSpeaking)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              isSpeaking
-                ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
-                : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
-            }`}
-          >
-            <Volume2 className="h-3.5 w-3.5" />
-            <span>{isSpeaking ? 'Stop Mouth' : 'Test Mouth'}</span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#2C3340] pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsSpeaking(!isSpeaking)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isSpeaking
+                  ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+            >
+              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+              <span>{isSpeaking ? 'Stop Mouth' : 'Test Mouth'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPreviewPerched((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                previewPerched
+                  ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+            >
+              <span>{previewPerched ? 'Stop Sit' : 'Window Sit'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPreviewBeatActive((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                previewBeatActive
+                  ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+            >
+              <Music className="h-3.5 w-3.5 shrink-0" />
+              <span>{previewBeatActive ? 'Stop Beat · 122 BPM' : 'Test Beat'}</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -377,7 +441,7 @@ export function CharacterStudioPage() {
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 pt-1">
             {MOTION_CHANNELS.map((item) => {
-              const enabled = characterPrefs[item.key] === 1;
+              const enabled = (characterPrefs[item.key] ?? 1) === 1;
               return (
                 <button
                   key={item.key}

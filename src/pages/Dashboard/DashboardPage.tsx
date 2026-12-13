@@ -106,6 +106,12 @@ export function DashboardPage() {
     lastScreenAssist,
     clearLastScreenAssist,
     runScreenAssist,
+    audioBeatState,
+    audioBeatCaptureSource,
+    audioBeatError,
+    startAudioBeatSync,
+    stopAudioBeatSync,
+    clearAudioBeatError,
   } = useKitsu();
 
   const [systemInfo, setSystemInfo] = useState<{
@@ -357,6 +363,15 @@ export function DashboardPage() {
               }
             }}
             onToggleLiveMute={toggleLiveMute}
+            audioBeat={isSpeaking || isLiveVoiceActive ? null : audioBeatState}
+            audioBeatSource={audioBeatCaptureSource}
+            audioBeatError={audioBeatError}
+            onStartAudioBeatSync={(mode) => {
+              notifyUserInteraction();
+              void startAudioBeatSync(mode);
+            }}
+            onStopAudioBeatSync={stopAudioBeatSync}
+            onClearAudioBeatError={clearAudioBeatError}
           />
         </div>
 

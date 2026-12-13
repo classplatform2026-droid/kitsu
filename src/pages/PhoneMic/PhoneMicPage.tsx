@@ -30,6 +30,9 @@ const MOBILE_KITSU_PREFS: CharacterPreferences = {
   floating_enabled: 0,
   floating_x: 0,
   floating_y: 0,
+  window_sitting_enabled: 0,
+  cursor_play_enabled: 1,
+  audio_vibe_sync_enabled: 0,
   updated_at: '',
 };
 

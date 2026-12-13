@@ -20,6 +20,7 @@ import {
 } from './automationController.ts';
 import { downloadMediaSafe, playMediaTrack } from './mediaController.ts';
 import {
+  auditSafeFolderStorage,
   copyOrMoveSafeFile,
   createSafeFolder,
   openSafePathInOS,
@@ -556,18 +557,72 @@ const TOOLS: PcToolDefinition[] = [
   {
     name: 'ORGANIZE_FOLDER',
     intent: 'ORGANIZE_FOLDER',
-    description: 'Organize loose files in a folder into Documents, Images, Audio, Videos, Archives, and Code subfolders',
+    description:
+      'Organize loose files in an approved folder into Images, PDFs, Videos, Software, Documents, Audio, Archives, Code, and Others subfolders and report large or unnecessary files',
     riskLevel: 'medium',
-    confirmPromptBangla: (p) => `"${p.folder}" ফোল্ডারের ফাইলগুলো ক্যাটাগরি অনুযায়ী গুছিয়ে দেবো কি?`,
+    confirmPromptBangla: (p) =>
+      `"${p.folder}" ফোল্ডারের ছবি, PDF, ভিডিও ও সফটওয়্যারগুলো আলাদা ফোল্ডারে গুছিয়ে দিয়ে বড়/অপ্রয়োজনীয় ফাইলগুলো খুঁজে দেখাবো কি?`,
+    prepareConfirmation: (p, ctx) => {
+      const folder = String(p.folder || 'Downloads');
+      const thresholdMb =
+        typeof p.largeThresholdMb === 'number' && Number.isFinite(p.largeThresholdMb)
+          ? p.largeThresholdMb
+          : 50;
+      const preview = organizeSafeFolder({
+        folder,
+        approvedFolders: ctx.approvedFolders,
+        dryRun: true,
+        largeThresholdMb: thresholdMb,
+      });
+      if (!preview.ok) {
+        return { ok: false, errorBangla: preview.errorBangla || 'ফোল্ডারটি যাচাই করা যায়নি।' };
+      }
+
+      const categoryParts = Object.entries(preview.categoryCounts)
+        .filter(([, count]) => count > 0)
+        .map(([cat, count]) => `${cat}: ${count}`);
+      const audit = preview.audit;
+      const clutterCount = audit
+        ? audit.largeFiles.length + audit.unnecessaryFiles.length
+        : 0;
+
+      let promptBangla =
+        preview.movedCount > 0
+          ? `"${folder}" ফোল্ডারে ${preview.movedCount}টি ফাইল আলাদা ক্যাটাগরিতে (${categoryParts.join(', ')}) সাজানো যাবে।`
+          : `"${folder}" ফোল্ডারে নতুন সাজানোর মতো কোনো আলগা ফাইল নেই।`;
+
+      if (audit && clutterCount > 0) {
+        promptBangla += ` এছাড়া ${audit.largeFiles.length}টি বড় এবং ${audit.unnecessaryFiles.length}টি অপ্রয়োজনীয় ফাইল (${audit.reclaimableFormatted}) পাওয়া গেছে।`;
+      }
+      promptBangla += ' কাজটা শুরু করবো কি?';
+
+      return {
+        ok: true,
+        promptBangla,
+        previewData: {
+          dryRun: true,
+          folderPath: preview.folderPath,
+          previewCount: preview.movedCount,
+          categoryCounts: preview.categoryCounts,
+          summary: preview.summary.slice(0, 15),
+          audit: preview.audit,
+        },
+      };
+    },
     validate: (p) => {
-      const folder = String(p.folder || '').trim();
-      if (!folder) return { valid: false, normalized: {}, errorBangla: 'কোন ফোল্ডারটি গুছিয়ে দিতে হবে?' };
-      return { valid: true, normalized: { folder } };
+      const folder = String(p.folder || 'Downloads').trim() || 'Downloads';
+      const largeThresholdMb =
+        p.largeThresholdMb !== undefined && Number.isFinite(Number(p.largeThresholdMb))
+          ? Math.max(1, Number(p.largeThresholdMb))
+          : 50;
+      return { valid: true, normalized: { folder, largeThresholdMb } };
     },
     execute: async (p, ctx) => {
       const res = organizeSafeFolder({
         folder: String(p.folder),
         approvedFolders: ctx.approvedFolders,
+        largeThresholdMb:
+          typeof p.largeThresholdMb === 'number' ? p.largeThresholdMb : 50,
       });
       if (!res.ok) {
         return {
@@ -578,15 +633,104 @@ const TOOLS: PcToolDefinition[] = [
           error: res.errorBangla,
         };
       }
+
+      const catLabels = Object.entries(res.categoryCounts)
+        .filter(([, count]) => count > 0)
+        .map(([cat, count]) => `${cat}: ${count}টি`);
+
+      const audit = res.audit;
+      const largeCount = audit?.largeFiles.length ?? 0;
+      const clutterCount = audit?.unnecessaryFiles.length ?? 0;
+
+      const parts: string[] = [];
+      if (res.movedCount > 0) {
+        parts.push(
+          `হয়ে গেছে! "${p.folder}" ফোল্ডারের ${res.movedCount}টি ফাইল সুন্দরভাবে সাজিয়ে দিয়েছি (${catLabels.join(', ')})।`
+        );
+      } else {
+        parts.push(`"${p.folder}" ফোল্ডার আগে থেকেই গোছানো আছে (নতুন আলগা ফাইল নেই)।`);
+      }
+
+      if (audit && (largeCount > 0 || clutterCount > 0)) {
+        const topLarge = audit.largeFiles[0];
+        const sampleHint = topLarge ? ` সবচেয়ে বড় ফাইল: ${topLarge.name} (${topLarge.sizeFormatted})।` : '';
+        parts.push(
+          `এছাড়া স্ক্যান করে ${largeCount}টি বড় ফাইল এবং ${clutterCount}টি অপ্রয়োজনীয় ফাইল খুঁজে পেয়েছি (মোট ${audit.reclaimableFormatted} জায়গা খালি করা সম্ভব)।${sampleHint}`
+        );
+      } else if (audit) {
+        parts.push('কোনো বড় বা অপ্রয়োজনীয় ফাইল পাওয়া যায়নি—সবকিছু পরিষ্কার!');
+      }
+
       return {
         ok: true,
-        resultSummary: `Organized ${res.movedCount} files in ${p.folder}`,
-        bengaliResponse:
-          res.movedCount > 0
-            ? `হয়ে গেছে! ${res.movedCount}টি ফাইল সুন্দরভাবে আলাদা ফোল্ডারে গুছিয়ে দিয়েছি।`
-            : 'এই ফোল্ডারে সাজানোর মতো নতুন কোনো ফাইল নেই।',
+        resultSummary: `Organized ${res.movedCount} files in ${p.folder} (found ${largeCount} large, ${clutterCount} clutter)`,
+        bengaliResponse: parts.join(' '),
         emotion: 'happy',
-        data: { movedCount: res.movedCount, summary: res.summary },
+        data: {
+          folderPath: res.folderPath,
+          movedCount: res.movedCount,
+          skippedCount: res.skippedCount,
+          skippedPartialCount: res.skippedPartialCount,
+          categoryCounts: res.categoryCounts,
+          movedItems: res.movedItems.slice(0, 40),
+          summary: res.summary,
+          audit: res.audit,
+        },
+      };
+    },
+  },
+  {
+    name: 'AUDIT_FOLDER_STORAGE',
+    intent: 'AUDIT_FOLDER_STORAGE',
+    description:
+      'Scan an approved folder for large files, temporary/incomplete downloads, duplicates, and bulky installers to help free disk space',
+    riskLevel: 'low',
+    validate: (p) => {
+      const folder = String(p.folder || 'Downloads').trim() || 'Downloads';
+      const largeThresholdMb =
+        p.largeThresholdMb !== undefined && Number.isFinite(Number(p.largeThresholdMb))
+          ? Math.max(1, Number(p.largeThresholdMb))
+          : 50;
+      return { valid: true, normalized: { folder, largeThresholdMb } };
+    },
+    execute: async (p, ctx) => {
+      const audit = auditSafeFolderStorage({
+        folder: String(p.folder),
+        approvedFolders: ctx.approvedFolders,
+        largeThresholdMb:
+          typeof p.largeThresholdMb === 'number' ? p.largeThresholdMb : 50,
+      });
+      if (!audit.ok) {
+        return {
+          ok: false,
+          resultSummary: 'Folder storage audit failed',
+          bengaliResponse: audit.errorBangla || 'ফোল্ডারটি স্ক্যান করা যায়নি।',
+          emotion: 'sad',
+          error: audit.errorBangla,
+        };
+      }
+
+      const largeCount = audit.largeFiles.length;
+      const clutterCount = audit.unnecessaryFiles.length;
+      const topLarge = audit.largeFiles[0];
+      const topClutter = audit.unnecessaryFiles[0];
+
+      let bengaliResponse = `"${audit.folderName}" ফোল্ডারে মোট ${audit.totalFilesScanned}টি ফাইল (${audit.totalSizeFormatted}) স্ক্যান করেছি। `;
+      if (largeCount === 0 && clutterCount === 0) {
+        bengaliResponse += `কোনো বড় (${audit.largeThresholdMb} MB+) বা অপ্রয়োজনীয় ফাইল পাওয়া যায়নি!`;
+      } else {
+        const highlights: string[] = [];
+        if (topLarge) highlights.push(`বড়: ${topLarge.name} (${topLarge.sizeFormatted})`);
+        if (topClutter) highlights.push(`অপ্রয়োজনীয়: ${topClutter.name} (${topClutter.reasonBangla})`);
+        bengaliResponse += `${largeCount}টি বড় ফাইল এবং ${clutterCount}টি অপ্রয়োজনীয়/ডুপ্লিকেট ফাইল পাওয়া গেছে—প্রায় ${audit.reclaimableFormatted} জায়গা বাঁচানো সম্ভব। ${highlights.join(' | ')}`;
+      }
+
+      return {
+        ok: true,
+        resultSummary: `Scanned ${audit.totalFilesScanned} files in ${audit.folderName}: ${largeCount} large, ${clutterCount} clutter`,
+        bengaliResponse,
+        emotion: largeCount + clutterCount > 0 ? 'surprised' : 'happy',
+        data: { audit },
       };
     },
   },
@@ -1331,11 +1475,37 @@ export async function runPcToolWithSecurity(params: {
     };
   }
 
+  const ctx: PcToolContext = {
+    approvedFolders: settings.approved_folders || [],
+    allowScreenVisionUpload: Boolean(settings.pc_control?.allowScreenVisionUpload),
+    source: params.source,
+    signal: getAutomationAbortSignal(),
+  };
+
   // Enforce permission levels: MEDIUM and HIGH require explicit confirmation unless already confirmed
   if ((tool.riskLevel === 'medium' || tool.riskLevel === 'high') && !params.skipConfirmation) {
-    const promptBangla =
+    let promptBangla =
       tool.confirmPromptBangla?.(validation.normalized) ??
       'এই কাজটা করার আগে তোমার অনুমতি লাগবে। করবো কি?';
+    let previewData: Record<string, unknown> | undefined;
+
+    if (tool.prepareConfirmation) {
+      const prep = tool.prepareConfirmation(validation.normalized, ctx);
+      if (!prep.ok) {
+        return {
+          ok: false,
+          status: 'failed',
+          toolName: tool.name,
+          intent: tool.intent,
+          riskLevel: tool.riskLevel,
+          emotion: 'sad',
+          bengaliResponse: prep.errorBangla || 'কাজটি যাচাই করা যায়নি।',
+          error: prep.errorBangla,
+        };
+      }
+      if (prep.promptBangla) promptBangla = prep.promptBangla;
+      previewData = prep.previewData;
+    }
 
     const logged = recordPcAction({
       toolName: tool.name,
@@ -1371,15 +1541,9 @@ export async function runPcToolWithSecurity(params: {
       confirmPromptBangla: promptBangla,
       bengaliResponse: promptBangla,
       usedAiRouter: params.usedAiRouter,
+      data: previewData,
     };
   }
-
-  const ctx: PcToolContext = {
-    approvedFolders: settings.approved_folders || [],
-    allowScreenVisionUpload: Boolean(settings.pc_control?.allowScreenVisionUpload),
-    source: params.source,
-    signal: getAutomationAbortSignal(),
-  };
 
   try {
     const outcome = await tool.execute(validation.normalized, ctx);

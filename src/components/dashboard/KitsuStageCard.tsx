@@ -6,13 +6,16 @@ import {
   Mic,
   MicOff,
   Monitor,
+  Music,
   PhoneCall,
   PhoneOff,
+  Radio,
   Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
+import type { AudioBeatSource, AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import type { GameInvitation, GameReactionState } from '../../services/games/gameTypes';
 import type { LiveVoiceState } from '../../services/voice/liveVoiceClient';
 import type {
@@ -66,6 +69,12 @@ interface KitsuStageCardProps {
   onSpeakBubble: () => void;
   onToggleLiveVoice?: () => void;
   onToggleLiveMute?: () => void;
+  audioBeat?: AudioBeatTelemetry | null;
+  audioBeatSource?: AudioBeatSource;
+  audioBeatError?: string | null;
+  onStartAudioBeatSync?: (mode: 'system' | 'mic') => void;
+  onStopAudioBeatSync?: () => void;
+  onClearAudioBeatError?: () => void;
 }
 
 const ROOM_IMAGE_URL = '/src/assets/images/kitsu_virtual_room_1796867290718.jpg';
@@ -128,10 +137,17 @@ export function KitsuStageCard({
   onSpeakBubble,
   onToggleLiveVoice,
   onToggleLiveMute,
+  audioBeat = null,
+  audioBeatSource = 'off',
+  audioBeatError = null,
+  onStartAudioBeatSync,
+  onStopAudioBeatSync,
+  onClearAudioBeatError,
 }: KitsuStageCardProps) {
   const [gazeOffset, setGazeOffset] = useState({ x: 0, y: 0 });
   const [imgFailed, setImgFailed] = useState(false);
   const [screenPanelOpen, setScreenPanelOpen] = useState(false);
+  const [beatPanelOpen, setBeatPanelOpen] = useState(false);
   const [screenQuestion, setScreenQuestion] = useState('');
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -144,15 +160,35 @@ export function KitsuStageCard({
     });
   };
 
+  const isLiveAudioBeat = audioBeatSource === 'system' || audioBeatSource === 'mic';
+  const beatActive = Boolean(audioBeat?.active && !isSpeaking && !isLiveVoiceActive);
+  const beatVibeText = !beatActive || !audioBeat
+    ? null
+    : `${
+        audioBeat.vibe === 'match'
+          ? 'Match Vibe'
+          : audioBeat.vibe === 'cinema'
+            ? 'Cinema Vibe'
+            : 'Music Vibe'
+      } · ${
+        audioBeat.bpm > 0
+          ? `${audioBeat.bpm} BPM`
+          : audioBeat.source === 'ambient'
+            ? 'Context'
+            : 'Live Beat'
+      }`;
+
   const stageSubtitle = isScreenAssisting
     ? 'Looking at screen...'
     : isLiveVoiceActive
       ? isMicMuted
         ? 'Mic Muted'
         : LIVE_STAGE_LABELS[liveVoiceState] || 'Live Active'
-      : autonomousActivity !== 'idle' && activityLabel
-        ? activityLabel
-        : 'Kitsu Companion';
+      : beatVibeText
+        ? beatVibeText
+        : autonomousActivity !== 'idle' && activityLabel
+          ? activityLabel
+          : 'Kitsu Companion';
 
   const roomOffsetX = autonomousActivity === 'walk_room' ? Math.round(walkX * 0.72) : 0;
   const roomOffsetY = autonomousActivity === 'walk_room' ? walkY : 0;
@@ -213,12 +249,14 @@ export function KitsuStageCard({
           <span className="font-medium shrink-0">{EMOTION_LABELS[emotion]}</span>
           <span className="text-[#929DAD] shrink-0" aria-hidden="true">·</span>
           <span
-            className={`truncate ${
+            className={`truncate tabular-nums ${
               isLiveVoiceActive
                 ? 'font-medium text-[#42C98A]'
-                : autonomousActivity !== 'idle'
-                  ? 'text-[#E8F0FF]/90'
-                  : 'text-[#929DAD]'
+                : beatActive
+                  ? 'font-medium text-[#5BA2FF]'
+                  : autonomousActivity !== 'idle'
+                    ? 'text-[#E8F0FF]/90'
+                    : 'text-[#929DAD]'
             }`}
           >
             {stageSubtitle}
@@ -226,10 +264,53 @@ export function KitsuStageCard({
         </div>
 
         <div className="relative flex items-center gap-2 shrink-0">
+          {onStartAudioBeatSync && onStopAudioBeatSync && (
+            <button
+              type="button"
+              onClick={() => {
+                setScreenPanelOpen(false);
+                if (isLiveAudioBeat) {
+                  setBeatPanelOpen(false);
+                  onStopAudioBeatSync();
+                  return;
+                }
+                if (typeof window !== 'undefined' && window.kitsuDesktop?.isElectron) {
+                  setBeatPanelOpen(false);
+                  onClearAudioBeatError?.();
+                  onStartAudioBeatSync('system');
+                } else {
+                  setBeatPanelOpen((v) => !v);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isLiveAudioBeat
+                  ? 'border-[#42C98A]/60 bg-[#42C98A]/12 text-[#42C98A]'
+                  : beatPanelOpen || beatActive
+                    ? 'border-[#368BFF] bg-[#263C5B] text-[#E8F0FF]'
+                    : 'border-[#343B48] bg-[#222630]/85 text-[#E8F0FF] hover:border-[#368BFF]/60'
+              }`}
+              title={
+                isLiveAudioBeat
+                  ? 'Stop local audio beat sync'
+                  : 'Sync Kitsu ears, tail, and head to music/movies/match beats (zero AI)'
+              }
+            >
+              {isLiveAudioBeat ? (
+                <Radio className="h-3.5 w-3.5 text-[#42C98A] shrink-0" />
+              ) : (
+                <Music className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+              )}
+              <span>{isLiveAudioBeat ? 'Stop Beat' : 'Beat Sync'}</span>
+            </button>
+          )}
+
           {onRequestScreenAssist && (
             <button
               type="button"
-              onClick={() => setScreenPanelOpen((v) => !v)}
+              onClick={() => {
+                setBeatPanelOpen(false);
+                setScreenPanelOpen((v) => !v);
+              }}
               disabled={isScreenAssisting}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 screenPanelOpen || isScreenAssisting
@@ -348,6 +429,57 @@ export function KitsuStageCard({
                   Ask
                 </button>
               </form>
+            </div>
+          )}
+
+          {/* Compact Beat Sync Audio Source Popover (Browser mode or error recovery) */}
+          {(beatPanelOpen || Boolean(audioBeatError)) && !isLiveAudioBeat && onStartAudioBeatSync && (
+            <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
+              <div className="flex items-center justify-between pb-2 border-b border-[#2C3340]">
+                <span className="text-xs font-semibold text-[#E8F0FF]">Audio-Beat &amp; Vibe Sync</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBeatPanelOpen(false);
+                    onClearAudioBeatError?.();
+                  }}
+                  className="text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] leading-relaxed text-[#929DAD]">
+                কোনো AI ছাড়াই স্থানীয় FFT বিট ডিটেকশন—কোনো অডিও সেভ বা আপলোড হয় না।
+              </p>
+              {audioBeatError && (
+                <p className="mt-2 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-2.5 py-1.5 text-[11px] leading-snug text-[#F06D78]">
+                  {audioBeatError}
+                </p>
+              )}
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBeatPanelOpen(false);
+                    onClearAudioBeatError?.();
+                    onStartAudioBeatSync('system');
+                  }}
+                  className="rounded-lg border border-[#368BFF]/50 bg-[#223552] px-2.5 py-1.5 text-[11px] font-medium text-[#E8F0FF] hover:bg-[#2A4266] cursor-pointer whitespace-nowrap"
+                >
+                  System / Tab Audio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBeatPanelOpen(false);
+                    onClearAudioBeatError?.();
+                    onStartAudioBeatSync('mic');
+                  }}
+                  className="rounded-lg border border-[#343B48] bg-[#222630] px-2.5 py-1.5 text-[11px] font-medium text-[#E8F0FF] hover:border-[#368BFF]/60 cursor-pointer whitespace-nowrap"
+                >
+                  Room Mic
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -480,6 +612,7 @@ export function KitsuStageCard({
           autonomousActivity={autonomousActivity}
           activityFacing={activityFacing}
           gameReaction={gameReaction}
+          audioBeat={beatActive ? audioBeat : null}
           particleBurst={particleBurst}
           particleBurstKey={particleBurstKey}
           onInteractZone={onInteractZone ? (zone) => onInteractZone(zone) : undefined}

@@ -26,6 +26,10 @@ export function getCompanionWindowDimensions(
 
 const programmaticMoveUntil = new WeakMap<BrowserWindow, number>();
 
+export function markProgrammaticWindowAdjust(win: BrowserWindow, durationMs = 250): void {
+  programmaticMoveUntil.set(win, Date.now() + durationMs);
+}
+
 export function isProgrammaticWindowAdjust(win: BrowserWindow): boolean {
   const until = programmaticMoveUntil.get(win) ?? 0;
   return Date.now() < until;

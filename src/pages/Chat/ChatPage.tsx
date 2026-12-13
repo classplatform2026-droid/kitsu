@@ -869,6 +869,78 @@ export function ChatPage() {
                                 {pcAction.bengaliResponse}
                               </p>
                             )}
+                            {(() => {
+                              const counts =
+                                pcAction?.data?.categoryCounts &&
+                                typeof pcAction.data.categoryCounts === 'object'
+                                  ? Object.entries(
+                                      pcAction.data.categoryCounts as Record<string, number>
+                                    ).filter(([, n]) => typeof n === 'number' && n > 0)
+                                  : [];
+                              const audit = pcAction?.data?.audit as
+                                | {
+                                    reclaimableFormatted?: string;
+                                    largeFiles?: Array<{
+                                      name: string;
+                                      sizeFormatted: string;
+                                    }>;
+                                    unnecessaryFiles?: Array<{
+                                      name: string;
+                                      sizeFormatted: string;
+                                      reasonBangla: string;
+                                    }>;
+                                  }
+                                | undefined;
+                              const largeFiles = Array.isArray(audit?.largeFiles)
+                                ? audit!.largeFiles.slice(0, 4)
+                                : [];
+                              const unnecessaryFiles = Array.isArray(audit?.unnecessaryFiles)
+                                ? audit!.unnecessaryFiles.slice(0, 4)
+                                : [];
+
+                              if (
+                                counts.length === 0 &&
+                                largeFiles.length === 0 &&
+                                unnecessaryFiles.length === 0
+                              ) {
+                                return null;
+                              }
+                              return (
+                                <div className="mt-2 space-y-1.5 border-t border-[#2C3340] pt-2">
+                                  {counts.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {counts.map(([cat, count]) => (
+                                        <span
+                                          key={cat}
+                                          className="rounded-md border border-[#343B48] bg-[#191D25] px-2 py-0.5 text-[10px] text-[#E8F0FF]"
+                                        >
+                                          {cat}: <span className="font-mono text-[#5BA2FF]">{count}</span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {(largeFiles.length > 0 || unnecessaryFiles.length > 0) && (
+                                    <div className="space-y-1 text-[11px] text-[#929DAD]">
+                                      {audit?.reclaimableFormatted && (
+                                        <div className="font-medium text-[#F5B74F]">
+                                          বড়/অপ্রয়োজনীয় ফাইল ({audit.reclaimableFormatted}):
+                                        </div>
+                                      )}
+                                      {largeFiles.map((lf) => (
+                                        <div key={`lf-${lf.name}`} className="truncate">
+                                          • বড় ফাইল: <span className="text-[#E8F0FF]">{lf.name}</span> ({lf.sizeFormatted})
+                                        </div>
+                                      ))}
+                                      {unnecessaryFiles.map((uf) => (
+                                        <div key={`uf-${uf.name}`} className="truncate">
+                                          • {uf.reasonBangla}: <span className="text-[#E8F0FF]">{uf.name}</span> ({uf.sizeFormatted})
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                             {(safeActionUrl || savedFilename) && (
                               <div className="mt-2 flex flex-wrap items-center gap-2">
                                 {safeActionUrl && (

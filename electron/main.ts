@@ -13,6 +13,7 @@ import {
 } from 'electron';
 import type { Tray } from 'electron';
 import { classifyClipboardText } from '../src/utils/clipboardClassifier';
+import { createDeskFoxTracker, type DeskFoxTrackerHandle } from './deskFoxTracker';
 import { registerIpcHandlers } from './ipc/handlers';
 import { createSystemTray, resolveAppIconImage } from './tray';
 import {
@@ -119,6 +120,9 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
   floating_x: number;
   floating_y: number;
   floating_size: number;
+  window_sitting_enabled: number;
+  cursor_play_enabled: number;
+  audio_vibe_sync_enabled: number;
   minimize_to_tray: boolean;
   smart_clipboard_enabled: boolean;
   screen_hotkey_enabled: boolean;
@@ -134,6 +138,9 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
         floating_x: number;
         floating_y: number;
         floating_size: number;
+        window_sitting_enabled?: number;
+        cursor_play_enabled?: number;
+        audio_vibe_sync_enabled?: number;
       };
     };
     const setJson = (await setRes.json()) as {
@@ -148,6 +155,9 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
       floating_x: charJson.preferences?.floating_x ?? 40,
       floating_y: charJson.preferences?.floating_y ?? 40,
       floating_size: charJson.preferences?.floating_size ?? 180,
+      window_sitting_enabled: charJson.preferences?.window_sitting_enabled ?? 1,
+      cursor_play_enabled: charJson.preferences?.cursor_play_enabled ?? 1,
+      audio_vibe_sync_enabled: charJson.preferences?.audio_vibe_sync_enabled ?? 1,
       minimize_to_tray: setJson.settings?.minimize_to_tray ?? true,
       smart_clipboard_enabled: setJson.settings?.smart_clipboard_enabled ?? true,
       screen_hotkey_enabled: setJson.settings?.screen_hotkey_enabled ?? true,
@@ -158,6 +168,9 @@ async function fetchCharacterPrefs(serverUrl: string): Promise<{
       floating_x: 40,
       floating_y: 40,
       floating_size: 180,
+      window_sitting_enabled: 1,
+      cursor_play_enabled: 1,
+      audio_vibe_sync_enabled: 1,
       minimize_to_tray: true,
       smart_clipboard_enabled: true,
       screen_hotkey_enabled: true,
@@ -259,6 +272,10 @@ void app.whenReady().then(async () => {
       try {
         const sources = await desktopCapturer.getSources({ types: ['screen'] });
         if (sources.length > 0) {
+          if (request.audioRequested && process.platform === 'win32') {
+            callback({ video: sources[0], audio: 'loopback' });
+            return;
+          }
           callback({ video: sources[0] });
           return;
         }
@@ -275,12 +292,16 @@ void app.whenReady().then(async () => {
     let smartClipboardEnabled = prefs.smart_clipboard_enabled;
     let screenHotkeyEnabled = prefs.screen_hotkey_enabled;
     let floatingEnabledPref = prefs.floating_enabled === 1;
+    let windowSittingEnabled = prefs.window_sitting_enabled === 1;
+    let cursorPlayEnabled = prefs.cursor_play_enabled === 1;
+    let audioVibeSyncEnabled = prefs.audio_vibe_sync_enabled === 1;
     let companionCardExpanded = false;
     let alwaysOnTop = true;
     let latestX = prefs.floating_x;
     let latestY = prefs.floating_y;
     let latestSize = clampCompanionSize(prefs.floating_size);
     let savePosTimer: ReturnType<typeof setTimeout> | null = null;
+    let deskFoxTracker: DeskFoxTrackerHandle | null = null;
     const readClipboardTextSafe = async (): Promise<string> => {
       try {
         const val = await Promise.resolve(clipboard.readText());
@@ -458,6 +479,7 @@ void app.whenReady().then(async () => {
       if (compVisible && companionWindow) {
         setCompanionCardExpanded(companionWindow, true, latestSize);
         companionCardExpanded = true;
+        deskFoxTracker?.setCardExpanded(true);
         sendWhenReady(companionWindow, channel, payload);
         return;
       }
@@ -467,6 +489,7 @@ void app.whenReady().then(async () => {
         floatingEnabledPref = true;
         setCompanionCardExpanded(comp, true, latestSize);
         companionCardExpanded = true;
+        deskFoxTracker?.setCardExpanded(true);
         comp.showInactive();
         comp.setAlwaysOnTop(alwaysOnTop, alwaysOnTop ? 'screen-saver' : 'normal');
         broadcastVisibility(true);
@@ -561,6 +584,13 @@ void app.whenReady().then(async () => {
       })();
     }, 850);
 
+    deskFoxTracker = createDeskFoxTracker({
+      getCompanionWindow: () => companionWindow,
+      getCharacterSize: () => latestSize,
+      initialWindowSittingEnabled: windowSittingEnabled,
+      initialCursorPlayEnabled: cursorPlayEnabled,
+    });
+
     registerIpcHandlers({
       serverUrl: activeServerUrl,
       getMainWindow: () => mainWindow,
@@ -582,9 +612,44 @@ void app.whenReady().then(async () => {
       },
       setCompanionCardOpen: (open: boolean) => {
         companionCardExpanded = Boolean(open);
+        deskFoxTracker?.setCardExpanded(companionCardExpanded);
         if (companionWindow && !companionWindow.isDestroyed()) {
           setCompanionCardExpanded(companionWindow, companionCardExpanded, latestSize);
         }
+      },
+      getWindowSittingEnabled: () => windowSittingEnabled,
+      setWindowSittingEnabled: (enabled: boolean) => {
+        windowSittingEnabled = Boolean(enabled);
+        deskFoxTracker?.setWindowSittingEnabled(windowSittingEnabled);
+        const val = windowSittingEnabled ? 1 : 0;
+        patchCharacterPrefs({ window_sitting_enabled: val });
+        broadcastPrefsToWindows({ window_sitting_enabled: val });
+      },
+      getCursorPlayEnabled: () => cursorPlayEnabled,
+      setCursorPlayEnabled: (enabled: boolean) => {
+        cursorPlayEnabled = Boolean(enabled);
+        deskFoxTracker?.setCursorPlayEnabled(cursorPlayEnabled);
+        const val = cursorPlayEnabled ? 1 : 0;
+        patchCharacterPrefs({ cursor_play_enabled: val });
+        broadcastPrefsToWindows({ cursor_play_enabled: val });
+      },
+      getAudioVibeSyncEnabled: () => audioVibeSyncEnabled,
+      setAudioVibeSyncEnabled: (enabled: boolean) => {
+        audioVibeSyncEnabled = Boolean(enabled);
+        const val = audioVibeSyncEnabled ? 1 : 0;
+        patchCharacterPrefs({ audio_vibe_sync_enabled: val });
+        broadcastPrefsToWindows({ audio_vibe_sync_enabled: val });
+      },
+      setCompanionUserDragging: (dragging: boolean) => {
+        deskFoxTracker?.setUserDragging(Boolean(dragging));
+      },
+      snapCompanionToActiveWindow: async () => {
+        if (!windowSittingEnabled) {
+          windowSittingEnabled = true;
+          patchCharacterPrefs({ window_sitting_enabled: 1 });
+          broadcastPrefsToWindows({ window_sitting_enabled: 1 });
+        }
+        return (await deskFoxTracker?.snapNow()) ?? false;
       },
       ignoreNextClipboard: (text: string) => {
         ignoredClipboardText = text;
@@ -638,6 +703,9 @@ void app.whenReady().then(async () => {
         }
         latestX = Math.round(x);
         latestY = Math.round(y);
+        if (companionWindow && !companionWindow.isDestroyed()) {
+          deskFoxTracker?.notifyManualMove(companionWindow.getBounds());
+        }
         patchCharacterPrefs({ floating_x: latestX, floating_y: latestY });
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('kitsu:character-prefs-updated', {
@@ -647,6 +715,8 @@ void app.whenReady().then(async () => {
         }
       },
       quitApp: () => {
+        deskFoxTracker?.destroy();
+        deskFoxTracker = null;
         if (clipboardPollTimer) {
           clearInterval(clipboardPollTimer);
           clipboardPollTimer = null;
@@ -667,6 +737,8 @@ void app.whenReady().then(async () => {
       },
       onToggleCompanion: () => toggleCompanion(),
       onQuit: () => {
+        deskFoxTracker?.destroy();
+        deskFoxTracker = null;
         if (clipboardPollTimer) {
           clearInterval(clipboardPollTimer);
           clipboardPollTimer = null;

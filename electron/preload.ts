@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 const ALLOWED_EMOTIONS = new Set([
   'neutral',
@@ -28,7 +28,40 @@ const NUMERIC_PREF_KEYS = new Set([
   'floating_enabled',
   'floating_x',
   'floating_y',
+  'window_sitting_enabled',
+  'cursor_play_enabled',
+  'audio_vibe_sync_enabled',
 ]);
+
+const ALLOWED_BEAT_SOURCES = new Set(['off', 'system', 'mic', 'ambient']);
+const ALLOWED_BEAT_VIBES = new Set(['music', 'cinema', 'match', 'idle']);
+
+function clampFinite(val: unknown, min: number, max: number, fallback = 0): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(val * 100) / 100));
+}
+
+function sanitizeAudioBeatTelemetry(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const source = typeof obj.source === 'string' && ALLOWED_BEAT_SOURCES.has(obj.source) ? obj.source : 'off';
+  const vibe = typeof obj.vibe === 'string' && ALLOWED_BEAT_VIBES.has(obj.vibe) ? obj.vibe : 'idle';
+  return {
+    active: Boolean(obj.active),
+    source: source as 'off' | 'system' | 'mic' | 'ambient',
+    vibe: vibe as 'music' | 'cinema' | 'match' | 'idle',
+    energy: clampFinite(obj.energy, 0, 1, 0),
+    bass: clampFinite(obj.bass, 0, 1, 0),
+    mid: clampFinite(obj.mid, 0, 1, 0),
+    beatPulse: clampFinite(obj.beatPulse, 0, 1, 0),
+    bpm: Math.round(clampFinite(obj.bpm, 0, 220, 0)),
+    beatCount: Math.max(0, Math.round(clampFinite(obj.beatCount, 0, 1_000_000_000, 0))),
+    earGrooveDeg: clampFinite(obj.earGrooveDeg, -25, 25, 0),
+    tailGrooveDeg: clampFinite(obj.tailGrooveDeg, -30, 30, 0),
+    headBobDeg: clampFinite(obj.headBobDeg, -20, 20, 0),
+    headBounceY: clampFinite(obj.headBounceY, -20, 10, 0),
+  };
+}
 
 function sanitizeCharacterPrefs(raw: unknown): Record<string, number> {
   if (!raw || typeof raw !== 'object') return {};
@@ -229,6 +262,26 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
       ipcRenderer.removeListener('kitsu:voice-state-updated', listener);
     };
   },
+  syncAudioVibe: (telemetry: unknown) => {
+    const clean = sanitizeAudioBeatTelemetry(telemetry);
+    if (clean) {
+      ipcRenderer.send('kitsu:sync-audio-vibe', clean);
+    }
+  },
+  onAudioVibeUpdate: (
+    callback: (telemetry: NonNullable<ReturnType<typeof sanitizeAudioBeatTelemetry>>) => void
+  ) => {
+    const listener = (_event: Electron.IpcRendererEvent, raw: unknown) => {
+      const clean = sanitizeAudioBeatTelemetry(raw);
+      if (clean) {
+        callback(clean);
+      }
+    };
+    ipcRenderer.on('kitsu:audio-vibe-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:audio-vibe-updated', listener);
+    };
+  },
   saveCompanionPosition: (x: number, y: number) => {
     if (Number.isFinite(x) && Number.isFinite(y)) {
       ipcRenderer.send('kitsu:save-companion-pos', { x: Math.round(x), y: Math.round(y) });
@@ -248,6 +301,70 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
   setCompanionCardOpen: (open: boolean) => {
     ipcRenderer.send('kitsu:set-companion-card-open', Boolean(open));
   },
+  setDeskFoxDragging: (dragging: boolean) => {
+    ipcRenderer.send('kitsu:set-companion-dragging', Boolean(dragging));
+  },
+  snapCompanionToWindow: () =>
+    ipcRenderer.invoke('kitsu:snap-companion-window') as Promise<boolean>,
+  onDeskFoxTelemetry: (
+    callback: (telemetry: {
+      isPerched: boolean;
+      edgeZone: 'titlebar' | 'top-workarea' | 'none';
+      targetWindowLabel: string | null;
+      gazeOffset: { x: number; y: number };
+      cursorDistancePx: number;
+      cursorPlayHeat: number;
+      isCursorPlaying: boolean;
+      curiosityTilt: number;
+      pointerSpeedPxPerSec: number;
+    }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      telemetry: {
+        isPerched: boolean;
+        edgeZone: 'titlebar' | 'top-workarea' | 'none';
+        targetWindowLabel: string | null;
+        gazeOffset: { x: number; y: number };
+        cursorDistancePx: number;
+        cursorPlayHeat: number;
+        isCursorPlaying: boolean;
+        curiosityTilt: number;
+        pointerSpeedPxPerSec: number;
+      }
+    ) => {
+      if (telemetry && typeof telemetry === 'object') {
+        callback(telemetry);
+      }
+    };
+    ipcRenderer.on('kitsu:desk-fox-telemetry', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:desk-fox-telemetry', listener);
+    };
+  },
+  extractDroppedFilePaths: (files: File[]) => {
+    if (!Array.isArray(files)) return [];
+    const resolved: string[] = [];
+    for (const file of files.slice(0, 10)) {
+      if (!file) continue;
+      try {
+        const filePath =
+          typeof webUtils?.getPathForFile === 'function'
+            ? webUtils.getPathForFile(file)
+            : (file as File & { path?: string }).path || '';
+        if (typeof filePath === 'string' && filePath.trim().length > 0) {
+          resolved.push(filePath.trim());
+        }
+      } catch {
+        // ignore non-native file handles
+      }
+    }
+    return resolved;
+  },
+  inspectDroppedTrash: (paths: string[]) =>
+    ipcRenderer.invoke('kitsu:desk-trash-inspect', Array.isArray(paths) ? paths.slice(0, 10) : []),
+  confirmDroppedTrash: (paths: string[]) =>
+    ipcRenderer.invoke('kitsu:desk-trash-recycle', Array.isArray(paths) ? paths.slice(0, 10) : []),
   copyText: (text: string) => {
     if (typeof text === 'string' && text.length > 0) {
       ipcRenderer.send('kitsu:copy-text', text.slice(0, 20000));

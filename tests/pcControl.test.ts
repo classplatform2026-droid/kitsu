@@ -14,6 +14,7 @@ import {
   listPcActions,
   pruneOldPcActions,
   recordPcAction,
+  updateSettings,
 } from '../database/db.ts';
 import {
   openApplicationByName,
@@ -25,6 +26,7 @@ import {
   tryProcessChatPcCommand,
 } from '../src/services/pcControl/bengaliIntentRouter.ts';
 import {
+  auditSafeFolderStorage,
   copyOrMoveSafeFile,
   createSafeFolder,
   organizeSafeFolder,
@@ -438,5 +440,123 @@ describe('Kitsu Windows PC Control System', () => {
     const history = listPcActions(10);
     assert.ok(history.some((h) => h.id === row.id));
     assert.equal(pruneOldPcActions(30), 0);
+  });
+
+  it('parses Bengali Smart Organizer and large/unnecessary file audit intents with 0 tokens', () => {
+    const orgIntent = parseLocalBengaliIntent('আমার Downloads ফোল্ডার গুছিয়ে দাও');
+    assert.ok(orgIntent);
+    assert.equal(orgIntent.kind, 'tool');
+    assert.equal(orgIntent.toolName, 'ORGANIZE_FOLDER');
+    assert.equal(orgIntent.parameters.folder, 'Downloads');
+    assert.equal(orgIntent.usedAiRouter, false);
+
+    const catListIntent = parseLocalBengaliIntent(
+      'ছবি, PDF, ভিডিও ও সফটওয়্যারগুলো আলাদা ফোল্ডারে সাজিয়ে দাও'
+    );
+    assert.ok(catListIntent);
+    assert.equal(catListIntent.toolName, 'ORGANIZE_FOLDER');
+    assert.equal(catListIntent.parameters.folder, 'Downloads');
+
+    const auditIntent = parseLocalBengaliIntent(
+      'Downloads এ বড় ও অপ্রয়োজনীয় ফাইল খুঁজে দেখাও'
+    );
+    assert.ok(auditIntent);
+    assert.equal(auditIntent.kind, 'tool');
+    assert.equal(auditIntent.toolName, 'AUDIT_FOLDER_STORAGE');
+    assert.equal(auditIntent.parameters.folder, 'Downloads');
+    assert.equal(auditIntent.riskLevel, 'low');
+  });
+
+  it('organizes Images, PDFs, Videos, and Software cleanly, skips partial downloads, and detects large & unnecessary clutter', async () => {
+    const smartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitsu-smart-org-'));
+    try {
+      // Loose files across requested categories + clutter
+      fs.writeFileSync(path.join(smartDir, 'vacation.jpg'), 'img-data');
+      fs.writeFileSync(path.join(smartDir, 'vacation (1).jpg'), 'dup-img-data');
+      fs.writeFileSync(path.join(smartDir, 'lecture.pdf'), 'pdf-data');
+      fs.writeFileSync(path.join(smartDir, 'movie-clip.mp4'), 'video-data');
+      fs.writeFileSync(path.join(smartDir, 'vscode-setup.exe'), 'installer-data');
+      fs.writeFileSync(path.join(smartDir, 'active-download.crdownload'), 'partial');
+      fs.writeFileSync(path.join(smartDir, 'empty-note.txt'), '');
+
+      // Large file (>= 2 MB when threshold is set to 1 MB)
+      const largeBuf = Buffer.alloc(1500 * 1024, 1);
+      fs.writeFileSync(path.join(smartDir, 'big-archive.zip'), largeBuf);
+
+      // Dry-run preview must NOT move anything yet
+      const preview = organizeSafeFolder({
+        folder: smartDir,
+        approvedFolders: [smartDir],
+        dryRun: true,
+        largeThresholdMb: 1,
+      });
+      assert.equal(preview.ok, true);
+      assert.equal(preview.movedCount, 7); // skips .crdownload partial file
+      assert.equal(preview.skippedPartialCount, 1);
+      assert.equal(preview.categoryCounts.Images, 2);
+      assert.equal(preview.categoryCounts.PDFs, 1);
+      assert.equal(preview.categoryCounts.Videos, 1);
+      assert.equal(preview.categoryCounts.Software, 1);
+      assert.equal(preview.categoryCounts.Documents, 1);
+      assert.equal(preview.categoryCounts.Archives, 1);
+      assert.equal(fs.existsSync(path.join(smartDir, 'lecture.pdf')), true);
+
+      // Pre-create collision file inside PDFs/ to guarantee never-overwrite guard
+      fs.mkdirSync(path.join(smartDir, 'PDFs'), { recursive: true });
+      fs.writeFileSync(path.join(smartDir, 'PDFs', 'existing.pdf'), 'original-protected');
+      fs.writeFileSync(path.join(smartDir, 'existing.pdf'), 'newer-collision');
+
+      // Full tool execution through security confirmation pipeline
+      updateSettings({ approved_folders: [smartDir] });
+      const pending = await runPcToolWithSecurity({
+        toolName: 'ORGANIZE_FOLDER',
+        rawParams: { folder: smartDir, largeThresholdMb: 1 },
+        source: 'chat',
+      });
+      assert.equal(pending.status, 'pending_confirmation');
+      assert.ok(pending.confirmationId);
+      assert.ok(pending.data?.categoryCounts);
+
+      const confirmed = await resolvePendingPcConfirmation({
+        confirmationId: pending.confirmationId!,
+        approved: true,
+      });
+      assert.equal(confirmed.ok, true);
+      assert.equal(confirmed.status, 'confirmed');
+      assert.equal(fs.existsSync(path.join(smartDir, 'Images', 'vacation.jpg')), true);
+      assert.equal(fs.existsSync(path.join(smartDir, 'PDFs', 'lecture.pdf')), true);
+      assert.equal(fs.existsSync(path.join(smartDir, 'Videos', 'movie-clip.mp4')), true);
+      assert.equal(fs.existsSync(path.join(smartDir, 'Software', 'vscode-setup.exe')), true);
+      assert.equal(fs.existsSync(path.join(smartDir, 'active-download.crdownload')), true);
+      // Collision protection preserved original content
+      assert.equal(
+        fs.readFileSync(path.join(smartDir, 'PDFs', 'existing.pdf'), 'utf8'),
+        'original-protected'
+      );
+
+      // Verify AUDIT_FOLDER_STORAGE findings
+      const auditRes = await runPcToolWithSecurity({
+        toolName: 'AUDIT_FOLDER_STORAGE',
+        rawParams: { folder: smartDir, largeThresholdMb: 1 },
+        source: 'ui',
+      });
+      assert.equal(auditRes.ok, true);
+      const audit = auditRes.data?.audit as ReturnType<typeof auditSafeFolderStorage>;
+      assert.ok(audit);
+      assert.ok(audit.largeFiles.some((f) => f.name === 'big-archive.zip'));
+      assert.ok(audit.unnecessaryFiles.some((f) => f.reasonCode === 'duplicate_copy'));
+      assert.ok(audit.unnecessaryFiles.some((f) => f.reasonCode === 'temp_partial'));
+      assert.ok(audit.unnecessaryFiles.some((f) => f.reasonCode === 'empty_file'));
+
+      // Unapproved directory must remain blocked
+      const outsideBlocked = auditSafeFolderStorage({
+        folder: path.join(os.tmpdir(), 'kitsu-not-approved-xyz'),
+        approvedFolders: [smartDir],
+      });
+      assert.equal(outsideBlocked.ok, false);
+    } finally {
+      updateSettings({ approved_folders: [] });
+      fs.rmSync(smartDir, { recursive: true, force: true });
+    }
   });
 });

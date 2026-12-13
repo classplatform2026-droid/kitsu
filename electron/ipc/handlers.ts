@@ -11,6 +11,14 @@ export function registerIpcHandlers(params: {
   setAlwaysOnTop: (enabled: boolean) => void;
   setMinimizeToTray: (enabled: boolean) => void;
   setCompanionCardOpen: (open: boolean) => void;
+  getWindowSittingEnabled: () => boolean;
+  setWindowSittingEnabled: (enabled: boolean) => void;
+  getCursorPlayEnabled: () => boolean;
+  setCursorPlayEnabled: (enabled: boolean) => void;
+  getAudioVibeSyncEnabled?: () => boolean;
+  setAudioVibeSyncEnabled?: (enabled: boolean) => void;
+  setCompanionUserDragging: (dragging: boolean) => void;
+  snapCompanionToActiveWindow: () => Promise<boolean>;
   ignoreNextClipboard: (text: string) => void;
   setSmartClipboardEnabled: (enabled: boolean) => void;
   setScreenHotkeyEnabled: (enabled: boolean) => void;
@@ -183,6 +191,36 @@ export function registerIpcHandlers(params: {
           params.setAlwaysOnTop(menuItem.checked);
         },
       },
+      {
+        label: 'Sit on Active Window',
+        type: 'checkbox',
+        checked: params.getWindowSittingEnabled(),
+        click: (menuItem) => {
+          params.setWindowSittingEnabled(menuItem.checked);
+        },
+      },
+      {
+        label: 'Follow Mouse Cursor',
+        type: 'checkbox',
+        checked: params.getCursorPlayEnabled(),
+        click: (menuItem) => {
+          params.setCursorPlayEnabled(menuItem.checked);
+        },
+      },
+      {
+        label: 'Audio Beat Vibe',
+        type: 'checkbox',
+        checked: params.getAudioVibeSyncEnabled ? params.getAudioVibeSyncEnabled() : true,
+        click: (menuItem) => {
+          params.setAudioVibeSyncEnabled?.(menuItem.checked);
+        },
+      },
+      {
+        label: 'Snap to Window Now',
+        click: () => {
+          void params.snapCompanionToActiveWindow();
+        },
+      },
       { type: 'separator' },
       {
         label: 'Hide Floating Kitsu',
@@ -220,6 +258,15 @@ export function registerIpcHandlers(params: {
     if (typeof prefs.floating_enabled === 'number') {
       params.toggleCompanion(prefs.floating_enabled === 1, { skipPersist: true });
     }
+    if (typeof prefs.window_sitting_enabled === 'number') {
+      params.setWindowSittingEnabled(prefs.window_sitting_enabled === 1);
+    }
+    if (typeof prefs.cursor_play_enabled === 'number') {
+      params.setCursorPlayEnabled(prefs.cursor_play_enabled === 1);
+    }
+    if (typeof prefs.audio_vibe_sync_enabled === 'number') {
+      params.setAudioVibeSyncEnabled?.(prefs.audio_vibe_sync_enabled === 1);
+    }
 
     if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
       mainWin.webContents.send('kitsu:character-prefs-updated', prefs);
@@ -245,6 +292,18 @@ export function registerIpcHandlers(params: {
       }
     }
   );
+
+  ipcMain.on('kitsu:sync-audio-vibe', (event, telemetry: Record<string, unknown>) => {
+    if (!telemetry || typeof telemetry !== 'object') return;
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:audio-vibe-updated', telemetry);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:audio-vibe-updated', telemetry);
+    }
+  });
 
   ipcMain.on('kitsu:save-companion-pos', (_event, pos: { x: number; y: number }) => {
     if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
@@ -278,6 +337,14 @@ export function registerIpcHandlers(params: {
 
   ipcMain.on('kitsu:set-companion-card-open', (_event, open: boolean) => {
     params.setCompanionCardOpen(Boolean(open));
+  });
+
+  ipcMain.on('kitsu:set-companion-dragging', (_event, dragging: boolean) => {
+    params.setCompanionUserDragging(Boolean(dragging));
+  });
+
+  ipcMain.handle('kitsu:snap-companion-window', async () => {
+    return params.snapCompanionToActiveWindow();
   });
 
   ipcMain.on('kitsu:copy-text', (_event, text: string) => {
@@ -383,6 +450,30 @@ export function registerIpcHandlers(params: {
     const safeLimit = typeof limit === 'number' && Number.isFinite(limit) ? Math.min(200, Math.max(1, limit)) : 50;
     const resp = await fetch(`${serverBaseUrl}/api/pc/history?limit=${safeLimit}`);
     if (!resp.ok) throw new Error(`PC history failed (${resp.status})`);
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:desk-trash-inspect', async (_event, paths: unknown) => {
+    const safePaths = Array.isArray(paths)
+      ? paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 10)
+      : [];
+    const resp = await fetch(`${serverBaseUrl}/api/pc/desk-trash/inspect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: safePaths }),
+    });
+    return resp.json();
+  });
+
+  ipcMain.handle('kitsu:desk-trash-recycle', async (_event, paths: unknown) => {
+    const safePaths = Array.isArray(paths)
+      ? paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 10)
+      : [];
+    const resp = await fetch(`${serverBaseUrl}/api/pc/desk-trash/recycle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: safePaths }),
+    });
     return resp.json();
   });
 }

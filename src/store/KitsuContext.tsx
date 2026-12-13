@@ -65,6 +65,8 @@ import type {
   CompanionInteractionType,
   Conversation,
   CountdownTimerState,
+  DroppedTrashInspectResponse,
+  DroppedTrashRecycleResponse,
   KitsuEmotion,
   KitsuLorePreference,
   KitsuMoodState,
@@ -87,6 +89,19 @@ import type {
   TokenUsageSummary,
   ToolsHubTab,
 } from '../types/kitsu';
+import {
+  AudioBeatCaptureController,
+  type AudioCaptureStartMode,
+} from '../services/companion/audioBeatCapture';
+import {
+  classifyAudioVibeFromContext,
+  INACTIVE_AUDIO_BEAT_TELEMETRY,
+  stepAmbientContextVibe,
+  type AudioBeatSource,
+  type AudioBeatTelemetry,
+  type AudioVibeKind,
+} from '../services/companion/audioBeatEngine';
+import type { DeskFoxTelemetry } from '../services/companion/deskFoxEngine';
 
 interface KitsuElectronBridge {
   isElectron: boolean;
@@ -125,11 +140,19 @@ interface KitsuElectronBridge {
       mouthLevel: number;
     }) => void
   ) => () => void;
+  syncAudioVibe?: (telemetry: AudioBeatTelemetry) => void;
+  onAudioVibeUpdate?: (cb: (telemetry: AudioBeatTelemetry) => void) => () => void;
   saveCompanionPosition?: (x: number, y: number) => void;
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
   setMinimizeToTray?: (enabled: boolean) => void;
   setCompanionCardOpen?: (open: boolean) => void;
+  setDeskFoxDragging?: (dragging: boolean) => void;
+  snapCompanionToWindow?: () => Promise<boolean>;
+  onDeskFoxTelemetry?: (cb: (telemetry: DeskFoxTelemetry) => void) => () => void;
+  extractDroppedFilePaths?: (files: File[]) => string[];
+  inspectDroppedTrash?: (paths: string[]) => Promise<DroppedTrashInspectResponse>;
+  confirmDroppedTrash?: (paths: string[]) => Promise<DroppedTrashRecycleResponse>;
   copyText?: (text: string) => void;
   ignoreNextClipboard?: (text: string) => void;
   setSmartClipboardEnabled?: (enabled: boolean) => void;
@@ -178,6 +201,9 @@ const DEFAULT_CHARACTER_PREFS: CharacterPreferences = {
   floating_enabled: 1,
   floating_x: 40,
   floating_y: 40,
+  window_sitting_enabled: 1,
+  cursor_play_enabled: 1,
+  audio_vibe_sync_enabled: 1,
   updated_at: '',
 };
 
@@ -464,6 +490,13 @@ interface KitsuContextValue {
   dismissClipboardAssist: () => void;
   copyClipboardResult: (text: string) => Promise<void>;
   triggerManualClipboardText: (rawText: string) => boolean;
+  // Audio-Beat & Vibe Sync (zero-AI local FFT)
+  audioBeatState: AudioBeatTelemetry;
+  audioBeatCaptureSource: AudioBeatSource;
+  audioBeatError: string | null;
+  startAudioBeatSync: (mode?: AudioCaptureStartMode) => Promise<void>;
+  stopAudioBeatSync: () => void;
+  clearAudioBeatError: () => void;
 }
 
 const KitsuContext = createContext<KitsuContextValue | null>(null);
@@ -613,6 +646,16 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [clipboardAssistResult, setClipboardAssistResult] =
     useState<ClipboardAssistResponse | null>(null);
   const [isClipboardAssisting, setIsClipboardAssisting] = useState(false);
+
+  // Audio-Beat & Vibe Sync State
+  const [audioBeatState, setAudioBeatState] = useState<AudioBeatTelemetry>(
+    INACTIVE_AUDIO_BEAT_TELEMETRY
+  );
+  const [audioBeatCaptureSource, setAudioBeatCaptureSource] = useState<AudioBeatSource>('off');
+  const [audioBeatError, setAudioBeatError] = useState<string | null>(null);
+  const audioBeatCaptureRef = useRef<AudioBeatCaptureController | null>(null);
+  const audioVibeKindRef = useRef<AudioVibeKind>('idle');
+  audioVibeKindRef.current = classifyAudioVibeFromContext(companionContext);
 
   const emotionResetTimer = useRef<number | null>(null);
   const gameReactionResetTimer = useRef<number | null>(null);
@@ -937,6 +980,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           setIsSpeaking(voiceState.isSpeaking);
           setSyncedLiveVoiceActive(voiceState.isLiveVoiceActive);
           setMouthLevel(voiceState.mouthLevel);
+        })
+      );
+    }
+
+    if (isCompanionWindow && bridge.onAudioVibeUpdate) {
+      cleanups.push(
+        bridge.onAudioVibeUpdate((telemetry) => {
+          setAudioBeatState(telemetry);
         })
       );
     }
@@ -2171,6 +2222,124 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     });
   }, [isCompanionWindow, isSpeaking, localLiveVoiceActive, mouthLevel]);
 
+  const stopAudioBeatSync = useCallback(() => {
+    audioBeatCaptureRef.current?.stop(true, setAudioBeatState);
+    setAudioBeatCaptureSource('off');
+    setAudioBeatState(INACTIVE_AUDIO_BEAT_TELEMETRY);
+  }, []);
+
+  const clearAudioBeatError = useCallback(() => {
+    setAudioBeatError(null);
+  }, []);
+
+  const startAudioBeatSync = useCallback(
+    async (mode: AudioCaptureStartMode = 'system') => {
+      setAudioBeatError(null);
+      if (characterPrefsRef.current.audio_vibe_sync_enabled === 0) {
+        await updateCharacterPrefs({ audio_vibe_sync_enabled: 1 });
+      }
+      if (!audioBeatCaptureRef.current) {
+        audioBeatCaptureRef.current = new AudioBeatCaptureController();
+      }
+      try {
+        const startedSource = await audioBeatCaptureRef.current.start({
+          mode,
+          getVibe: () => audioVibeKindRef.current,
+          onTelemetry: (telemetry) => {
+            setAudioBeatState(telemetry);
+          },
+          onEnded: () => {
+            setAudioBeatCaptureSource('off');
+            setAudioBeatState(INACTIVE_AUDIO_BEAT_TELEMETRY);
+          },
+        });
+        setAudioBeatCaptureSource(startedSource);
+      } catch (err) {
+        setAudioBeatCaptureSource('off');
+        setAudioBeatState(INACTIVE_AUDIO_BEAT_TELEMETRY);
+        const msg =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : 'অডিও বিট সিঙ্ক চালু করা যায়নি।';
+        setAudioBeatError(msg);
+      }
+    },
+    [updateCharacterPrefs]
+  );
+
+  // Stop live audio beat capture cleanly if user disables Audio Vibe Sync preference or component unmounts
+  useEffect(() => {
+    if (characterPrefs.audio_vibe_sync_enabled === 0) {
+      if (audioBeatCaptureRef.current?.isRunning()) {
+        audioBeatCaptureRef.current.stop(true, setAudioBeatState);
+      }
+      setAudioBeatCaptureSource('off');
+      setAudioBeatState(INACTIVE_AUDIO_BEAT_TELEMETRY);
+    }
+  }, [characterPrefs.audio_vibe_sync_enabled]);
+
+  useEffect(() => {
+    return () => {
+      audioBeatCaptureRef.current?.stop(false);
+    };
+  }, []);
+
+  // Zero-AI Ambient Context Fallback when music/cinema/match plays & live FFT capture is off
+  useEffect(() => {
+    if (isCompanionWindow) return;
+    if ((characterPrefs.audio_vibe_sync_enabled ?? 1) === 0) return;
+    if (audioBeatCaptureSource !== 'off') return;
+
+    const detectedVibe = classifyAudioVibeFromContext(companionContext);
+    if (detectedVibe === 'idle' || isSpeaking || localLiveVoiceActive) {
+      setAudioBeatState((prev) =>
+        prev.active && prev.source === 'ambient' ? INACTIVE_AUDIO_BEAT_TELEMETRY : prev
+      );
+      return;
+    }
+
+    const tick = () => {
+      setAudioBeatState(stepAmbientContextVibe(detectedVibe, Date.now()));
+    };
+    tick();
+    const timer = window.setInterval(tick, 90);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    audioBeatCaptureSource,
+    characterPrefs.audio_vibe_sync_enabled,
+    companionContext,
+    isCompanionWindow,
+    isSpeaking,
+    localLiveVoiceActive,
+  ]);
+
+  // Sync live audio beat telemetry from main window to floating #companion window over Electron IPC
+  const lastAudioBeatSyncAtRef = useRef(0);
+  const prevAudioBeatActiveRef = useRef(false);
+  useEffect(() => {
+    if (isCompanionWindow || !window.kitsuDesktop?.syncAudioVibe) return;
+    const effective =
+      (characterPrefs.audio_vibe_sync_enabled ?? 1) === 0 || isSpeaking || localLiveVoiceActive
+        ? INACTIVE_AUDIO_BEAT_TELEMETRY
+        : audioBeatState;
+    const now = Date.now();
+    const activeChanged = prevAudioBeatActiveRef.current !== effective.active;
+    if (!activeChanged && !effective.active) return;
+    if (!activeChanged && now - lastAudioBeatSyncAtRef.current < 55) return;
+
+    prevAudioBeatActiveRef.current = effective.active;
+    lastAudioBeatSyncAtRef.current = now;
+    window.kitsuDesktop.syncAudioVibe(effective);
+  }, [
+    audioBeatState,
+    characterPrefs.audio_vibe_sync_enabled,
+    isCompanionWindow,
+    isSpeaking,
+    localLiveVoiceActive,
+  ]);
+
   const setAutonomousEnabled = useCallback((enabled: boolean) => {
     activityControllerRef.current?.setEnabled(enabled);
   }, []);
@@ -3133,6 +3302,12 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         dismissClipboardAssist,
         copyClipboardResult,
         triggerManualClipboardText,
+        audioBeatState,
+        audioBeatCaptureSource,
+        audioBeatError,
+        startAudioBeatSync,
+        stopAudioBeatSync,
+        clearAudioBeatError,
       }}
     >
       {children}
