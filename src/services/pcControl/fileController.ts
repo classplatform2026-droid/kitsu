@@ -30,6 +30,31 @@ const FOLDER_ALIASES: Record<string, string> = {
   ভিডিও: 'Videos',
 };
 
+function resolveStandardFolderPath(home: string, folderName: string): string {
+  const direct = path.join(home, folderName);
+  const oneDriveRoot = process.env.OneDrive?.trim() || path.join(home, 'OneDrive');
+  const oneDriveCandidate = path.join(oneDriveRoot, folderName);
+
+  const directExists = fs.existsSync(direct);
+  const oneDriveExists = fs.existsSync(oneDriveCandidate);
+
+  if (!directExists && oneDriveExists) {
+    return oneDriveCandidate;
+  }
+  if (directExists && oneDriveExists) {
+    try {
+      const directEmpty = fs.readdirSync(direct).length === 0;
+      const oneDriveHasFiles = fs.readdirSync(oneDriveCandidate).length > 0;
+      if (directEmpty && oneDriveHasFiles) {
+        return oneDriveCandidate;
+      }
+    } catch {
+      // keep direct
+    }
+  }
+  return direct;
+}
+
 export function resolveSafeFolderOrPath(
   rawInput: string,
   approvedFolders: string[]
@@ -44,10 +69,10 @@ export function resolveSafeFolderOrPath(
   let candidate = cleaned;
 
   if (FOLDER_ALIASES[aliasKey]) {
-    candidate = path.join(home, FOLDER_ALIASES[aliasKey]);
+    candidate = resolveStandardFolderPath(home, FOLDER_ALIASES[aliasKey]);
   } else if (/^(?:approved(?:\s+folder)?|অনুমোদিত(?:\s+ফোল্ডার)?)$/i.test(cleaned)) {
     const firstApproved = approvedFolders.find((f) => f && f.trim());
-    candidate = firstApproved ? firstApproved.trim() : path.join(home, 'Downloads');
+    candidate = firstApproved ? firstApproved.trim() : resolveStandardFolderPath(home, 'Downloads');
   } else if (!path.isAbsolute(cleaned)) {
     // Check if matches an approved custom folder by basename first
     const matchedApproved = approvedFolders.find(
@@ -465,6 +490,7 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.png': 'Images',
   '.jpg': 'Images',
   '.jpeg': 'Images',
+  '.jfif': 'Images',
   '.webp': 'Images',
   '.gif': 'Images',
   '.svg': 'Images',
@@ -474,6 +500,20 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.bmp': 'Images',
   '.ico': 'Images',
   '.tiff': 'Images',
+  '.tif': 'Images',
+  '.raw': 'Images',
+  '.cr2': 'Images',
+  '.nef': 'Images',
+  '.arw': 'Images',
+  '.dng': 'Images',
+  // Design & Creative (ডিজাইন)
+  '.psd': 'Design',
+  '.ai': 'Design',
+  '.fig': 'Design',
+  '.sketch': 'Design',
+  '.xd': 'Design',
+  '.cdr': 'Design',
+  '.eps': 'Design',
   // PDFs (পিডিএফ)
   '.pdf': 'PDFs',
   // Videos (ভিডিও)
@@ -486,11 +526,20 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.flv': 'Videos',
   '.m4v': 'Videos',
   '.3gp': 'Videos',
+  '.mpg': 'Videos',
+  '.mpeg': 'Videos',
+  '.vob': 'Videos',
+  '.ogv': 'Videos',
+  '.rmvb': 'Videos',
+  '.mts': 'Videos',
+  '.m2ts': 'Videos',
   // Software / Installers (সফটওয়্যার)
   '.exe': 'Software',
   '.msi': 'Software',
   '.msix': 'Software',
   '.msixbundle': 'Software',
+  '.appx': 'Software',
+  '.appxbundle': 'Software',
   '.dmg': 'Software',
   '.pkg': 'Software',
   '.deb': 'Software',
@@ -501,6 +550,7 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.xapk': 'Software',
   '.bat': 'Software',
   '.cmd': 'Software',
+  '.jar': 'Software',
   // Documents (ডকুমেন্টস)
   '.doc': 'Documents',
   '.docx': 'Documents',
@@ -514,6 +564,14 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.pptx': 'Documents',
   '.ppt': 'Documents',
   '.epub': 'Documents',
+  '.mobi': 'Documents',
+  '.azw3': 'Documents',
+  '.djvu': 'Documents',
+  '.pages': 'Documents',
+  '.numbers': 'Documents',
+  '.key': 'Documents',
+  '.tex': 'Documents',
+  '.log': 'Documents',
   // Audio (অডিও)
   '.mp3': 'Audio',
   '.wav': 'Audio',
@@ -523,20 +581,36 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.m4a': 'Audio',
   '.opus': 'Audio',
   '.wma': 'Audio',
+  '.amr': 'Audio',
+  '.aiff': 'Audio',
+  '.mid': 'Audio',
+  '.midi': 'Audio',
+  '.alac': 'Audio',
   // Archives (আর্কাইভ)
   '.zip': 'Archives',
   '.rar': 'Archives',
   '.7z': 'Archives',
   '.tar': 'Archives',
   '.gz': 'Archives',
+  '.tgz': 'Archives',
   '.bz2': 'Archives',
   '.xz': 'Archives',
+  '.zst': 'Archives',
+  '.cab': 'Archives',
   '.iso': 'Archives',
+  // Fonts (ফন্ট)
+  '.ttf': 'Fonts',
+  '.otf': 'Fonts',
+  '.woff': 'Fonts',
+  '.woff2': 'Fonts',
+  '.eot': 'Fonts',
   // Code (কোড)
   '.ts': 'Code',
   '.tsx': 'Code',
   '.js': 'Code',
   '.jsx': 'Code',
+  '.mjs': 'Code',
+  '.cjs': 'Code',
   '.py': 'Code',
   '.json': 'Code',
   '.html': 'Code',
@@ -546,6 +620,26 @@ export const ORGANIZE_MAP: Record<string, string> = {
   '.yaml': 'Code',
   '.yml': 'Code',
   '.xml': 'Code',
+  '.c': 'Code',
+  '.cpp': 'Code',
+  '.h': 'Code',
+  '.hpp': 'Code',
+  '.java': 'Code',
+  '.kt': 'Code',
+  '.go': 'Code',
+  '.rs': 'Code',
+  '.php': 'Code',
+  '.rb': 'Code',
+  '.vue': 'Code',
+  '.svelte': 'Code',
+  '.dart': 'Code',
+  '.ipynb': 'Code',
+  '.sh': 'Code',
+  '.ps1': 'Code',
+  '.toml': 'Code',
+  '.ini': 'Code',
+  '.cfg': 'Code',
+  '.conf': 'Code',
 };
 
 const PARTIAL_DOWNLOAD_EXTS = new Set([
@@ -866,21 +960,51 @@ export function auditSafeFolderStorage(params: {
   };
 }
 
+function resolveUniqueOrganizeDestPath(
+  bucketDir: string,
+  filename: string,
+  reservedPaths?: Set<string>
+): string | null {
+  const initialDest = path.resolve(bucketDir, filename);
+  if (!initialDest.startsWith(bucketDir + path.sep)) return null;
+  if (!fs.existsSync(initialDest) && !reservedPaths?.has(initialDest)) {
+    reservedPaths?.add(initialDest);
+    return initialDest;
+  }
+
+  const ext = path.extname(filename);
+  const stem = ext ? filename.slice(0, -ext.length) : filename;
+  for (let i = 1; i <= 999; i++) {
+    const candidateName = `${stem} (${i})${ext}`;
+    const candidate = path.resolve(bucketDir, candidateName);
+    if (!candidate.startsWith(bucketDir + path.sep)) return null;
+    if (!fs.existsSync(candidate) && !reservedPaths?.has(candidate)) {
+      reservedPaths?.add(candidate);
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function organizeSafeFolder(params: {
   folder: string;
   approvedFolders: string[];
   dryRun?: boolean;
   largeThresholdMb?: number;
+  conflictStrategy?: 'rename' | 'skip';
 }): {
   ok: boolean;
   folderPath?: string;
+  folderName?: string;
   movedCount: number;
   skippedCount: number;
   skippedPartialCount: number;
+  skippedLockedCount: number;
   categoryCounts: Record<string, number>;
   summary: string[];
   movedItems: Array<{
     name: string;
+    targetName: string;
     category: string;
     sizeBytes: number;
     fromPath: string;
@@ -896,6 +1020,7 @@ export function organizeSafeFolder(params: {
       movedCount: 0,
       skippedCount: 0,
       skippedPartialCount: 0,
+      skippedLockedCount: 0,
       categoryCounts: {},
       summary: [],
       movedItems: [],
@@ -908,6 +1033,7 @@ export function organizeSafeFolder(params: {
       movedCount: 0,
       skippedCount: 0,
       skippedPartialCount: 0,
+      skippedLockedCount: 0,
       categoryCounts: {},
       summary: [],
       movedItems: [],
@@ -916,14 +1042,39 @@ export function organizeSafeFolder(params: {
   }
 
   const rootDir = dir.resolvedPath;
-  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  const folderName = path.basename(rootDir);
+  const isDesktopFolder = folderName.toLowerCase() === 'desktop';
+  const conflictStrategy = params.conflictStrategy || 'rename';
+  const reservedPaths = new Set<string>();
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return {
+      ok: false,
+      folderPath: rootDir,
+      folderName,
+      movedCount: 0,
+      skippedCount: 0,
+      skippedPartialCount: 0,
+      skippedLockedCount: 0,
+      categoryCounts: {},
+      summary: [],
+      movedItems: [],
+      errorBangla: `"${folderName}" ফোল্ডারের ফাইল পড়া যাচ্ছে না (অনুমতি বা লক সমস্যা)।`,
+    };
+  }
+
   let movedCount = 0;
   let skippedCount = 0;
   let skippedPartialCount = 0;
+  let skippedLockedCount = 0;
   const categoryCounts: Record<string, number> = {};
   const summary: string[] = [];
   const movedItems: Array<{
     name: string;
+    targetName: string;
     category: string;
     sizeBytes: number;
     fromPath: string;
@@ -933,9 +1084,20 @@ export function organizeSafeFolder(params: {
   for (const entry of entries) {
     if (entry.isSymbolicLink() || !entry.isFile() || entry.name.startsWith('.')) continue;
 
+    const lowerName = entry.name.toLowerCase();
     const ext = path.extname(entry.name).toLowerCase();
-    if (PARTIAL_DOWNLOAD_EXTS.has(ext) || TEMP_SYSTEM_FILENAMES.has(entry.name.toLowerCase())) {
+    if (
+      PARTIAL_DOWNLOAD_EXTS.has(ext) ||
+      TEMP_SYSTEM_FILENAMES.has(lowerName) ||
+      lowerName.startsWith('~$')
+    ) {
       skippedPartialCount++;
+      continue;
+    }
+
+    // Never relocate Windows Desktop app/web shortcuts (.lnk/.url) when organizing Desktop
+    if (isDesktopFolder && (ext === '.lnk' || ext === '.url')) {
+      skippedCount++;
       continue;
     }
 
@@ -965,29 +1127,50 @@ export function organizeSafeFolder(params: {
       continue;
     }
 
-    const destPath = path.resolve(bucketDir, entry.name);
+    let destPath: string | null = path.resolve(bucketDir, entry.name);
     if (!destPath.startsWith(bucketDir + path.sep)) {
       skippedCount++;
       continue;
     }
 
-    if (fs.existsSync(destPath)) {
-      skippedCount++;
-      continue; // Never overwrite existing file
+    if (fs.existsSync(destPath) || reservedPaths.has(destPath)) {
+      if (conflictStrategy === 'skip') {
+        skippedCount++;
+        continue;
+      }
+      destPath = resolveUniqueOrganizeDestPath(bucketDir, entry.name, reservedPaths);
+      if (!destPath) {
+        skippedCount++;
+        continue;
+      }
+    } else {
+      reservedPaths.add(destPath);
     }
 
     if (!params.dryRun) {
-      if (!fs.existsSync(bucketDir)) {
-        fs.mkdirSync(bucketDir);
+      try {
+        if (!fs.existsSync(bucketDir)) {
+          fs.mkdirSync(bucketDir, { recursive: true });
+        }
+        fs.renameSync(srcPath, destPath);
+      } catch {
+        // Locked by another running program (EBUSY/EPERM) — skip safely and keep going
+        skippedLockedCount++;
+        continue;
       }
-      fs.renameSync(srcPath, destPath);
     }
 
+    const targetName = path.basename(destPath);
     movedCount++;
     categoryCounts[bucket] = (categoryCounts[bucket] ?? 0) + 1;
-    summary.push(`${entry.name} -> ${bucket}/`);
+    summary.push(
+      targetName === entry.name
+        ? `${entry.name} -> ${bucket}/`
+        : `${entry.name} -> ${bucket}/${targetName}`
+    );
     movedItems.push({
       name: entry.name,
+      targetName,
       category: bucket,
       sizeBytes: st.size,
       fromPath: srcPath,
@@ -1004,13 +1187,217 @@ export function organizeSafeFolder(params: {
   return {
     ok: true,
     folderPath: rootDir,
+    folderName,
     movedCount,
     skippedCount,
     skippedPartialCount,
+    skippedLockedCount,
     categoryCounts,
     summary,
     movedItems,
     audit,
+  };
+}
+
+export function organizeSafeFoldersBatch(params: {
+  folders?: string[];
+  includeAllSafeRoots?: boolean;
+  approvedFolders: string[];
+  dryRun?: boolean;
+  largeThresholdMb?: number;
+  conflictStrategy?: 'rename' | 'skip';
+}): {
+  ok: boolean;
+  folderPath?: string;
+  foldersProcessed: number;
+  movedCount: number;
+  skippedCount: number;
+  skippedPartialCount: number;
+  skippedLockedCount: number;
+  categoryCounts: Record<string, number>;
+  summary: string[];
+  perFolderResults: Array<{
+    folderName: string;
+    folderPath: string;
+    movedCount: number;
+    skippedCount: number;
+    skippedPartialCount: number;
+    skippedLockedCount: number;
+    categoryCounts: Record<string, number>;
+  }>;
+  movedItems: Array<{
+    name: string;
+    targetName: string;
+    category: string;
+    sizeBytes: number;
+    fromPath: string;
+    toPath: string;
+  }>;
+  audit?: FolderStorageAudit;
+  errorBangla?: string;
+} {
+  const candidates: string[] = [];
+  if (params.includeAllSafeRoots) {
+    const home = os.homedir();
+    const standardNames = ['Downloads', 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music'];
+    for (const name of standardNames) {
+      const resolvedStd = resolveStandardFolderPath(home, name);
+      if (fs.existsSync(resolvedStd)) candidates.push(resolvedStd);
+    }
+    for (const custom of params.approvedFolders) {
+      if (custom && custom.trim()) candidates.push(custom.trim());
+    }
+  } else if (Array.isArray(params.folders) && params.folders.length > 0) {
+    candidates.push(...params.folders);
+  }
+
+  const seenRealPaths = new Set<string>();
+  const resolvedTargets: string[] = [];
+  for (const cand of candidates) {
+    const res = resolveSafeFolderOrPath(cand, params.approvedFolders);
+    if (!res.ok || !res.resolvedPath || !fs.existsSync(res.resolvedPath)) continue;
+    try {
+      const st = fs.statSync(res.resolvedPath);
+      if (!st.isDirectory()) continue;
+      const real = fs.realpathSync(res.resolvedPath);
+      if (seenRealPaths.has(real)) continue;
+      seenRealPaths.add(real);
+      resolvedTargets.push(res.resolvedPath);
+    } catch {
+      // skip unreadable target
+    }
+  }
+
+  if (resolvedTargets.length === 0) {
+    return {
+      ok: false,
+      foldersProcessed: 0,
+      movedCount: 0,
+      skippedCount: 0,
+      skippedPartialCount: 0,
+      skippedLockedCount: 0,
+      categoryCounts: {},
+      summary: [],
+      perFolderResults: [],
+      movedItems: [],
+      errorBangla: 'সাজানোর মতো কোনো অনুমোদিত ফোল্ডার খুঁজে পাওয়া যায়নি।',
+    };
+  }
+
+  let movedCount = 0;
+  let skippedCount = 0;
+  let skippedPartialCount = 0;
+  let skippedLockedCount = 0;
+  const categoryCounts: Record<string, number> = {};
+  const summary: string[] = [];
+  const perFolderResults: Array<{
+    folderName: string;
+    folderPath: string;
+    movedCount: number;
+    skippedCount: number;
+    skippedPartialCount: number;
+    skippedLockedCount: number;
+    categoryCounts: Record<string, number>;
+  }> = [];
+  const movedItems: Array<{
+    name: string;
+    targetName: string;
+    category: string;
+    sizeBytes: number;
+    fromPath: string;
+    toPath: string;
+  }> = [];
+
+  const mergedLargeFiles: StorageFileFinding[] = [];
+  const mergedUnnecessaryFiles: StorageFileFinding[] = [];
+  let totalFilesScanned = 0;
+  let totalSizeBytes = 0;
+  let reclaimableBytes = 0;
+
+  for (const target of resolvedTargets) {
+    const single = organizeSafeFolder({
+      folder: target,
+      approvedFolders: params.approvedFolders,
+      dryRun: params.dryRun,
+      largeThresholdMb: params.largeThresholdMb,
+      conflictStrategy: params.conflictStrategy,
+    });
+    if (!single.ok) continue;
+
+    movedCount += single.movedCount;
+    skippedCount += single.skippedCount;
+    skippedPartialCount += single.skippedPartialCount;
+    skippedLockedCount += single.skippedLockedCount;
+
+    for (const [cat, count] of Object.entries(single.categoryCounts)) {
+      categoryCounts[cat] = (categoryCounts[cat] ?? 0) + count;
+    }
+
+    const label = single.folderName || path.basename(target);
+    for (const line of single.summary.slice(0, 10)) {
+      summary.push(`[${label}] ${line}`);
+    }
+    movedItems.push(...single.movedItems);
+    perFolderResults.push({
+      folderName: label,
+      folderPath: single.folderPath || target,
+      movedCount: single.movedCount,
+      skippedCount: single.skippedCount,
+      skippedPartialCount: single.skippedPartialCount,
+      skippedLockedCount: single.skippedLockedCount,
+      categoryCounts: single.categoryCounts,
+    });
+
+    if (single.audit?.ok) {
+      totalFilesScanned += single.audit.totalFilesScanned;
+      totalSizeBytes += single.audit.totalSizeBytes;
+      reclaimableBytes += single.audit.reclaimableBytes;
+      mergedLargeFiles.push(...single.audit.largeFiles);
+      mergedUnnecessaryFiles.push(...single.audit.unnecessaryFiles);
+    }
+  }
+
+  mergedLargeFiles.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  mergedUnnecessaryFiles.sort((a, b) => b.sizeBytes - a.sizeBytes);
+
+  const largeThresholdMb =
+    typeof params.largeThresholdMb === 'number' && Number.isFinite(params.largeThresholdMb)
+      ? Math.max(1, params.largeThresholdMb)
+      : 50;
+
+  const combinedAudit: FolderStorageAudit = {
+    ok: true,
+    folderPath: resolvedTargets[0],
+    folderName: `${resolvedTargets.length}টি ফোল্ডার`,
+    totalFilesScanned,
+    totalSizeBytes,
+    totalSizeFormatted: formatBytesReadable(totalSizeBytes),
+    largeThresholdMb,
+    categoryBreakdown: Object.entries(categoryCounts).map(([category, count]) => ({
+      category,
+      count,
+      totalBytes: 0,
+      totalSizeFormatted: `${count} files`,
+    })),
+    largeFiles: mergedLargeFiles.slice(0, 25),
+    unnecessaryFiles: mergedUnnecessaryFiles.slice(0, 40),
+    reclaimableBytes,
+    reclaimableFormatted: formatBytesReadable(reclaimableBytes),
+  };
+
+  return {
+    ok: true,
+    folderPath: resolvedTargets[0],
+    foldersProcessed: perFolderResults.length,
+    movedCount,
+    skippedCount,
+    skippedPartialCount,
+    skippedLockedCount,
+    categoryCounts,
+    summary,
+    perFolderResults,
+    movedItems,
+    audit: combinedAudit,
   };
 }
 

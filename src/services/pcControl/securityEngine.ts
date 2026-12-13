@@ -100,7 +100,9 @@ const SENSITIVE_PATH_PATTERNS: RegExp[] = [
   /[/\\]windows[/\\]syswow64([/\\]|$)/i,
   /[/\\]appdata[/\\]local[/\\]microsoft[/\\]credentials/i,
   /[/\\]sam$/i,
-  /password|secret|credential|private[_-]?key|id_rsa|token\.json/i,
+  /[/\\](?:id_rsa|id_ed25519|known_hosts|credentials\.json|token\.json)$/i,
+  /(?:private[_-]?key|secret[_-]?key).*\.(?:pem|key|p12|pfx|json|env|txt)$/i,
+  /\.(?:kdbx|pem|pfx|p12)$/i,
 ];
 
 export function isSensitivePath(targetPath: string): boolean {
@@ -121,6 +123,7 @@ export function isSensitiveTextInput(text: string): boolean {
 
 export function getAllowedUserRoots(approvedFolders: string[]): string[] {
   const home = os.homedir();
+  const oneDriveRoot = process.env.OneDrive?.trim() || path.join(home, 'OneDrive');
   const standardCandidates = [
     path.join(home, 'Downloads'),
     path.join(home, 'Desktop'),
@@ -128,6 +131,9 @@ export function getAllowedUserRoots(approvedFolders: string[]): string[] {
     path.join(home, 'Pictures'),
     path.join(home, 'Music'),
     path.join(home, 'Videos'),
+    path.join(oneDriveRoot, 'Desktop'),
+    path.join(oneDriveRoot, 'Documents'),
+    path.join(oneDriveRoot, 'Pictures'),
   ];
   const roots = new Set<string>();
   for (const dir of standardCandidates) {

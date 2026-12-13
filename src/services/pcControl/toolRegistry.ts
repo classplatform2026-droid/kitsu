@@ -27,6 +27,7 @@ import {
   listMediaFilesInSafeFolders,
   openSafePathInOS,
   organizeSafeFolder,
+  organizeSafeFoldersBatch,
   readSafeFileMetadata,
   renameSafeItem,
   searchFilesAndFolders,
@@ -630,22 +631,44 @@ const TOOLS: PcToolDefinition[] = [
     name: 'ORGANIZE_FOLDER',
     intent: 'ORGANIZE_FOLDER',
     description:
-      'Organize loose files in an approved folder into Images, PDFs, Videos, Software, Documents, Audio, Archives, Code, and Others subfolders and report large or unnecessary files',
+      'Organize loose files in one, multiple, or all approved folders into Images, Design, PDFs, Videos, Software, Documents, Audio, Archives, Fonts, Code, and Others subfolders without overwriting and report large or unnecessary files',
     riskLevel: 'medium',
-    confirmPromptBangla: (p) =>
-      `"${p.folder}" ফোল্ডারের ছবি, PDF, ভিডিও ও সফটওয়্যারগুলো আলাদা ফোল্ডারে গুছিয়ে দিয়ে বড়/অপ্রয়োজনীয় ফাইলগুলো খুঁজে দেখাবো কি?`,
+    confirmPromptBangla: (p) => {
+      const label =
+        p.folder === 'all'
+          ? 'সব অনুমোদিত ফোল্ডারের (Downloads, Desktop, Documents, Pictures, Videos, Music)'
+          : Array.isArray(p.folders) && p.folders.length > 1
+            ? `${(p.folders as string[]).join(', ')} ফোল্ডারের`
+            : `"${p.folder}" ফোল্ডারের`;
+      return `${label} ছবি, PDF, ভিডিও, ডকুমেন্ট ও সফটওয়্যারগুলো আলাদা ফোল্ডারে গুছিয়ে দিয়ে বড়/অপ্রয়োজনীয় ফাইলগুলো খুঁজে দেখাবো কি?`;
+    },
     prepareConfirmation: (p, ctx) => {
       const folder = String(p.folder || 'Downloads');
+      const folders = Array.isArray(p.folders)
+        ? (p.folders as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const isAll = folder.toLowerCase() === 'all';
+      const isBatch = isAll || folders.length > 1;
       const thresholdMb =
         typeof p.largeThresholdMb === 'number' && Number.isFinite(p.largeThresholdMb)
           ? p.largeThresholdMb
           : 50;
-      const preview = organizeSafeFolder({
-        folder,
-        approvedFolders: ctx.approvedFolders,
-        dryRun: true,
-        largeThresholdMb: thresholdMb,
-      });
+
+      const preview = isBatch
+        ? organizeSafeFoldersBatch({
+            includeAllSafeRoots: isAll,
+            folders: isAll ? undefined : folders,
+            approvedFolders: ctx.approvedFolders,
+            dryRun: true,
+            largeThresholdMb: thresholdMb,
+          })
+        : organizeSafeFolder({
+            folder,
+            approvedFolders: ctx.approvedFolders,
+            dryRun: true,
+            largeThresholdMb: thresholdMb,
+          });
+
       if (!preview.ok) {
         return { ok: false, errorBangla: preview.errorBangla || 'ফোল্ডারটি যাচাই করা যায়নি।' };
       }
@@ -657,11 +680,16 @@ const TOOLS: PcToolDefinition[] = [
       const clutterCount = audit
         ? audit.largeFiles.length + audit.unnecessaryFiles.length
         : 0;
+      const targetLabel = isAll
+        ? 'সব অনুমোদিত ফোল্ডারে'
+        : folders.length > 1
+          ? `${folders.join(', ')} ফোল্ডারগুলোতে`
+          : `"${folder}" ফোল্ডারে`;
 
       let promptBangla =
         preview.movedCount > 0
-          ? `"${folder}" ফোল্ডারে ${preview.movedCount}টি ফাইল আলাদা ক্যাটাগরিতে (${categoryParts.join(', ')}) সাজানো যাবে।`
-          : `"${folder}" ফোল্ডারে নতুন সাজানোর মতো কোনো আলগা ফাইল নেই।`;
+          ? `${targetLabel} ${preview.movedCount}টি ফাইল আলাদা ক্যাটাগরিতে (${categoryParts.join(', ')}) সাজানো যাবে।`
+          : `${targetLabel} নতুন সাজানোর মতো কোনো আলগা ফাইল নেই।`;
 
       if (audit && clutterCount > 0) {
         promptBangla += ` এছাড়া ${audit.largeFiles.length}টি বড় এবং ${audit.unnecessaryFiles.length}টি অপ্রয়োজনীয় ফাইল (${audit.reclaimableFormatted}) পাওয়া গেছে।`;
@@ -676,26 +704,53 @@ const TOOLS: PcToolDefinition[] = [
           folderPath: preview.folderPath,
           previewCount: preview.movedCount,
           categoryCounts: preview.categoryCounts,
+          perFolderResults: 'perFolderResults' in preview ? preview.perFolderResults : undefined,
           summary: preview.summary.slice(0, 15),
           audit: preview.audit,
         },
       };
     },
     validate: (p) => {
-      const folder = String(p.folder || 'Downloads').trim() || 'Downloads';
+      const rawFolders = Array.isArray(p.folders)
+        ? (p.folders as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const rawFolder = String(p.folder || (rawFolders.length > 1 ? 'multi' : rawFolders[0] || 'Downloads')).trim() || 'Downloads';
+      const folder = rawFolder.toLowerCase() === 'all' ? 'all' : rawFolder;
       const largeThresholdMb =
         p.largeThresholdMb !== undefined && Number.isFinite(Number(p.largeThresholdMb))
           ? Math.max(1, Number(p.largeThresholdMb))
           : 50;
-      return { valid: true, normalized: { folder, largeThresholdMb } };
+      return {
+        valid: true,
+        normalized: {
+          folder,
+          ...(rawFolders.length > 0 ? { folders: rawFolders } : {}),
+          largeThresholdMb,
+        },
+      };
     },
     execute: async (p, ctx) => {
-      const res = organizeSafeFolder({
-        folder: String(p.folder),
-        approvedFolders: ctx.approvedFolders,
-        largeThresholdMb:
-          typeof p.largeThresholdMb === 'number' ? p.largeThresholdMb : 50,
-      });
+      const folder = String(p.folder || 'Downloads');
+      const folders = Array.isArray(p.folders)
+        ? (p.folders as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const isAll = folder.toLowerCase() === 'all';
+      const isBatch = isAll || folders.length > 1;
+      const thresholdMb = typeof p.largeThresholdMb === 'number' ? p.largeThresholdMb : 50;
+
+      const res = isBatch
+        ? organizeSafeFoldersBatch({
+            includeAllSafeRoots: isAll,
+            folders: isAll ? undefined : folders,
+            approvedFolders: ctx.approvedFolders,
+            largeThresholdMb: thresholdMb,
+          })
+        : organizeSafeFolder({
+            folder,
+            approvedFolders: ctx.approvedFolders,
+            largeThresholdMb: thresholdMb,
+          });
+
       if (!res.ok) {
         return {
           ok: false,
@@ -713,14 +768,25 @@ const TOOLS: PcToolDefinition[] = [
       const audit = res.audit;
       const largeCount = audit?.largeFiles.length ?? 0;
       const clutterCount = audit?.unnecessaryFiles.length ?? 0;
+      const targetDisplay = isAll
+        ? `${'foldersProcessed' in res ? res.foldersProcessed : ''}টি ফোল্ডার`
+        : folders.length > 1
+          ? folders.join(', ')
+          : `"${folder}" ফোল্ডার`;
 
       const parts: string[] = [];
       if (res.movedCount > 0) {
         parts.push(
-          `হয়ে গেছে! "${p.folder}" ফোল্ডারের ${res.movedCount}টি ফাইল সুন্দরভাবে সাজিয়ে দিয়েছি (${catLabels.join(', ')})।`
+          `হয়ে গেছে! ${targetDisplay}-এর ${res.movedCount}টি ফাইল সুন্দরভাবে সাজিয়ে দিয়েছি (${catLabels.join(', ')})।`
         );
       } else {
-        parts.push(`"${p.folder}" ফোল্ডার আগে থেকেই গোছানো আছে (নতুন আলগা ফাইল নেই)।`);
+        parts.push(`${targetDisplay} আগে থেকেই গোছানো আছে (নতুন আলগা ফাইল নেই)।`);
+      }
+
+      if (res.skippedLockedCount > 0) {
+        parts.push(
+          `${res.skippedLockedCount}টি ফাইল অন্য প্রোগ্রামে খোলা থাকায় নিরাপদে বাদ দেওয়া হয়েছে।`
+        );
       }
 
       if (audit && (largeCount > 0 || clutterCount > 0)) {
@@ -735,7 +801,7 @@ const TOOLS: PcToolDefinition[] = [
 
       return {
         ok: true,
-        resultSummary: `Organized ${res.movedCount} files in ${p.folder} (found ${largeCount} large, ${clutterCount} clutter)`,
+        resultSummary: `Organized ${res.movedCount} files in ${isAll ? 'all safe folders' : p.folder} (found ${largeCount} large, ${clutterCount} clutter)`,
         bengaliResponse: parts.join(' '),
         emotion: 'happy',
         data: {
@@ -743,7 +809,9 @@ const TOOLS: PcToolDefinition[] = [
           movedCount: res.movedCount,
           skippedCount: res.skippedCount,
           skippedPartialCount: res.skippedPartialCount,
+          skippedLockedCount: res.skippedLockedCount,
           categoryCounts: res.categoryCounts,
+          perFolderResults: 'perFolderResults' in res ? res.perFolderResults : undefined,
           movedItems: res.movedItems.slice(0, 40),
           summary: res.summary,
           audit: res.audit,

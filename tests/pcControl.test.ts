@@ -33,6 +33,7 @@ import {
   createSafeFolder,
   listMediaFilesInSafeFolders,
   organizeSafeFolder,
+  organizeSafeFoldersBatch,
   readSafeFileMetadata,
   renameSafeItem,
   searchFilesAndFolders,
@@ -534,10 +535,14 @@ describe('Kitsu Windows PC Control System', () => {
       assert.equal(fs.existsSync(path.join(smartDir, 'Videos', 'movie-clip.mp4')), true);
       assert.equal(fs.existsSync(path.join(smartDir, 'Software', 'vscode-setup.exe')), true);
       assert.equal(fs.existsSync(path.join(smartDir, 'active-download.crdownload')), true);
-      // Collision protection preserved original content
+      // Collision protection preserved original content AND renamed colliding file safely
       assert.equal(
         fs.readFileSync(path.join(smartDir, 'PDFs', 'existing.pdf'), 'utf8'),
         'original-protected'
+      );
+      assert.equal(
+        fs.readFileSync(path.join(smartDir, 'PDFs', 'existing (1).pdf'), 'utf8'),
+        'newer-collision'
       );
 
       // Verify AUDIT_FOLDER_STORAGE findings
@@ -563,6 +568,97 @@ describe('Kitsu Windows PC Control System', () => {
     } finally {
       updateSettings({ approved_folders: [] });
       fs.rmSync(smartDir, { recursive: true, force: true });
+    }
+  });
+
+  it('organizes Design/Fonts/Code/Audio, protects Desktop shortcuts & benign filenames, and batches multi/all folders cleanly', async () => {
+    const batchParent = fs.mkdtempSync(path.join(os.tmpdir(), 'kitsu-batch-org-'));
+    const dirA = path.join(batchParent, 'Desktop');
+    const dirB = path.join(batchParent, 'Projects');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+
+    try {
+      // Desktop folder: shortcuts must stay on Desktop, benign filename must organize normally
+      fs.writeFileSync(path.join(dirA, 'Chrome.lnk'), 'shortcut-binary');
+      fs.writeFileSync(path.join(dirA, 'Kitsu.url'), '[InternetShortcut]');
+      fs.writeFileSync(path.join(dirA, 'wifi_password_notes.pdf'), 'wifi-note');
+      fs.writeFileSync(path.join(dirA, 'banner.psd'), 'psd-data');
+      fs.writeFileSync(path.join(dirA, 'hero.fig'), 'figma-data');
+      fs.writeFileSync(path.join(dirA, 'Roboto.ttf'), 'font-data');
+
+      // Projects folder: Code, Audio, Archives, and Office lock file
+      fs.writeFileSync(path.join(dirB, 'app.ts'), 'console.log(1);');
+      fs.writeFileSync(path.join(dirB, 'theme.mp3'), 'audio-data');
+      fs.writeFileSync(path.join(dirB, 'backup.zip'), 'zip-data');
+      fs.writeFileSync(path.join(dirB, '~$locked-doc.docx'), 'lock');
+
+      assert.equal(isSensitivePath(path.join(dirA, 'wifi_password_notes.pdf')), false);
+      assert.equal(isSensitivePath(path.join(dirA, '.env')), true);
+
+      const batchPreview = organizeSafeFoldersBatch({
+        folders: [dirA, dirB],
+        approvedFolders: [dirA, dirB],
+        dryRun: true,
+      });
+      assert.equal(batchPreview.ok, true);
+      assert.equal(batchPreview.foldersProcessed, 2);
+      assert.equal(batchPreview.movedCount, 7);
+      assert.equal(batchPreview.categoryCounts.Design, 2);
+      assert.equal(batchPreview.categoryCounts.Fonts, 1);
+      assert.equal(batchPreview.categoryCounts.PDFs, 1);
+      assert.equal(batchPreview.categoryCounts.Code, 1);
+      assert.equal(batchPreview.categoryCounts.Audio, 1);
+      assert.equal(batchPreview.categoryCounts.Archives, 1);
+
+      updateSettings({ approved_folders: [dirA, dirB] });
+      const pendingMulti = await runPcToolWithSecurity({
+        toolName: 'ORGANIZE_FOLDER',
+        rawParams: { folder: 'multi', folders: [dirA, dirB] },
+        source: 'chat',
+      });
+      assert.equal(pendingMulti.status, 'pending_confirmation');
+      assert.ok(pendingMulti.confirmationId);
+
+      const confirmedMulti = await resolvePendingPcConfirmation({
+        confirmationId: pendingMulti.confirmationId!,
+        approved: true,
+      });
+      assert.equal(confirmedMulti.ok, true);
+      assert.equal(confirmedMulti.status, 'confirmed');
+      // Desktop shortcuts remain untouched on Desktop
+      assert.equal(fs.existsSync(path.join(dirA, 'Chrome.lnk')), true);
+      assert.equal(fs.existsSync(path.join(dirA, 'Kitsu.url')), true);
+      // Organized files placed in target category buckets
+      assert.equal(fs.existsSync(path.join(dirA, 'PDFs', 'wifi_password_notes.pdf')), true);
+      assert.equal(fs.existsSync(path.join(dirA, 'Design', 'banner.psd')), true);
+      assert.equal(fs.existsSync(path.join(dirA, 'Design', 'hero.fig')), true);
+      assert.equal(fs.existsSync(path.join(dirA, 'Fonts', 'Roboto.ttf')), true);
+      assert.equal(fs.existsSync(path.join(dirB, 'Code', 'app.ts')), true);
+      assert.equal(fs.existsSync(path.join(dirB, 'Audio', 'theme.mp3')), true);
+      assert.equal(fs.existsSync(path.join(dirB, 'Archives', 'backup.zip')), true);
+      // Office lock file remains untouched
+      assert.equal(fs.existsSync(path.join(dirB, '~$locked-doc.docx')), true);
+
+      // Verify intent routing for all-folder and multi-folder Bengali/Banglish organize requests
+      const allBn = parseLocalBengaliIntent('আমার সবকিছু গুছিয়ে দাও', { chatMode: true });
+      assert.equal(allBn?.toolName, 'ORGANIZE_FOLDER');
+      assert.equal(allBn?.parameters.folder, 'all');
+
+      const allEn = parseLocalBengaliIntent('sob kisu organize kore dao', { chatMode: true });
+      assert.equal(allEn?.toolName, 'ORGANIZE_FOLDER');
+      assert.equal(allEn?.parameters.folder, 'all');
+
+      const allFoldersBn = parseLocalBengaliIntent('সকল ফোল্ডার সাজিয়ে দাও', { chatMode: true });
+      assert.equal(allFoldersBn?.toolName, 'ORGANIZE_FOLDER');
+      assert.equal(allFoldersBn?.parameters.folder, 'all');
+
+      const multiTarget = parseLocalBengaliIntent('Desktop ar Downloads sajaw', { chatMode: true });
+      assert.equal(multiTarget?.toolName, 'ORGANIZE_FOLDER');
+      assert.deepEqual(multiTarget?.parameters.folders, ['Downloads', 'Desktop']);
+    } finally {
+      updateSettings({ approved_folders: [] });
+      fs.rmSync(batchParent, { recursive: true, force: true });
     }
   });
 

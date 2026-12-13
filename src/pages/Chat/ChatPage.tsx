@@ -914,8 +914,18 @@ export function ChatPage() {
                                 ? audit!.unnecessaryFiles.slice(0, 4)
                                 : [];
 
+                              const perFolder = Array.isArray(pcAction?.data?.perFolderResults)
+                                ? (
+                                    pcAction!.data!.perFolderResults as Array<{
+                                      folderName: string;
+                                      movedCount: number;
+                                    }>
+                                  ).filter((pf) => pf.movedCount > 0)
+                                : [];
+
                               if (
                                 counts.length === 0 &&
+                                perFolder.length === 0 &&
                                 largeFiles.length === 0 &&
                                 unnecessaryFiles.length === 0
                               ) {
@@ -923,6 +933,18 @@ export function ChatPage() {
                               }
                               return (
                                 <div className="mt-2 space-y-1.5 border-t border-[#2C3340] pt-2">
+                                  {perFolder.length > 1 && (
+                                    <div className="flex flex-wrap gap-2 text-[11px] text-[#929DAD]">
+                                      {perFolder.map((pf) => (
+                                        <span key={pf.folderName}>
+                                          {pf.folderName}:{' '}
+                                          <span className="font-mono text-[#42C98A]">
+                                            {pf.movedCount}
+                                          </span>
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                   {counts.length > 0 && (
                                     <div className="flex flex-wrap gap-1.5">
                                       {counts.map(([cat, count]) => (
