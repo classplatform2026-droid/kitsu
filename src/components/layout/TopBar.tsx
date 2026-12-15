@@ -11,6 +11,7 @@ const PAGE_TITLES: Record<NavPage, string> = {
   dashboard: 'Dashboard',
   chats: 'Chats',
   tools: 'Tools',
+  mcp: 'MCP Hub',
   memory: 'Memory',
   character: 'Character',
   settings: 'Settings',

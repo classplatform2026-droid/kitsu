@@ -2,6 +2,7 @@ import {
   GoogleGenAI,
   ThinkingLevel,
   type FunctionCall,
+  type FunctionDeclaration,
   type Part,
 } from '@google/genai';
 import type {
@@ -10,6 +11,8 @@ import type {
   ChatMessage,
   KitsuEmotion,
   LiveInfoPayload,
+  McpChatToolEvent,
+  McpPendingConfirmation,
   MemoryCategory,
   MemoryItem,
   StructuredAIResponse,
@@ -22,6 +25,7 @@ import {
   isLiveInfoToolName,
   parseTextLiveToolCall,
 } from '../info/liveInfoToolBridge.ts';
+import type { ExecuteMcpToolResult } from '../mcp/mcpClientEngine.ts';
 
 const VALID_EMOTIONS: ReadonlySet<KitsuEmotion> = new Set([
   'neutral',
@@ -292,11 +296,22 @@ function extractPartialJsonReply(buffer: string): string | null {
   }
 }
 
+export interface McpAgentToolConfig {
+  declarations: FunctionDeclaration[];
+  nonGeminiDirective?: string;
+  executeCall: (
+    callName: string,
+    args: Record<string, unknown>
+  ) => Promise<ExecuteMcpToolResult | null>;
+}
+
 export interface StreamCallbacks {
   onDelta: (visibleTextSoFar: string) => void;
   onEmotion?: (emotion: KitsuEmotion) => void;
   onLiveInfo?: (info: LiveInfoPayload) => void;
   onLiveToolStatus?: (statusText: string) => void;
+  onMcpToolEvent?: (event: McpChatToolEvent) => void;
+  onMcpConfirmation?: (confirmation: McpPendingConfirmation) => void;
   signal?: AbortSignal;
 }
 
@@ -306,6 +321,8 @@ export interface AdapterResult {
   completionTokens: number;
   model?: string;
   liveInfos?: LiveInfoPayload[];
+  mcpToolEvents?: McpChatToolEvent[];
+  mcpConfirmations?: McpPendingConfirmation[];
 }
 
 function isGemini4Model(model: string): boolean {
@@ -600,6 +617,62 @@ async function streamAnthropicOnce(params: {
   return { rawBuffer, promptTokens, completionTokens };
 }
 
+function extractBalancedJsonObject(str: string, startIdx: number): string | null {
+  if (str[startIdx] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return str.slice(startIdx, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function parseAnyTextToolCall(rawText: string): { name: string; args: Record<string, unknown> } | null {
+  const live = parseTextLiveToolCall(rawText);
+  if (live) return live;
+  const match = /\[\[tool\s*:\s*([a-zA-Z0-9_-]+)/i.exec(rawText);
+  if (!match) return null;
+  const name = match[1].trim();
+  const afterName = rawText.slice(match.index + match[0].length);
+  const braceOffset = afterName.search(/\S/);
+  let args: Record<string, unknown> = {};
+  if (braceOffset >= 0 && afterName[braceOffset] === '{') {
+    const jsonChunk = extractBalancedJsonObject(afterName, braceOffset);
+    if (jsonChunk) {
+      try {
+        const parsed = JSON.parse(jsonChunk) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed;
+        }
+      } catch {
+        args = {};
+      }
+    }
+  }
+  return { name, args };
+}
+
 export async function runAIChatStream(params: {
   provider: AIProviderConfig;
   apiKey: string;
@@ -608,12 +681,16 @@ export async function runAIChatStream(params: {
   userMessage: string;
   allowModelFallback?: boolean;
   enableLiveInfoTools?: boolean;
+  mcpTools?: McpAgentToolConfig;
   callbacks: StreamCallbacks;
 }): Promise<AdapterResult> {
-  const { provider, apiKey, systemPrompt, history, userMessage, callbacks } = params;
+  const { provider, apiKey, systemPrompt, history, userMessage, callbacks, mcpTools } = params;
   const allowModelFallback = params.allowModelFallback !== false;
   const enableLiveInfoTools = params.enableLiveInfoTools === true;
   const liveInfos: LiveInfoPayload[] = [];
+  const mcpToolEvents: McpChatToolEvent[] = [];
+  const mcpConfirmations: McpPendingConfirmation[] = [];
+  const hasMcpTools = Boolean(mcpTools && mcpTools.declarations.length > 0);
 
   if (provider.type === 'gemini') {
     if (!apiKey) {
@@ -621,7 +698,7 @@ export async function runAIChatStream(params: {
     }
     const ai = createGeminiClient(apiKey);
     const primaryModel = resolveAutoGeminiModel(provider.model);
-    const contents = [
+    const baseContents = [
       ...history.slice(-8).map((m) => ({
         role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
         parts: [{ text: m.content }] as Part[],
@@ -654,14 +731,22 @@ export async function runAIChatStream(params: {
         await sleepAbortable(attempt.backoffMs, callbacks.signal);
       }
 
+      const functionDeclarations: FunctionDeclaration[] = [];
+      if (enableLiveInfoTools) {
+        functionDeclarations.push(GET_LIVE_WEATHER_TOOL, GET_LIVE_NEWS_TOOL);
+      }
+      if (mcpTools && mcpTools.declarations.length > 0) {
+        functionDeclarations.push(...mcpTools.declarations);
+      }
+
       const config: Record<string, unknown> = {
         systemInstruction: systemPrompt,
       };
       if (isGemini4Model(attempt.model)) {
         config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
       }
-      if (enableLiveInfoTools) {
-        config.tools = [{ functionDeclarations: [GET_LIVE_WEATHER_TOOL, GET_LIVE_NEWS_TOOL] }];
+      if (functionDeclarations.length > 0) {
+        config.tools = [{ functionDeclarations }];
       }
 
       let rawBuffer = '';
@@ -669,109 +754,42 @@ export async function runAIChatStream(params: {
       let completionTokens = 0;
       let emittedEmotion = false;
       let emittedVisibleDelta = false;
-      const modelTurnParts: Part[] = [];
-      const pendingCalls: FunctionCall[] = [];
+      const workingContents = [...baseContents];
 
       try {
-        const stream = await ai.models.generateContentStream({
-          model: attempt.model,
-          contents,
-          config,
-        });
-
-        for await (const chunk of stream) {
-          if (callbacks.signal?.aborted) {
-            throw new Error('Request aborted by user');
-          }
-
-          const candidateParts = chunk.candidates?.[0]?.content?.parts;
-          if (Array.isArray(candidateParts) && candidateParts.length > 0) {
-            for (const part of candidateParts) {
-              modelTurnParts.push(part);
-            }
-          }
-          if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
-            for (const fc of chunk.functionCalls) {
-              if (fc.name && isLiveInfoToolName(fc.name)) {
-                pendingCalls.push(fc);
-              }
-            }
-          }
-
-          const chunkText = chunk.text ?? '';
-          if (chunkText && pendingCalls.length === 0) {
-            rawBuffer += chunkText;
-            const fast = extractFastStreamState(rawBuffer);
-            if (fast.emotion && !emittedEmotion) {
-              emittedEmotion = true;
-              callbacks.onEmotion?.(fast.emotion);
-            }
-            if (fast.visibleReply) {
-              emittedVisibleDelta = true;
-              callbacks.onDelta(fast.visibleReply);
-            }
-          }
-          if (chunk.usageMetadata) {
-            promptTokens = chunk.usageMetadata.promptTokenCount ?? promptTokens;
-            completionTokens = chunk.usageMetadata.candidatesTokenCount ?? completionTokens;
-          }
-        }
-
-        // On-demand tool call execution (ONLY when Gemini decides weather or news is needed)
-        if (pendingCalls.length > 0) {
-          const toolNamesLabel = pendingCalls.some((c) => c.name?.includes('weather'))
-            ? 'Checking live weather...'
-            : 'Fetching live news...';
-          callbacks.onLiveToolStatus?.(toolNamesLabel);
-
-          const functionResponseParts: Part[] = [];
-          for (const fc of pendingCalls) {
-            const toolName = fc.name || 'get_live_news';
-            const exec = await executeLiveInfoToolCall(
-              toolName,
-              (fc.args as Record<string, unknown>) || {}
-            );
-            liveInfos.push(exec.payload);
-            callbacks.onLiveInfo?.(exec.payload);
-            functionResponseParts.push({
-              functionResponse: {
-                id: fc.id,
-                name: toolName,
-                response: { result: exec.toolResultForModel },
-              },
-            });
-          }
-
-          const followUpContents = [
-            ...contents,
-            {
-              role: 'model' as const,
-              parts:
-                modelTurnParts.length > 0
-                  ? modelTurnParts
-                  : (pendingCalls.map((fc) => ({ functionCall: fc })) as Part[]),
-            },
-            {
-              role: 'user' as const,
-              parts: functionResponseParts,
-            },
-          ];
-
+        for (let round = 0; round < 4; round++) {
           rawBuffer = '';
           emittedEmotion = false;
+          const modelTurnParts: Part[] = [];
+          const pendingCalls: FunctionCall[] = [];
 
-          const stream2 = await ai.models.generateContentStream({
+          const stream = await ai.models.generateContentStream({
             model: attempt.model,
-            contents: followUpContents,
+            contents: workingContents,
             config,
           });
 
-          for await (const chunk of stream2) {
+          for await (const chunk of stream) {
             if (callbacks.signal?.aborted) {
               throw new Error('Request aborted by user');
             }
+
+            const candidateParts = chunk.candidates?.[0]?.content?.parts;
+            if (Array.isArray(candidateParts) && candidateParts.length > 0) {
+              for (const part of candidateParts) {
+                modelTurnParts.push(part);
+              }
+            }
+            if (Array.isArray(chunk.functionCalls) && chunk.functionCalls.length > 0) {
+              for (const fc of chunk.functionCalls) {
+                if (fc.name) {
+                  pendingCalls.push(fc);
+                }
+              }
+            }
+
             const chunkText = chunk.text ?? '';
-            if (chunkText) {
+            if (chunkText && pendingCalls.length === 0) {
               rawBuffer += chunkText;
               const fast = extractFastStreamState(rawBuffer);
               if (fast.emotion && !emittedEmotion) {
@@ -788,9 +806,129 @@ export async function runAIChatStream(params: {
               completionTokens += chunk.usageMetadata.candidatesTokenCount ?? 0;
             }
           }
+
+          if (pendingCalls.length === 0) {
+            break;
+          }
+
+          const hasLiveCall = pendingCalls.some((c) => c.name && isLiveInfoToolName(c.name));
+          const hasMcpCall = pendingCalls.some((c) => c.name && !isLiveInfoToolName(c.name));
+          if (hasMcpCall) {
+            callbacks.onLiveToolStatus?.(`Running MCP tool: ${pendingCalls[0].name}...`);
+          } else if (hasLiveCall) {
+            callbacks.onLiveToolStatus?.(
+              pendingCalls.some((c) => c.name?.includes('weather'))
+                ? 'Checking live weather...'
+                : 'Fetching live news...'
+            );
+          }
+
+          const functionResponseParts: Part[] = [];
+          let requestedConfirmation = false;
+
+          for (const fc of pendingCalls) {
+            const toolName = fc.name || 'get_live_news';
+            const argsObj = (fc.args as Record<string, unknown>) || {};
+
+            if (isLiveInfoToolName(toolName)) {
+              const exec = await executeLiveInfoToolCall(toolName, argsObj);
+              liveInfos.push(exec.payload);
+              callbacks.onLiveInfo?.(exec.payload);
+              functionResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: toolName,
+                  response: { result: exec.toolResultForModel },
+                },
+              });
+            } else if (mcpTools) {
+              const mcpRes = await mcpTools.executeCall(toolName, argsObj);
+              if (mcpRes) {
+                const evt: McpChatToolEvent = {
+                  serverId: mcpRes.serverId,
+                  serverName: mcpRes.serverName,
+                  toolName: mcpRes.toolName,
+                  status: mcpRes.status,
+                  durationMs: mcpRes.durationMs,
+                  summary: mcpRes.summary,
+                  confirmationId: mcpRes.confirmation?.id,
+                };
+                mcpToolEvents.push(evt);
+                callbacks.onMcpToolEvent?.(evt);
+
+                if (mcpRes.requiresConfirmation && mcpRes.confirmation) {
+                  requestedConfirmation = true;
+                  mcpConfirmations.push(mcpRes.confirmation);
+                  callbacks.onMcpConfirmation?.(mcpRes.confirmation);
+                  functionResponseParts.push({
+                    functionResponse: {
+                      id: fc.id,
+                      name: toolName,
+                      response: {
+                        result: {
+                          status: 'requires_user_confirmation',
+                          serverName: mcpRes.serverName,
+                          toolName: mcpRes.toolName,
+                          reason: mcpRes.confirmation.reason,
+                          instruction:
+                            'Inform the user concisely that their approval is required via the confirmation card below before running this action.',
+                        },
+                      },
+                    },
+                  });
+                } else {
+                  functionResponseParts.push({
+                    functionResponse: {
+                      id: fc.id,
+                      name: toolName,
+                      response: {
+                        result: {
+                          ok: mcpRes.ok,
+                          serverName: mcpRes.serverName,
+                          toolName: mcpRes.toolName,
+                          output: mcpRes.outputText,
+                        },
+                      },
+                    },
+                  });
+                }
+              } else {
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: fc.id,
+                    name: toolName,
+                    response: { error: `Unknown tool "${toolName}".` },
+                  },
+                });
+              }
+            }
+          }
+
+          workingContents.push(
+            {
+              role: 'model' as const,
+              parts:
+                modelTurnParts.length > 0
+                  ? modelTurnParts
+                  : (pendingCalls.map((fc) => ({ functionCall: fc })) as Part[]),
+            },
+            {
+              role: 'user' as const,
+              parts: functionResponseParts,
+            }
+          );
+
+          if (requestedConfirmation && round < 3) {
+            // Allow one final model turn without looping infinitely so Gemini produces the user-facing prompt
+            delete config.tools;
+          }
         }
 
         const structured = parseFastTaggedResponse(rawBuffer);
+        if (!structured.reply && mcpConfirmations.length > 0) {
+          const pendingNames = mcpConfirmations.map((c) => c.toolName).join(', ');
+          structured.reply = `Please review and approve or reject the pending MCP confirmation (${pendingNames}) below before I run it.`;
+        }
         if (!structured.reply) {
           throw new Error('Empty response received from Gemini.');
         }
@@ -801,6 +939,8 @@ export async function runAIChatStream(params: {
           completionTokens,
           model: attempt.model,
           liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
+          mcpToolEvents: mcpToolEvents.length > 0 ? mcpToolEvents : undefined,
+          mcpConfirmations: mcpConfirmations.length > 0 ? mcpConfirmations : undefined,
         };
       } catch (err) {
         if (callbacks.signal?.aborted) {
@@ -810,7 +950,6 @@ export async function runAIChatStream(params: {
         if (!emittedVisibleDelta && isQuotaGeminiError(err)) {
           exhaustedModels.add(attempt.model);
           if (!allowModelFallback) {
-            // Hand back immediately so server failover switches to the next Gemini API key
             throw new Error(toFriendlyGeminiError(err));
           }
           continue;
@@ -840,9 +979,12 @@ export async function runAIChatStream(params: {
       { role: 'user', content: userMessage },
     ];
 
-    const pass1System = enableLiveInfoTools
-      ? `${systemPrompt}\n\n${NON_GEMINI_LIVE_TOOL_DIRECTIVE}`
-      : systemPrompt;
+    const directiveParts = [
+      systemPrompt,
+      enableLiveInfoTools ? NON_GEMINI_LIVE_TOOL_DIRECTIVE : '',
+      hasMcpTools && mcpTools?.nonGeminiDirective ? mcpTools.nonGeminiDirective : '',
+    ].filter(Boolean);
+    const pass1System = directiveParts.join('\n\n');
 
     const pass1 = await streamOpenAiCompatibleOnce({
       provider,
@@ -851,46 +993,76 @@ export async function runAIChatStream(params: {
       systemPrompt: pass1System,
       messages,
       callbacks,
-      suppressToolTags: enableLiveInfoTools,
+      suppressToolTags: enableLiveInfoTools || hasMcpTools,
     });
 
     let finalBuffer = pass1.rawBuffer;
     let promptTokens = pass1.promptTokens;
     let completionTokens = pass1.completionTokens;
 
-    const requestedTool = enableLiveInfoTools ? parseTextLiveToolCall(finalBuffer) : null;
+    const requestedTool =
+      enableLiveInfoTools || hasMcpTools ? parseAnyTextToolCall(finalBuffer) : null;
     if (requestedTool) {
-      callbacks.onLiveToolStatus?.(
-        requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
-      );
-      const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
-      liveInfos.push(exec.payload);
-      callbacks.onLiveInfo?.(exec.payload);
+      let toolResultJson = '';
+      if (isLiveInfoToolName(requestedTool.name) && enableLiveInfoTools) {
+        callbacks.onLiveToolStatus?.(
+          requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
+        );
+        const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
+        liveInfos.push(exec.payload);
+        callbacks.onLiveInfo?.(exec.payload);
+        toolResultJson = JSON.stringify(exec.toolResultForModel);
+      } else if (mcpTools) {
+        callbacks.onLiveToolStatus?.(`Running MCP tool: ${requestedTool.name}...`);
+        const mcpRes = await mcpTools.executeCall(requestedTool.name, requestedTool.args);
+        if (mcpRes) {
+          const evt: McpChatToolEvent = {
+            serverId: mcpRes.serverId,
+            serverName: mcpRes.serverName,
+            toolName: mcpRes.toolName,
+            status: mcpRes.status,
+            durationMs: mcpRes.durationMs,
+            summary: mcpRes.summary,
+            confirmationId: mcpRes.confirmation?.id,
+          };
+          mcpToolEvents.push(evt);
+          callbacks.onMcpToolEvent?.(evt);
+          if (mcpRes.requiresConfirmation && mcpRes.confirmation) {
+            mcpConfirmations.push(mcpRes.confirmation);
+            callbacks.onMcpConfirmation?.(mcpRes.confirmation);
+            toolResultJson = JSON.stringify({
+              status: 'requires_user_confirmation',
+              reason: mcpRes.confirmation.reason,
+            });
+          } else {
+            toolResultJson = JSON.stringify({ ok: mcpRes.ok, output: mcpRes.outputText });
+          }
+        }
+      }
 
-      const pass2Messages = [
-        ...messages,
-        {
-          role: 'assistant',
-          content: `Fetched live data via ${requestedTool.name}.`,
-        },
-        {
-          role: 'user',
-          content: `[LIVE API RESULT - ${requestedTool.name}]: ${JSON.stringify(exec.toolResultForModel)}\nNow answer the user's request naturally in their language using ONLY these fresh live details.`,
-        },
-      ];
+      if (toolResultJson) {
+        const pass2Messages = [
+          ...messages,
+          { role: 'assistant', content: `Executed tool ${requestedTool.name}.` },
+          {
+            role: 'user',
+            content: `[TOOL RESULT - ${requestedTool.name}]: ${toolResultJson}\nNow answer the user's request naturally in their language using these tool results.`,
+          },
+        ];
 
-      const pass2 = await streamOpenAiCompatibleOnce({
-        provider,
-        apiKey,
-        baseUrl,
-        systemPrompt,
-        messages: pass2Messages,
-        callbacks,
-        suppressToolTags: false,
-      });
-      finalBuffer = pass2.rawBuffer;
-      promptTokens += pass2.promptTokens;
-      completionTokens += pass2.completionTokens;
+        const pass2 = await streamOpenAiCompatibleOnce({
+          provider,
+          apiKey,
+          baseUrl,
+          systemPrompt,
+          messages: pass2Messages,
+          callbacks,
+          suppressToolTags: false,
+        });
+        finalBuffer = pass2.rawBuffer;
+        promptTokens += pass2.promptTokens;
+        completionTokens += pass2.completionTokens;
+      }
     }
 
     const structured = parseStructuredResponse(finalBuffer);
@@ -904,6 +1076,8 @@ export async function runAIChatStream(params: {
       completionTokens,
       model: provider.model,
       liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
+      mcpToolEvents: mcpToolEvents.length > 0 ? mcpToolEvents : undefined,
+      mcpConfirmations: mcpConfirmations.length > 0 ? mcpConfirmations : undefined,
     };
   }
 
@@ -922,9 +1096,12 @@ export async function runAIChatStream(params: {
       { role: 'user', content: userMessage },
     ];
 
-    const pass1System = enableLiveInfoTools
-      ? `${systemPrompt}\n\n${NON_GEMINI_LIVE_TOOL_DIRECTIVE}`
-      : systemPrompt;
+    const directiveParts = [
+      systemPrompt,
+      enableLiveInfoTools ? NON_GEMINI_LIVE_TOOL_DIRECTIVE : '',
+      hasMcpTools && mcpTools?.nonGeminiDirective ? mcpTools.nonGeminiDirective : '',
+    ].filter(Boolean);
+    const pass1System = directiveParts.join('\n\n');
 
     const pass1 = await streamAnthropicOnce({
       provider,
@@ -933,46 +1110,76 @@ export async function runAIChatStream(params: {
       systemPrompt: pass1System,
       messages,
       callbacks,
-      suppressToolTags: enableLiveInfoTools,
+      suppressToolTags: enableLiveInfoTools || hasMcpTools,
     });
 
     let finalBuffer = pass1.rawBuffer;
     let promptTokens = pass1.promptTokens;
     let completionTokens = pass1.completionTokens;
 
-    const requestedTool = enableLiveInfoTools ? parseTextLiveToolCall(finalBuffer) : null;
+    const requestedTool =
+      enableLiveInfoTools || hasMcpTools ? parseAnyTextToolCall(finalBuffer) : null;
     if (requestedTool) {
-      callbacks.onLiveToolStatus?.(
-        requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
-      );
-      const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
-      liveInfos.push(exec.payload);
-      callbacks.onLiveInfo?.(exec.payload);
+      let toolResultJson = '';
+      if (isLiveInfoToolName(requestedTool.name) && enableLiveInfoTools) {
+        callbacks.onLiveToolStatus?.(
+          requestedTool.name === 'get_live_weather' ? 'Checking live weather...' : 'Fetching live news...'
+        );
+        const exec = await executeLiveInfoToolCall(requestedTool.name, requestedTool.args);
+        liveInfos.push(exec.payload);
+        callbacks.onLiveInfo?.(exec.payload);
+        toolResultJson = JSON.stringify(exec.toolResultForModel);
+      } else if (mcpTools) {
+        callbacks.onLiveToolStatus?.(`Running MCP tool: ${requestedTool.name}...`);
+        const mcpRes = await mcpTools.executeCall(requestedTool.name, requestedTool.args);
+        if (mcpRes) {
+          const evt: McpChatToolEvent = {
+            serverId: mcpRes.serverId,
+            serverName: mcpRes.serverName,
+            toolName: mcpRes.toolName,
+            status: mcpRes.status,
+            durationMs: mcpRes.durationMs,
+            summary: mcpRes.summary,
+            confirmationId: mcpRes.confirmation?.id,
+          };
+          mcpToolEvents.push(evt);
+          callbacks.onMcpToolEvent?.(evt);
+          if (mcpRes.requiresConfirmation && mcpRes.confirmation) {
+            mcpConfirmations.push(mcpRes.confirmation);
+            callbacks.onMcpConfirmation?.(mcpRes.confirmation);
+            toolResultJson = JSON.stringify({
+              status: 'requires_user_confirmation',
+              reason: mcpRes.confirmation.reason,
+            });
+          } else {
+            toolResultJson = JSON.stringify({ ok: mcpRes.ok, output: mcpRes.outputText });
+          }
+        }
+      }
 
-      const pass2Messages = [
-        ...messages,
-        {
-          role: 'assistant',
-          content: `Fetched live data via ${requestedTool.name}.`,
-        },
-        {
-          role: 'user',
-          content: `[LIVE API RESULT - ${requestedTool.name}]: ${JSON.stringify(exec.toolResultForModel)}\nNow answer the user's request naturally in their language using ONLY these fresh live details.`,
-        },
-      ];
+      if (toolResultJson) {
+        const pass2Messages = [
+          ...messages,
+          { role: 'assistant', content: `Executed tool ${requestedTool.name}.` },
+          {
+            role: 'user',
+            content: `[TOOL RESULT - ${requestedTool.name}]: ${toolResultJson}\nNow answer the user's request naturally in their language using these tool results.`,
+          },
+        ];
 
-      const pass2 = await streamAnthropicOnce({
-        provider,
-        apiKey,
-        baseUrl,
-        systemPrompt,
-        messages: pass2Messages,
-        callbacks,
-        suppressToolTags: false,
-      });
-      finalBuffer = pass2.rawBuffer;
-      promptTokens += pass2.promptTokens;
-      completionTokens += pass2.completionTokens;
+        const pass2 = await streamAnthropicOnce({
+          provider,
+          apiKey,
+          baseUrl,
+          systemPrompt,
+          messages: pass2Messages,
+          callbacks,
+          suppressToolTags: false,
+        });
+        finalBuffer = pass2.rawBuffer;
+        promptTokens += pass2.promptTokens;
+        completionTokens += pass2.completionTokens;
+      }
     }
 
     const structured = parseStructuredResponse(finalBuffer);
@@ -986,6 +1193,8 @@ export async function runAIChatStream(params: {
       completionTokens,
       model: provider.model,
       liveInfos: liveInfos.length > 0 ? liveInfos : undefined,
+      mcpToolEvents: mcpToolEvents.length > 0 ? mcpToolEvents : undefined,
+      mcpConfirmations: mcpConfirmations.length > 0 ? mcpConfirmations : undefined,
     };
   }
 

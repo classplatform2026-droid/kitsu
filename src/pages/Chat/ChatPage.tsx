@@ -17,6 +17,7 @@ import {
   PhoneCall,
   PhoneOff,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   Send,
@@ -43,6 +44,8 @@ import { useKitsu } from '../../store/KitsuContext';
 import type {
   ChatMessage,
   LiveInfoPayload,
+  McpChatToolEvent,
+  McpPendingConfirmation,
   MemoryCategory,
   MemoryItem,
   PcControlCommandResponse,
@@ -89,6 +92,8 @@ export function ChatPage() {
     notifyPcAction,
     isScreenAssisting,
     runScreenAssist,
+    mcpServers,
+    refreshMcpData,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -113,6 +118,11 @@ export function ChatPage() {
     Record<string, QuickActionCommandResult>
   >({});
   const [liveInfosByMsgId, setLiveInfosByMsgId] = useState<Record<string, LiveInfoPayload[]>>({});
+  const [mcpEventsByMsgId, setMcpEventsByMsgId] = useState<Record<string, McpChatToolEvent[]>>({});
+  const [mcpConfirmationsByMsgId, setMcpConfirmationsByMsgId] = useState<
+    Record<string, McpPendingConfirmation[]>
+  >({});
+  const [confirmingMcpId, setConfirmingMcpId] = useState<string | null>(null);
   const [liveToolNotice, setLiveToolNotice] = useState<string | null>(null);
   const [confirmingMsgId, setConfirmingMsgId] = useState<string | null>(null);
   const [previewVaultItem, setPreviewVaultItem] = useState<VaultItem | null>(null);
@@ -176,6 +186,46 @@ export function ChatPage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: streamingText ? 'auto' : 'smooth' });
   }, [messages, streamingText]);
+
+  const hasPendingMcpConfirmation = Object.values(mcpConfirmationsByMsgId).some((list) =>
+    list.some((c) => c.status === 'pending')
+  );
+
+  useEffect(() => {
+    if (!hasPendingMcpConfirmation) return;
+    let cancelled = false;
+    const syncConfirmations = async () => {
+      try {
+        const res = await api.listMcpConfirmations(true);
+        if (cancelled) return;
+        const byId = new Map(res.confirmations.map((c) => [c.id, c]));
+        setMcpConfirmationsByMsgId((prev) => {
+          let changed = false;
+          const next: Record<string, McpPendingConfirmation[]> = {};
+          for (const [msgId, list] of Object.entries(prev)) {
+            next[msgId] = list.map((item) => {
+              const fresh = byId.get(item.id);
+              if (fresh && fresh.status !== item.status) {
+                changed = true;
+                return fresh;
+              }
+              return item;
+            });
+          }
+          return changed ? next : prev;
+        });
+      } catch {
+        // non-fatal sync error
+      }
+    };
+    void syncConfirmations();
+    const onFocus = () => void syncConfirmations();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [hasPendingMcpConfirmation, mcpServers, activeConversationId]);
 
   const handleSendRef = useRef<(overrideText?: string) => Promise<void>>(async () => {});
 
@@ -303,6 +353,12 @@ export function ChatPage() {
           onLiveToolStatus: (statusText) => {
             if (statusText) setLiveToolNotice(statusText);
           },
+          onMcpToolEvent: (evt) => {
+            setLiveToolNotice(`MCP: ${evt.serverName} · ${evt.toolName} (${evt.status})`);
+          },
+          onMcpConfirmation: (conf) => {
+            setLiveToolNotice(`MCP confirmation required for ${conf.toolName}`);
+          },
           onProviderFailover: (info) => {
             setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
           },
@@ -320,6 +376,18 @@ export function ChatPage() {
               setLiveInfosByMsgId((prev) => ({
                 ...prev,
                 [payload.message.id]: payload.live_infos!,
+              }));
+            }
+            if (Array.isArray(payload.mcp_tool_events) && payload.mcp_tool_events.length > 0) {
+              setMcpEventsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.mcp_tool_events!,
+              }));
+            }
+            if (Array.isArray(payload.mcp_confirmations) && payload.mcp_confirmations.length > 0) {
+              setMcpConfirmationsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.mcp_confirmations!,
               }));
             }
             if (payload.pc_action) {
@@ -423,6 +491,12 @@ export function ChatPage() {
           onLiveToolStatus: (statusText) => {
             if (statusText) setLiveToolNotice(statusText);
           },
+          onMcpToolEvent: (evt) => {
+            setLiveToolNotice(`MCP: ${evt.serverName} · ${evt.toolName} (${evt.status})`);
+          },
+          onMcpConfirmation: (conf) => {
+            setLiveToolNotice(`MCP confirmation required for ${conf.toolName}`);
+          },
           onProviderFailover: (info) => {
             setFailoverNotice(`Auto-switched from ${info.fromProvider} to ${info.toProvider}`);
           },
@@ -440,6 +514,18 @@ export function ChatPage() {
               setLiveInfosByMsgId((prev) => ({
                 ...prev,
                 [payload.message.id]: payload.live_infos!,
+              }));
+            }
+            if (Array.isArray(payload.mcp_tool_events) && payload.mcp_tool_events.length > 0) {
+              setMcpEventsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.mcp_tool_events!,
+              }));
+            }
+            if (Array.isArray(payload.mcp_confirmations) && payload.mcp_confirmations.length > 0) {
+              setMcpConfirmationsByMsgId((prev) => ({
+                ...prev,
+                [payload.message.id]: payload.mcp_confirmations!,
               }));
             }
             const actionsToApply =
@@ -547,6 +633,50 @@ export function ChatPage() {
       setErrorMsg(err instanceof Error ? err.message : 'PC action confirmation failed.');
     } finally {
       setConfirmingMsgId(null);
+    }
+  };
+
+  const handleResolveMcpConfirmation = async (
+    messageId: string,
+    confirmationId: string,
+    decision: 'approve' | 'reject'
+  ) => {
+    setConfirmingMcpId(confirmationId);
+    setErrorMsg(null);
+    try {
+      const res = await api.resolveMcpConfirmation(confirmationId, decision);
+      const updatedConf = res.confirmation;
+      if (updatedConf) {
+        setMcpConfirmationsByMsgId((prev) => ({
+          ...prev,
+          [messageId]: (prev[messageId] || []).map((c) =>
+            c.id === confirmationId ? updatedConf : c
+          ),
+        }));
+      }
+      const exec = res.execution;
+      if (exec && updatedConf) {
+        setMcpEventsByMsgId((prev) => ({
+          ...prev,
+          [messageId]: [
+            ...(prev[messageId] || []),
+            {
+              serverId: updatedConf.serverId,
+              serverName: updatedConf.serverName || 'MCP Server',
+              toolName: updatedConf.toolName,
+              status: exec.ok ? 'success' : decision === 'reject' ? 'rejected' : 'error',
+              summary:
+                exec.outputText || exec.summary || exec.error || 'Executed after confirmation',
+              durationMs: exec.durationMs,
+            },
+          ],
+        }));
+      }
+      await refreshMcpData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'MCP confirmation update failed.');
+    } finally {
+      setConfirmingMcpId(null);
     }
   };
 
@@ -681,6 +811,25 @@ export function ChatPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPage('mcp')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                mcpServers.some((s) => s.status === 'connected')
+                  ? 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF] hover:bg-[#2A4266]'
+                  : 'border-[#2C3340] bg-[#1D222B] text-[#8F9BAD] hover:text-[#E8F0FF]'
+              }`}
+              title="Manage external MCP servers and tool permissions"
+            >
+              <Plug className="h-3.5 w-3.5 shrink-0 text-[#5BA2FF]" />
+              <span>
+                {(() => {
+                  const count = mcpServers.filter((s) => s.status === 'connected').length;
+                  return count > 0 ? `MCP · ${count}` : 'MCP';
+                })()}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -1399,6 +1548,96 @@ export function ChatPage() {
                               </div>
                             </div>
                           ) : null
+                        )}
+                      {Array.isArray(mcpEventsByMsgId[msg.id]) &&
+                        mcpEventsByMsgId[msg.id].length > 0 && (
+                          <div className="mt-2.5 space-y-1.5">
+                            {mcpEventsByMsgId[msg.id].map((evt, idx) => (
+                              <div
+                                key={`${msg.id}-mcp-${idx}`}
+                                className="rounded-lg border border-[#2C3340] bg-[#111318]/90 px-3 py-2 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 font-medium text-[#E8F0FF]">
+                                    <Plug className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                                    <span>
+                                      {evt.serverName} · {evt.toolName}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={`font-mono text-[11px] ${
+                                      evt.status === 'success' || evt.status === 'approved'
+                                        ? 'text-[#42C98A]'
+                                        : evt.status === 'pending_confirmation'
+                                          ? 'text-[#EAB308]'
+                                          : 'text-[#F06D78]'
+                                    }`}
+                                  >
+                                    {evt.status}
+                                    {typeof evt.durationMs === 'number' ? ` · ${evt.durationMs}ms` : ''}
+                                  </span>
+                                </div>
+                                {evt.summary && (
+                                  <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-[#929DAD] line-clamp-4">
+                                    {evt.summary}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      {Array.isArray(mcpConfirmationsByMsgId[msg.id]) &&
+                        mcpConfirmationsByMsgId[msg.id].length > 0 && (
+                          <div className="mt-2.5 space-y-2">
+                            {mcpConfirmationsByMsgId[msg.id].map((conf) => (
+                              <div
+                                key={conf.id}
+                                className="rounded-lg border border-[#EAB308]/45 bg-[#EAB308]/10 px-3 py-2.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#E8F0FF]">
+                                    <ShieldAlert className="h-3.5 w-3.5 text-[#EAB308]" />
+                                    <span>MCP Confirmation · {conf.toolName}</span>
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[#EAB308]">
+                                    {conf.status}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-[#B8C4D6]">
+                                  {conf.reason}
+                                </p>
+                                <pre className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded border border-[#2C3340] bg-[#111318] px-2 py-1 font-mono text-[10.5px] text-[#929DAD]">
+                                  {conf.argumentsJson || '{}'}
+                                </pre>
+                                {conf.status === 'pending' && (
+                                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={confirmingMcpId === conf.id}
+                                      onClick={() =>
+                                        void handleResolveMcpConfirmation(msg.id, conf.id, 'approve')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md bg-[#42C98A] px-2.5 py-1 text-[11px] font-semibold text-[#111318] hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                      <span>Approve &amp; Run</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={confirmingMcpId === conf.id}
+                                      onClick={() =>
+                                        void handleResolveMcpConfirmation(msg.id, conf.id, 'reject')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md border border-[#F06D78]/50 bg-[#F06D78]/10 px-2.5 py-1 text-[11px] font-medium text-[#F06D78] hover:bg-[#F06D78]/20 disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <X className="h-3 w-3" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
                         )}
                     </>
                   )}

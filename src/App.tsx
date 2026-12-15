@@ -8,6 +8,7 @@ import { PhoneMicModal } from './components/voice/PhoneMicModal';
 import { CharacterHubPage } from './pages/Character/CharacterHubPage';
 import { ChatsHubPage } from './pages/Chats/ChatsHubPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
+import { McpHubPage } from './pages/Mcp/McpHubPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
 import { PhoneMicPage } from './pages/PhoneMic/PhoneMicPage';
 import { SettingsHubPage } from './pages/Settings/SettingsHubPage';
@@ -35,6 +36,7 @@ function MainShell() {
               {page === 'dashboard' && <DashboardPage />}
               {page === 'chats' && <ChatsHubPage />}
               {page === 'tools' && <ToolsHubPage />}
+              {page === 'mcp' && <McpHubPage />}
               {page === 'memory' && <MemoryPage />}
               {page === 'character' && <CharacterHubPage />}
               {page === 'settings' && <SettingsHubPage />}

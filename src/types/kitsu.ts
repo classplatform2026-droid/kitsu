@@ -14,6 +14,7 @@ export type NavPage =
   | 'dashboard'
   | 'chats'
   | 'tools'
+  | 'mcp'
   | 'memory'
   | 'character'
   | 'settings';
@@ -913,4 +914,149 @@ export interface VaultSearchResponse {
   items: VaultItem[];
   totalCount: number;
 }
+
+export type McpSourceType = 'official' | 'community' | 'custom';
+export type McpTransportType = 'auto' | 'streamable_http' | 'sse';
+export type McpAuthType = 'none' | 'oauth2_pkce' | 'bearer_token' | 'custom_headers';
+export type McpConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'pending_oauth'
+  | 'error';
+export type McpToolPermission = 'allow' | 'ask' | 'deny';
+export type McpExecutionLogStatus =
+  | 'success'
+  | 'error'
+  | 'denied'
+  | 'pending_confirmation'
+  | 'approved'
+  | 'rejected';
+
+export interface McpUserAccount {
+  id: string;
+  email: string;
+  displayName: string;
+  isGuest: boolean;
+  createdAt: string;
+}
+
+export interface McpServerPublic {
+  id: string;
+  userId: string;
+  name: string;
+  slug: string;
+  description: string;
+  url: string;
+  sourceType: McpSourceType;
+  transportType: McpTransportType;
+  authType: McpAuthType;
+  status: McpConnectionStatus;
+  enabled: boolean;
+  registryServerName: string;
+  registryVersion: string;
+  websiteUrl: string;
+  repositoryUrl: string;
+  serverTitle: string;
+  serverVersion: string;
+  oauthClientId: string;
+  oauthAuthorizeUrl: string;
+  oauthTokenUrl: string;
+  oauthScopes: string;
+  hasCredentials: boolean;
+  credentialPreview: string;
+  tokenExpiresAt: string | null;
+  grantedScope: string;
+  toolCount: number;
+  lastError: string;
+  lastLatencyMs: number | null;
+  lastConnectedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpToolRecord {
+  id: string;
+  userId: string;
+  serverId: string;
+  serverName?: string;
+  toolName: string;
+  title: string;
+  description: string;
+  inputSchemaJson: string;
+  annotationsJson: string;
+  permission: McpToolPermission;
+  isSensitive: boolean;
+  enabled: boolean;
+  lastCalledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface McpExecutionLogRecord {
+  id: string;
+  userId: string;
+  serverId: string | null;
+  serverName: string;
+  toolName: string;
+  status: McpExecutionLogStatus;
+  confirmationState: 'none' | 'pending' | 'approved' | 'denied';
+  argumentsSummary: string;
+  resultSummary: string;
+  errorMessage: string;
+  durationMs: number;
+  source: 'ai_agent' | 'manual_test' | 'ui';
+  conversationId: string | null;
+  createdAt: string;
+}
+
+export interface McpPendingConfirmation {
+  id: string;
+  userId: string;
+  serverId: string;
+  toolId: string;
+  toolName: string;
+  serverName: string;
+  argumentsJson: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  conversationId: string | null;
+  resultJson: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface McpRegistryServerEntry {
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  sourceType: 'official' | 'community';
+  websiteUrl: string;
+  repositoryUrl: string;
+  remotes: Array<{
+    type: 'streamable-http' | 'sse' | string;
+    url: string;
+    headers?: Array<{ name: string; description?: string; isSecret?: boolean; isRequired?: boolean }>;
+  }>;
+  packages: Array<{
+    registryType: string;
+    identifier: string;
+    version: string;
+    transport?: string;
+  }>;
+  publishedAt?: string;
+  isLatest?: boolean;
+}
+
+export interface McpChatToolEvent {
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  status: McpExecutionLogStatus;
+  durationMs?: number;
+  summary?: string;
+  confirmationId?: string;
+}
+
 

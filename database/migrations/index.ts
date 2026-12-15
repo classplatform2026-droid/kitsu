@@ -662,5 +662,148 @@ export const migrations: Migration[] = [
       `).run(nowIso);
     },
   },
+  {
+    version: 12,
+    name: 'universal_mcp_platform',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS mcp_users (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE,
+          display_name TEXT NOT NULL DEFAULT '',
+          password_hash TEXT NOT NULL DEFAULT '',
+          is_guest INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS mcp_user_sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_sessions_user ON mcp_user_sessions(user_id, expires_at);
+
+        CREATE TABLE IF NOT EXISTS mcp_servers (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          url TEXT NOT NULL,
+          source_type TEXT NOT NULL DEFAULT 'custom' CHECK(source_type IN ('official', 'community', 'custom')),
+          transport_type TEXT NOT NULL DEFAULT 'auto' CHECK(transport_type IN ('auto', 'streamable_http', 'sse')),
+          auth_type TEXT NOT NULL DEFAULT 'none' CHECK(auth_type IN ('none', 'oauth2_pkce', 'bearer_token', 'custom_headers')),
+          status TEXT NOT NULL DEFAULT 'disconnected' CHECK(status IN ('disconnected', 'connecting', 'connected', 'pending_oauth', 'error')),
+          enabled INTEGER NOT NULL DEFAULT 1,
+          registry_server_name TEXT NOT NULL DEFAULT '',
+          registry_version TEXT NOT NULL DEFAULT '',
+          website_url TEXT NOT NULL DEFAULT '',
+          repository_url TEXT NOT NULL DEFAULT '',
+          server_title TEXT NOT NULL DEFAULT '',
+          server_version TEXT NOT NULL DEFAULT '',
+          capabilities_json TEXT NOT NULL DEFAULT '{}',
+          oauth_client_id TEXT NOT NULL DEFAULT '',
+          oauth_authorize_url TEXT NOT NULL DEFAULT '',
+          oauth_token_url TEXT NOT NULL DEFAULT '',
+          oauth_scopes TEXT NOT NULL DEFAULT '',
+          last_error TEXT NOT NULL DEFAULT '',
+          last_latency_ms INTEGER,
+          last_connected_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_servers_user ON mcp_servers(user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS mcp_credentials (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          server_id TEXT NOT NULL,
+          access_token_encrypted TEXT NOT NULL DEFAULT '',
+          refresh_token_encrypted TEXT NOT NULL DEFAULT '',
+          bearer_token_encrypted TEXT NOT NULL DEFAULT '',
+          custom_headers_encrypted TEXT NOT NULL DEFAULT '',
+          client_secret_encrypted TEXT NOT NULL DEFAULT '',
+          client_info_encrypted TEXT NOT NULL DEFAULT '',
+          discovery_state_encrypted TEXT NOT NULL DEFAULT '',
+          code_verifier_encrypted TEXT NOT NULL DEFAULT '',
+          token_type TEXT NOT NULL DEFAULT 'Bearer',
+          scope TEXT NOT NULL DEFAULT '',
+          issuer TEXT NOT NULL DEFAULT '',
+          expires_at TEXT,
+          updated_at TEXT NOT NULL,
+          UNIQUE(user_id, server_id),
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE,
+          FOREIGN KEY (server_id) REFERENCES mcp_servers(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS mcp_tools (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          server_id TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          input_schema_json TEXT NOT NULL DEFAULT '{}',
+          annotations_json TEXT NOT NULL DEFAULT '{}',
+          permission TEXT NOT NULL DEFAULT 'ask' CHECK(permission IN ('allow', 'ask', 'deny')),
+          is_sensitive INTEGER NOT NULL DEFAULT 0,
+          enabled INTEGER NOT NULL DEFAULT 1,
+          last_called_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(user_id, server_id, tool_name),
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE,
+          FOREIGN KEY (server_id) REFERENCES mcp_servers(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_tools_user_server ON mcp_tools(user_id, server_id, enabled);
+
+        CREATE TABLE IF NOT EXISTS mcp_execution_logs (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          server_id TEXT,
+          server_name TEXT NOT NULL DEFAULT '',
+          tool_name TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('success', 'error', 'denied', 'pending_confirmation', 'approved', 'rejected')),
+          confirmation_state TEXT NOT NULL DEFAULT 'none' CHECK(confirmation_state IN ('none', 'pending', 'approved', 'denied')),
+          arguments_summary TEXT NOT NULL DEFAULT '{}',
+          result_summary TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          source TEXT NOT NULL DEFAULT 'ai_agent' CHECK(source IN ('ai_agent', 'manual_test', 'ui')),
+          conversation_id TEXT,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE,
+          FOREIGN KEY (server_id) REFERENCES mcp_servers(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_logs_user_created ON mcp_execution_logs(user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS mcp_pending_confirmations (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          server_id TEXT NOT NULL,
+          tool_id TEXT NOT NULL,
+          tool_name TEXT NOT NULL,
+          server_name TEXT NOT NULL,
+          arguments_json TEXT NOT NULL DEFAULT '{}',
+          reason TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'expired')),
+          conversation_id TEXT,
+          result_json TEXT,
+          created_at TEXT NOT NULL,
+          resolved_at TEXT,
+          FOREIGN KEY (user_id) REFERENCES mcp_users(id) ON DELETE CASCADE,
+          FOREIGN KEY (server_id) REFERENCES mcp_servers(id) ON DELETE CASCADE,
+          FOREIGN KEY (tool_id) REFERENCES mcp_tools(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_confirm_user_status ON mcp_pending_confirmations(user_id, status, created_at DESC);
+      `);
+    },
+  },
 ];
+
 

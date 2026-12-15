@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -172,6 +173,10 @@ import {
   tagVaultItemWithGeminiVision,
 } from './src/services/vault/screenshotVaultService.ts';
 import { openSafePathInOS } from './src/services/pcControl/fileController.ts';
+import { buildActiveMcpToolSetForUser } from './src/services/mcp/mcpAiBridge.ts';
+import { shutdownAllMcpClients } from './src/services/mcp/mcpClientEngine.ts';
+import { registerMcpRoutes } from './src/services/mcp/mcpRoutes.ts';
+import { resolveOrCreateMcpUser } from './src/services/mcp/mcpUserSession.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -203,6 +208,8 @@ export async function startServer(options?: {
   getDb();
 
   const app = express();
+  app.set('trust proxy', 1);
+  app.use(cookieParser());
   app.use(express.json({ limit: '15mb' }));
 
   // Health
@@ -291,6 +298,8 @@ export async function startServer(options?: {
     const settings = getSettings();
     const failoverChain = getOrderedFailoverChain(settings.auto_failover);
     const pcEnabled = settings.pc_control?.enabled !== false;
+    const mcpUser = resolveOrCreateMcpUser(req, res);
+    const activeMcpToolSet = buildActiveMcpToolSetForUser(mcpUser.id);
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -499,6 +508,15 @@ export async function startServer(options?: {
             userMessage: effectiveUserMessage,
             allowModelFallback: idx === failoverChain.length - 1,
             enableLiveInfoTools: true,
+            mcpTools:
+              activeMcpToolSet.declarations.length > 0
+                ? {
+                    declarations: activeMcpToolSet.declarations,
+                    nonGeminiDirective: activeMcpToolSet.nonGeminiDirective,
+                    executeCall: (callName, args) =>
+                      activeMcpToolSet.executeByCallName(callName, args, conversationId),
+                  }
+                : undefined,
             callbacks: {
               signal: controller.signal,
               onEmotion: (em) => {
@@ -509,6 +527,12 @@ export async function startServer(options?: {
               },
               onLiveInfo: (info) => {
                 sendEvent('live_info', { info });
+              },
+              onMcpToolEvent: (event) => {
+                sendEvent('mcp_tool_event', { event });
+              },
+              onMcpConfirmation: (confirmation) => {
+                sendEvent('mcp_confirmation', { confirmation });
               },
               onDelta: (visibleTextSoFar) => {
                 if (visibleTextSoFar !== lastSentText) {
@@ -617,6 +641,12 @@ export async function startServer(options?: {
         quick_action: primaryQuickAction,
         quick_actions: executedQuickActions.length > 0 ? executedQuickActions : undefined,
         live_infos: result.liveInfos && result.liveInfos.length > 0 ? result.liveInfos : undefined,
+        mcp_tool_events:
+          result.mcpToolEvents && result.mcpToolEvents.length > 0 ? result.mcpToolEvents : undefined,
+        mcp_confirmations:
+          result.mcpConfirmations && result.mcpConfirmations.length > 0
+            ? result.mcpConfirmations
+            : undefined,
       });
       res.end();
 
@@ -2378,6 +2408,7 @@ export async function startServer(options?: {
   });
 
   registerPhoneMicRoutes(app);
+  registerMcpRoutes(app);
 
   const httpServer = http.createServer(app);
   attachLiveVoiceWebSocket(httpServer);
@@ -2455,9 +2486,12 @@ export async function startServer(options?: {
 
   process.env.PORT = String(actualPort);
   console.log(`Kitsu server listening on http://${host}:${actualPort}`);
-  setTimeout(() => {
-    warmUpCustomVoiceEngine();
-  }, 1200);
+  const warmUpTimer =
+    process.env.KITSU_SKIP_TTS_WARMUP === '1'
+      ? null
+      : setTimeout(() => {
+          warmUpCustomVoiceEngine();
+        }, 1200);
 
   const initialVaultTimer = setTimeout(() => {
     const s = getSettings();
@@ -2485,8 +2519,10 @@ export async function startServer(options?: {
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    if (warmUpTimer) clearTimeout(warmUpTimer);
     clearTimeout(initialVaultTimer);
     clearInterval(vaultScanInterval);
+    await shutdownAllMcpClients().catch(() => {});
     await new Promise<void>((resolve) => {
       httpServer.close(() => {
         closeDb();

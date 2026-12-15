@@ -71,6 +71,8 @@ import type {
   KitsuLorePreference,
   KitsuMoodState,
   KitsuSelfLore,
+  McpServerPublic,
+  McpUserAccount,
   MemoryItem,
   NavPage,
   PcControlCommandResponse,
@@ -499,6 +501,11 @@ interface KitsuContextValue {
   startAudioBeatSync: (mode?: AudioCaptureStartMode) => Promise<void>;
   stopAudioBeatSync: () => void;
   clearAudioBeatError: () => void;
+  // Universal MCP Platform
+  mcpUser: McpUserAccount | null;
+  mcpServers: McpServerPublic[];
+  mcpRedirectUri: string;
+  refreshMcpData: () => Promise<void>;
 }
 
 const KitsuContext = createContext<KitsuContextValue | null>(null);
@@ -579,6 +586,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [usage, setUsage] = useState<TokenUsageSummary | null>(null);
   const [logs, setLogs] = useState<ApplicationLog[]>([]);
+  const [mcpUser, setMcpUser] = useState<McpUserAccount | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpServerPublic[]>([]);
+  const [mcpRedirectUri, setMcpRedirectUri] = useState<string>('');
   const [dataDir, setDataDir] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
   const [floatingOverlayOpen, setFloatingOverlayOpen] = useState(false);
@@ -787,6 +797,24 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     setUsage(res.usage);
   }, []);
 
+  const refreshMcpData = useCallback(async () => {
+    try {
+      const [sessionRes, serversRes] = await Promise.all([
+        api.getMcpSession().catch(() => null),
+        api.listMcpServers().catch(() => null),
+      ]);
+      if (sessionRes) {
+        setMcpUser(sessionRes.user);
+        setMcpRedirectUri(sessionRes.redirectUri);
+      }
+      if (serversRes) {
+        setMcpServers(serversRes.servers);
+      }
+    } catch {
+      // Keep UI resilient if MCP endpoint is unavailable offline
+    }
+  }, []);
+
   const hydrateFromOfflineCache = useCallback(async () => {
     const cached = await getCachedWorkspaceSnapshot();
     if (cached.settings) setSettings(cached.settings);
@@ -826,6 +854,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         taskRes,
         noteRes,
         personalityRes,
+        mcpSessionRes,
+        mcpServersRes,
       ] = await Promise.all([
         api.health(),
         api.listConversations(),
@@ -838,6 +868,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         api.listTasks().catch(() => null),
         api.listNotes().catch(() => null),
         api.getCompanionPersonality().catch(() => null),
+        api.getMcpSession().catch(() => null),
+        api.listMcpServers().catch(() => null),
       ]);
       setDataDir(healthRes.dataDir);
       setConversations(convRes.conversations);
@@ -851,6 +883,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       setSettings(setRes.settings);
       setUsage(usageRes.usage);
       setLogs(logRes.logs);
+      if (mcpSessionRes) {
+        setMcpUser(mcpSessionRes.user);
+        setMcpRedirectUri(mcpSessionRes.redirectUri);
+      }
+      if (mcpServersRes) {
+        setMcpServers(mcpServersRes.servers);
+      }
       if (personalityRes) {
         setCompanionMood(personalityRes.moodState);
         setKitsuLore(personalityRes.lore);
@@ -3310,6 +3349,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         startAudioBeatSync,
         stopAudioBeatSync,
         clearAudioBeatError,
+        mcpUser,
+        mcpServers,
+        mcpRedirectUri,
+        refreshMcpData,
       }}
     >
       {children}

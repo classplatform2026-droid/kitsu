@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PictureInPicture2,
+  Plug,
   Settings,
   Sparkles,
   User,
@@ -32,6 +33,7 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', label: 'Dashboard', subtitle: 'Home & stage', icon: LayoutDashboard },
   { id: 'chats', label: 'Chats', subtitle: 'AI & history', icon: MessageSquare },
   { id: 'tools', label: 'Tools', subtitle: 'Games, PC & tasks', icon: Wrench },
+  { id: 'mcp', label: 'MCP Hub', subtitle: 'Servers & tools', icon: Plug },
   { id: 'memory', label: 'Memory', subtitle: 'Knowledge', icon: Brain },
   { id: 'character', label: 'Character', subtitle: 'Look & voice', icon: Sparkles },
   { id: 'settings', label: 'Settings', subtitle: 'API & backup', icon: Settings },
@@ -49,6 +51,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
     conversations,
     memories,
     tasks,
+    mcpServers,
   } = useKitsu();
 
   const isElectronDesktop =
@@ -88,9 +91,12 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
 
   const pendingTasksCount = tasks.filter((t) => !t.done).length;
 
+  const connectedMcpCount = mcpServers.filter((s) => s.status === 'connected').length;
+
   const getCountHint = (id: NavPage): number | null => {
     if (id === 'chats' && conversations.length > 0) return conversations.length;
     if (id === 'tools' && pendingTasksCount > 0) return pendingTasksCount;
+    if (id === 'mcp' && connectedMcpCount > 0) return connectedMcpCount;
     if (id === 'memory' && memories.length > 0) return memories.length;
     return null;
   };

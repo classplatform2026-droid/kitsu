@@ -11,6 +11,17 @@ import type {
   LiveInfoPayload,
   LiveNewsResult,
   LiveWeatherResult,
+  McpAuthType,
+  McpChatToolEvent,
+  McpExecutionLogRecord,
+  McpPendingConfirmation,
+  McpRegistryServerEntry,
+  McpServerPublic,
+  McpSourceType,
+  McpToolPermission,
+  McpToolRecord,
+  McpTransportType,
+  McpUserAccount,
   MemoryCategory,
   MemoryConsentStatus,
   MemoryDiagnostics,
@@ -44,6 +55,7 @@ import {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: 'include',
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -796,6 +808,226 @@ export const api = {
     const q = qs.toString();
     return requestJson<LiveNewsResult>(`/api/live/news${q ? `?${q}` : ''}`);
   },
+
+  getMcpSession: () =>
+    requestJson<{ user: McpUserAccount; redirectUri: string }>('/api/mcp/session'),
+
+  registerMcpAccount: (input: { email: string; password: string; displayName?: string }) =>
+    requestJson<{ user: McpUserAccount }>('/api/mcp/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  loginMcpAccount: (input: { email: string; password: string }) =>
+    requestJson<{ user: McpUserAccount }>('/api/mcp/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  logoutMcpAccount: () =>
+    requestJson<{ user: McpUserAccount }>('/api/mcp/auth/logout', {
+      method: 'POST',
+    }),
+
+  discoverMcpRegistry: (params?: {
+    search?: string;
+    cursor?: string;
+    limit?: number;
+    sourceType?: 'all' | 'official' | 'community';
+    remoteOnly?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.cursor) qs.set('cursor', params.cursor);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.sourceType) qs.set('sourceType', params.sourceType);
+    if (params?.remoteOnly) qs.set('remoteOnly', 'true');
+    const q = qs.toString();
+    return requestJson<{
+      ok: boolean;
+      servers: McpRegistryServerEntry[];
+      nextCursor: string | null;
+      source: 'official_registry' | 'fallback_catalog';
+      error?: string;
+    }>(`/api/mcp/registry${q ? `?${q}` : ''}`);
+  },
+
+  listMcpServers: () =>
+    requestJson<{ servers: McpServerPublic[] }>('/api/mcp/servers'),
+
+  createMcpServer: (input: {
+    name: string;
+    url: string;
+    description?: string;
+    sourceType?: McpSourceType;
+    transportType?: McpTransportType;
+    authType?: McpAuthType;
+    enabled?: boolean;
+    registryServerName?: string;
+    registryVersion?: string;
+    websiteUrl?: string;
+    repositoryUrl?: string;
+    oauthClientId?: string;
+    oauthClientSecret?: string;
+    oauthAuthorizeUrl?: string;
+    oauthTokenUrl?: string;
+    oauthScopes?: string;
+    bearerToken?: string;
+    customHeaders?: Record<string, string>;
+  }) =>
+    requestJson<{ server: McpServerPublic }>('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateMcpServer: (
+    serverId: string,
+    updates: Partial<{
+      name: string;
+      description: string;
+      url: string;
+      sourceType: McpSourceType;
+      transportType: McpTransportType;
+      authType: McpAuthType;
+      enabled: boolean;
+      oauthClientId: string;
+      oauthClientSecret: string;
+      oauthAuthorizeUrl: string;
+      oauthTokenUrl: string;
+      oauthScopes: string;
+      bearerToken: string;
+      customHeaders: Record<string, string>;
+    }>
+  ) =>
+    requestJson<{ server: McpServerPublic }>(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteMcpServer: (serverId: string) =>
+    requestJson<{ ok: boolean }>(`/api/mcp/servers/${encodeURIComponent(serverId)}`, {
+      method: 'DELETE',
+    }),
+
+  connectMcpServer: (serverId: string) =>
+    requestJson<{
+      ok: boolean;
+      server: McpServerPublic | null;
+      tools?: McpToolRecord[];
+      needsOAuth?: boolean;
+      authUrl?: string;
+      latencyMs?: number;
+      error?: string;
+    }>(`/api/mcp/servers/${encodeURIComponent(serverId)}/connect`, {
+      method: 'POST',
+    }),
+
+  disconnectMcpServer: (serverId: string) =>
+    requestJson<{ ok: boolean; server: McpServerPublic | null }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}/disconnect`,
+      { method: 'POST' }
+    ),
+
+  reconnectMcpServer: (serverId: string) =>
+    requestJson<{
+      ok: boolean;
+      server: McpServerPublic | null;
+      tools?: McpToolRecord[];
+      needsOAuth?: boolean;
+      authUrl?: string;
+      latencyMs?: number;
+      error?: string;
+    }>(`/api/mcp/servers/${encodeURIComponent(serverId)}/reconnect`, {
+      method: 'POST',
+    }),
+
+  testMcpServer: (serverId: string) =>
+    requestJson<{
+      ok: boolean;
+      latencyMs: number;
+      toolCount: number;
+      serverInfo?: string;
+      needsOAuth?: boolean;
+      authUrl?: string;
+      server: McpServerPublic | null;
+      error?: string;
+    }>(`/api/mcp/servers/${encodeURIComponent(serverId)}/test`, {
+      method: 'POST',
+    }),
+
+  startMcpOAuth: (serverId: string) =>
+    requestJson<{
+      ok: boolean;
+      authorized?: boolean;
+      authUrl?: string;
+      error?: string;
+    }>(`/api/mcp/servers/${encodeURIComponent(serverId)}/oauth/start`, {
+      method: 'POST',
+    }),
+
+  revokeMcpCredentials: (serverId: string) =>
+    requestJson<{ ok: boolean; server: McpServerPublic | null }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}/credentials/revoke`,
+      { method: 'POST' }
+    ),
+
+  listMcpTools: (serverId?: string) =>
+    requestJson<{ tools: McpToolRecord[] }>(
+      `/api/mcp/tools${serverId ? `?serverId=${encodeURIComponent(serverId)}` : ''}`
+    ),
+
+  updateMcpTool: (
+    toolId: string,
+    updates: Partial<{ permission: McpToolPermission; enabled: boolean }>
+  ) =>
+    requestJson<{ tool: McpToolRecord }>(`/api/mcp/tools/${encodeURIComponent(toolId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  executeMcpTool: (toolId: string, args: Record<string, unknown> = {}) =>
+    requestJson<{
+      ok: boolean;
+      status: McpExecutionLogRecord['status'];
+      outputText: string;
+      summary: string;
+      durationMs: number;
+      requiresConfirmation?: boolean;
+      confirmation?: McpPendingConfirmation;
+      error?: string;
+    }>(`/api/mcp/tools/${encodeURIComponent(toolId)}/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ arguments: args }),
+    }),
+
+  listMcpLogs: (limit = 80, serverId?: string) => {
+    const qs = new URLSearchParams();
+    qs.set('limit', String(limit));
+    if (serverId) qs.set('serverId', serverId);
+    return requestJson<{ logs: McpExecutionLogRecord[] }>(`/api/mcp/logs?${qs.toString()}`);
+  },
+
+  listMcpConfirmations: (includeAll = false) =>
+    requestJson<{ confirmations: McpPendingConfirmation[] }>(
+      `/api/mcp/confirmations${includeAll ? '?all=1' : ''}`
+    ),
+
+  resolveMcpConfirmation: (confirmationId: string, decision: 'approve' | 'reject') =>
+    requestJson<{
+      ok: boolean;
+      confirmation: McpPendingConfirmation | null;
+      execution?: {
+        ok: boolean;
+        outputText: string;
+        summary: string;
+        durationMs: number;
+        error?: string;
+      };
+      error?: string;
+    }>(`/api/mcp/confirmations/${encodeURIComponent(confirmationId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
 };
 
 export interface StreamChatCallbacks {
@@ -804,6 +1036,8 @@ export interface StreamChatCallbacks {
   onEmotion?: (emotion: KitsuEmotion) => void;
   onLiveToolStatus?: (statusText: string) => void;
   onLiveInfo?: (info: LiveInfoPayload) => void;
+  onMcpToolEvent?: (event: McpChatToolEvent) => void;
+  onMcpConfirmation?: (confirmation: McpPendingConfirmation) => void;
   onProviderFailover?: (info: {
     fromProvider: string;
     toProvider: string;
@@ -822,6 +1056,8 @@ export interface StreamChatCallbacks {
     quick_action?: QuickActionCommandResult;
     quick_actions?: QuickActionCommandResult[];
     live_infos?: LiveInfoPayload[];
+    mcp_tool_events?: McpChatToolEvent[];
+    mcp_confirmations?: McpPendingConfirmation[];
     suggested_memory?: {
       title: string;
       category: MemoryCategory;
@@ -840,6 +1076,7 @@ export async function streamChatEndpoint(
 ): Promise<void> {
   const res = await fetch(endpoint, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
@@ -874,6 +1111,9 @@ export async function streamChatEndpoint(
       else if (eventName === 'emotion') callbacks.onEmotion?.(parsed.emotion);
       else if (eventName === 'live_tool_status') callbacks.onLiveToolStatus?.(parsed.statusText || '');
       else if (eventName === 'live_info' && parsed.info) callbacks.onLiveInfo?.(parsed.info);
+      else if (eventName === 'mcp_tool_event' && parsed.event) callbacks.onMcpToolEvent?.(parsed.event);
+      else if (eventName === 'mcp_confirmation' && parsed.confirmation)
+        callbacks.onMcpConfirmation?.(parsed.confirmation);
       else if (eventName === 'provider_failover') callbacks.onProviderFailover?.(parsed);
       else if (eventName === 'delta') callbacks.onDelta(parsed.text || '');
       else if (eventName === 'done') callbacks.onDone(parsed);
