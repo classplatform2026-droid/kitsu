@@ -3,6 +3,7 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
+  clearMcpCredentials,
   createMcpPendingConfirmation,
   getMcpCredentialsDecrypted,
   getMcpPendingConfirmation,
@@ -59,9 +60,9 @@ function buildAuthHeaders(userId: string, server: RawMcpServerRow): Record<strin
     headers['Authorization'] = creds.bearerToken.startsWith('Bearer ')
       ? creds.bearerToken
       : `Bearer ${creds.bearerToken}`;
-  } else if (server.auth_type === 'oauth2_pkce' && creds.accessToken) {
-    headers['Authorization'] = `Bearer ${creds.accessToken}`;
   }
+  // Note: For oauth2_pkce, StreamableHTTPClientTransport and SSEClientTransport read tokens
+  // dynamically via authProvider.tokens() on every request so token refreshes take effect immediately.
 
   return headers;
 }
@@ -230,7 +231,16 @@ export async function connectMcpServer(
         await openedClient.close().catch(() => {});
       }
       lastError = err;
-      if (err instanceof UnauthorizedError || oauthProvider.capturedAuthUrl) {
+      const errCode = (err as { code?: unknown } | null)?.code;
+      const isHttp401 = errCode === 401;
+      if (
+        err instanceof UnauthorizedError ||
+        oauthProvider.capturedAuthUrl ||
+        (isHttp401 && (row.auth_type === 'oauth2_pkce' || row.auth_type === 'none'))
+      ) {
+        if (isHttp401 && row.auth_type === 'oauth2_pkce') {
+          clearMcpCredentials(userId, serverId, 'tokens');
+        }
         const updated = updateMcpServer(userId, serverId, {
           authType: 'oauth2_pkce',
           status: 'pending_oauth',

@@ -321,14 +321,22 @@ export function registerMcpRoutes(app: Express): void {
     }
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
+      if (oauth.ok && oauth.authorized) {
+        const retried = await connectMcpServer(user.id, req.params.id);
+        res.json(retried);
+        return;
+      }
       if (oauth.ok && oauth.authUrl) {
         res.json({ ...result, authUrl: oauth.authUrl });
         return;
       }
-      if (oauth.error) {
-        res.json({ ...result, error: oauth.error });
-        return;
-      }
+      res.json({
+        ...result,
+        needsOAuth: false,
+        ok: false,
+        error: oauth.error || result.error || 'Could not start OAuth authorization.',
+      });
+      return;
     }
     res.json(result);
   });
@@ -354,14 +362,22 @@ export function registerMcpRoutes(app: Express): void {
     }
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
+      if (oauth.ok && oauth.authorized) {
+        const retried = await connectMcpServer(user.id, req.params.id);
+        res.json(retried);
+        return;
+      }
       if (oauth.ok && oauth.authUrl) {
         res.json({ ...result, authUrl: oauth.authUrl });
         return;
       }
-      if (oauth.error) {
-        res.json({ ...result, error: oauth.error });
-        return;
-      }
+      res.json({
+        ...result,
+        needsOAuth: false,
+        ok: false,
+        error: oauth.error || result.error || 'Could not start OAuth authorization.',
+      });
+      return;
     }
     res.json(result);
   });
@@ -376,14 +392,22 @@ export function registerMcpRoutes(app: Express): void {
     }
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
+      if (oauth.ok && oauth.authorized) {
+        const retried = await testMcpServerConnection(user.id, req.params.id);
+        res.json(retried);
+        return;
+      }
       if (oauth.ok && oauth.authUrl) {
         res.json({ ...result, authUrl: oauth.authUrl });
         return;
       }
-      if (oauth.error) {
-        res.json({ ...result, error: oauth.error });
-        return;
-      }
+      res.json({
+        ...result,
+        needsOAuth: false,
+        ok: false,
+        error: oauth.error || result.error || 'Could not start OAuth authorization.',
+      });
+      return;
     }
     res.json(result);
   });
@@ -404,8 +428,26 @@ export function registerMcpRoutes(app: Express): void {
     try {
       const outcome = await completeMcpOAuthCallback(req, res);
       if (outcome.ok && outcome.userId && outcome.serverId) {
-        // Attempt immediate connection & tool discovery after storing encrypted OAuth tokens
-        void connectMcpServer(outcome.userId, outcome.serverId).catch(() => {});
+        // Connect and discover tools synchronously before returning callback HTML so UI & external browsers see final state immediately
+        const conn = await connectMcpServer(outcome.userId, outcome.serverId).catch((err) => ({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to connect after OAuth.',
+        }));
+        res
+          .status(200)
+          .type('html')
+          .send(
+            renderMcpOAuthCallbackHtml({
+              ok: true,
+              serverId: outcome.serverId,
+              connectNote: !conn.ok
+                ? `OAuth authorized and tokens saved. Connection note: ${
+                    conn.error || 'Click Connect in Kitsu to finish tool discovery.'
+                  }`
+                : undefined,
+            })
+          );
+        return;
       }
       res
         .status(outcome.ok ? 200 : 400)

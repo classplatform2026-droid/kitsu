@@ -139,34 +139,37 @@ export function enforceMcpOriginGuard(req: Request, res: Response): boolean {
     return true;
   }
 
+  let originHost = '';
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    res.status(403).json({ ok: false, error: 'Invalid Origin header.' });
+    return false;
+  }
+
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const rawHost =
+    (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) || req.headers.host || '';
+  const cleanHost = rawHost.split(',')[0].trim();
+
+  if (cleanHost && originHost === cleanHost) {
+    return true;
+  }
+
+  if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+    return true;
+  }
+
   const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (appUrl) {
     try {
       const expectedOrigin = new URL(appUrl).origin;
       if (origin === expectedOrigin) return true;
-      // Allow explicit localhost dev origin during local development
-      if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
-        return true;
-      }
-      res.status(403).json({ ok: false, error: 'Blocked cross-origin request.' });
-      return false;
     } catch {
-      // fall through to host check
+      // ignore invalid APP_URL
     }
   }
 
-  const host = req.headers.host;
-  if (host) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === host) return true;
-      res.status(403).json({ ok: false, error: 'Blocked cross-origin request.' });
-      return false;
-    } catch {
-      res.status(403).json({ ok: false, error: 'Invalid Origin header.' });
-      return false;
-    }
-  }
-
-  return true;
+  res.status(403).json({ ok: false, error: 'Blocked cross-origin request.' });
+  return false;
 }

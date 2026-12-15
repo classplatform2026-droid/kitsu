@@ -636,6 +636,51 @@ describe('Universal MCP Client Platform End-to-End', () => {
     });
     assert.equal(errHtml.includes('<script>alert(1)</script>'), false);
     assert.match(errHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+
+    // State replay must be blocked (consumed atomically)
+    const replayCb = await jarFetch(
+      oauthJar,
+      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(state)}`
+    );
+    assert.equal(replayCb.status, 400);
+
+    // External browser callback (Electron shell.openExternal / Firefox without opener's cookies)
+    // must still succeed via state + PKCE, while another user's session cookie must be blocked
+    const startExtRes = await jarFetch(
+      oauthJar,
+      `${appBaseUrl}/api/mcp/servers/${server.id}/oauth/start`,
+      { method: 'POST' }
+    );
+    assert.equal(startExtRes.status, 200);
+    const extAuthUrl = new URL(((await startExtRes.json()) as { authUrl: string }).authUrl);
+    capturedPkceChallenge = extAuthUrl.searchParams.get('code_challenge') || '';
+    const extState = extAuthUrl.searchParams.get('state') || '';
+
+    const otherUserJar = new TestCookieJar();
+    await jarFetch(otherUserJar, `${appBaseUrl}/api/mcp/session`);
+    const crossUserCb = await jarFetch(
+      otherUserJar,
+      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(extState)}`
+    );
+    assert.equal(crossUserCb.status, 400);
+
+    // Fresh start for clean external browser (no Kitsu cookies at all)
+    const startExt2Res = await jarFetch(
+      oauthJar,
+      `${appBaseUrl}/api/mcp/servers/${server.id}/oauth/start`,
+      { method: 'POST' }
+    );
+    assert.equal(startExt2Res.status, 200);
+    const ext2AuthUrl = new URL(((await startExt2Res.json()) as { authUrl: string }).authUrl);
+    capturedPkceChallenge = ext2AuthUrl.searchParams.get('code_challenge') || '';
+    const ext2State = ext2AuthUrl.searchParams.get('state') || '';
+
+    const externalBrowserCb = await fetch(
+      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(ext2State)}`
+    );
+    assert.equal(externalBrowserCb.status, 200);
+    const extHtml = await externalBrowserCb.text();
+    assert.match(extHtml, /MCP_OAUTH_SUCCESS/);
   });
 
   it('classifies Official vs Community MCP Registry entries, guards sensitivity, and sanitizes tool schemas for Gemini', async () => {

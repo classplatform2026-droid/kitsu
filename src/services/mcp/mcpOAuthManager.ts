@@ -12,14 +12,16 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import {
   clearMcpCredentials,
+  consumeMcpOAuthState,
   getMcpCredentialsDecrypted,
   getMcpServerRow,
   saveMcpCredentials,
+  saveMcpOAuthState,
   updateMcpServer,
   type RawMcpServerRow,
 } from '../../../database/mcpDb.ts';
 import { validateMcpServerUrl } from './mcpSecurity.ts';
-import { isHttpsRuntime } from './mcpUserSession.ts';
+import { getExistingMcpSessionUser, isHttpsRuntime } from './mcpUserSession.ts';
 
 export const MCP_OAUTH_STATE_COOKIE = 'mcp_oauth_state_nonce';
 
@@ -92,14 +94,21 @@ function issueOAuthStateBinding(
   const nonce = crypto.randomBytes(24).toString('base64url');
   const nonceHash = crypto.createHash('sha256').update(nonce).digest('hex');
 
-  g.__kitsuMcpPendingOAuth!.set(state, {
+  const expiresAt = Date.now() + 10 * 60 * 1000;
+  const record: PendingOAuthAttempt = {
     userId: params.userId,
     serverId: params.serverId,
     nonceHash,
     redirectUri: params.redirectUri,
     mode: params.mode,
-    expiresAt: Date.now() + 10 * 60 * 1000,
-  });
+    expiresAt,
+  };
+  g.__kitsuMcpPendingOAuth!.set(state, record);
+  try {
+    saveMcpOAuthState({ state, ...record });
+  } catch {
+    // non-fatal if DB table unavailable in isolated unit call
+  }
 
   const secure = isHttpsRuntime(req);
   res.cookie(MCP_OAUTH_STATE_COOKIE, nonce, {
@@ -214,7 +223,8 @@ export class DbMcpOAuthClientProvider implements OAuthClientProvider {
       refresh_token: creds.refreshToken || undefined,
       scope: creds.scope || undefined,
       expires_in: expiresIn,
-    };
+      ...(creds.issuer ? { issuer: creds.issuer } : {}),
+    } as OAuthTokens;
   }
 
   saveTokens(tokens: OAuthTokens): void {
@@ -409,29 +419,40 @@ export async function completeMcpOAuthCallback(
     return { ok: false, error: 'Missing OAuth authorization code or state parameter.' };
   }
 
-  const pending = g.__kitsuMcpPendingOAuth?.get(state);
+  const memPending = g.__kitsuMcpPendingOAuth?.get(state);
   g.__kitsuMcpPendingOAuth?.delete(state);
+  let dbPending: PendingOAuthAttempt | null = null;
+  try {
+    dbPending = consumeMcpOAuthState(state);
+  } catch {
+    dbPending = null;
+  }
+  const pending = memPending || dbPending;
 
   if (!pending || pending.expiresAt <= Date.now()) {
     return { ok: false, error: 'OAuth state expired or was already consumed. Please retry connecting.' };
   }
 
-  res.clearCookie(MCP_OAUTH_STATE_COOKIE, {
-    httpOnly: true,
-    secure,
-    sameSite: secure ? 'none' : 'lax',
-    path: '/',
-  });
-
-  if (!nonceCookie) {
-    return { ok: false, error: 'Missing browser OAuth verification cookie.' };
-  }
-
-  const actualNonceHash = crypto.createHash('sha256').update(nonceCookie).digest('hex');
-  const expectedBuf = Buffer.from(pending.nonceHash, 'hex');
-  const actualBuf = Buffer.from(actualNonceHash, 'hex');
-  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-    return { ok: false, error: 'OAuth state binding check failed.' };
+  if (nonceCookie) {
+    res.clearCookie(MCP_OAUTH_STATE_COOKIE, {
+      httpOnly: true,
+      secure,
+      sameSite: secure ? 'none' : 'lax',
+      path: '/',
+    });
+    const actualNonceHash = crypto.createHash('sha256').update(nonceCookie).digest('hex');
+    const expectedBuf = Buffer.from(pending.nonceHash, 'hex');
+    const actualBuf = Buffer.from(actualNonceHash, 'hex');
+    if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      return { ok: false, error: 'OAuth state binding check failed.' };
+    }
+  } else {
+    // External browser (e.g. Electron shell.openExternal / another browser profile) will not carry the opener's nonce cookie.
+    // Enforce strict user isolation if a Kitsu session cookie is present on this browser.
+    const sessionUser = getExistingMcpSessionUser(req);
+    if (sessionUser && sessionUser.id !== pending.userId) {
+      return { ok: false, error: 'OAuth callback belongs to a different Kitsu workspace account.' };
+    }
   }
 
   const server = getMcpServerRow(pending.userId, pending.serverId);
@@ -539,13 +560,15 @@ export function renderMcpOAuthCallbackHtml(params: {
   ok: boolean;
   serverId?: string;
   error?: string;
+  connectNote?: string;
 }): string {
   const payload = params.ok
     ? { type: 'MCP_OAUTH_SUCCESS', serverId: params.serverId || '' }
     : { type: 'MCP_OAUTH_ERROR', serverId: params.serverId || '', error: params.error || 'Authentication failed.' };
   const statusHeading = params.ok ? 'Authorization Successful' : 'Authorization Failed';
   const statusDetail = params.ok
-    ? 'Your MCP server credentials were securely saved on the server. You can close this window.'
+    ? params.connectNote ||
+      'Your MCP server credentials were securely saved on the server. You can close this window.'
     : params.error || 'Could not complete OAuth authorization.';
 
   const safeJsonPayload = JSON.stringify(payload)

@@ -1180,3 +1180,73 @@ export function resolveMcpPendingConfirmationRecord(
   `).run(status, resultJson, now, confirmationId, userId);
   return getMcpPendingConfirmation(userId, confirmationId);
 }
+
+export interface PersistedMcpOAuthState {
+  state: string;
+  userId: string;
+  serverId: string;
+  nonceHash: string;
+  redirectUri: string;
+  mode: 'sdk' | 'manual';
+  expiresAt: number;
+}
+
+export function saveMcpOAuthState(record: PersistedMcpOAuthState): void {
+  const db = getDb();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  db.prepare('DELETE FROM mcp_oauth_states WHERE expires_at <= ?').run(nowMs);
+  db.prepare(`
+    INSERT INTO mcp_oauth_states (
+      state, user_id, server_id, nonce_hash, redirect_uri, mode, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(state) DO UPDATE SET
+      user_id = excluded.user_id,
+      server_id = excluded.server_id,
+      nonce_hash = excluded.nonce_hash,
+      redirect_uri = excluded.redirect_uri,
+      mode = excluded.mode,
+      expires_at = excluded.expires_at,
+      created_at = excluded.created_at
+  `).run(
+    record.state,
+    record.userId,
+    record.serverId,
+    record.nonceHash,
+    record.redirectUri,
+    record.mode,
+    record.expiresAt,
+    nowIso
+  );
+}
+
+export function consumeMcpOAuthState(state: string): PersistedMcpOAuthState | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      'SELECT state, user_id, server_id, nonce_hash, redirect_uri, mode, expires_at FROM mcp_oauth_states WHERE state = ?'
+    )
+    .get(state) as
+    | {
+        state: string;
+        user_id: string;
+        server_id: string;
+        nonce_hash: string;
+        redirect_uri: string;
+        mode: 'sdk' | 'manual';
+        expires_at: number;
+      }
+    | undefined;
+  if (!row) return null;
+  db.prepare('DELETE FROM mcp_oauth_states WHERE state = ?').run(state);
+  return {
+    state: row.state,
+    userId: row.user_id,
+    serverId: row.server_id,
+    nonceHash: row.nonce_hash,
+    redirectUri: row.redirect_uri,
+    mode: row.mode,
+    expiresAt: row.expires_at,
+  };
+}
+

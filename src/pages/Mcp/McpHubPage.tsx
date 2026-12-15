@@ -111,6 +111,7 @@ export function McpHubPage() {
   const [busyServerId, setBusyServerId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'ok' | 'err' | 'warn'; text: string } | null>(null);
   const [pendingOAuthUrl, setPendingOAuthUrl] = useState<string | null>(null);
+  const [pendingOAuthServerId, setPendingOAuthServerId] = useState<string | null>(null);
 
   // Account Switch / Auth drawer
   const [authPanelOpen, setAuthPanelOpen] = useState(false);
@@ -217,22 +218,25 @@ export function McpHubPage() {
           oauthPollTimerRef.current = null;
         }
         setPendingOAuthUrl(null);
+        setPendingOAuthServerId(null);
         setBanner({
           kind: 'ok',
-          text: 'OAuth 2.0 PKCE authorization succeeded. Connecting and discovering tools...',
+          text: 'OAuth 2.0 PKCE authorization succeeded. Syncing connected tools...',
         });
-        if (data.serverId) {
-          void api
-            .connectMcpServer(data.serverId)
-            .catch(() => {})
-            .finally(() => {
-              void refreshMcpData();
-              void loadWorkspaceDetails();
-            });
-        } else {
-          void refreshMcpData();
-          void loadWorkspaceDetails();
-        }
+        void (async () => {
+          try {
+            if (data.serverId) {
+              const srvRes = await api.listMcpServers();
+              const srv = srvRes.servers.find((s) => s.id === data.serverId);
+              if (srv && srv.status !== 'connected') {
+                await api.connectMcpServer(data.serverId).catch(() => {});
+              }
+            }
+          } finally {
+            await refreshMcpData();
+            await loadWorkspaceDetails();
+          }
+        })();
       } else if (data.type === 'MCP_OAUTH_ERROR') {
         oauthCompletedRef.current = true;
         if (oauthPollTimerRef.current) {
@@ -240,11 +244,13 @@ export function McpHubPage() {
           oauthPollTimerRef.current = null;
         }
         setPendingOAuthUrl(null);
+        setPendingOAuthServerId(null);
         setBanner({
           kind: 'err',
           text: data.error || 'OAuth authorization failed.',
         });
         void refreshMcpData();
+        void loadWorkspaceDetails();
       }
     };
 
@@ -257,7 +263,88 @@ export function McpHubPage() {
     };
   }, [loadWorkspaceDetails, refreshMcpData]);
 
-  const openOAuthPopup = (authUrl: string) => {
+  // Background poll while waiting on OAuth (supports Electron external browser, COOP popups, and manual "Open Authorization Page" tabs)
+  useEffect(() => {
+    if (!pendingOAuthServerId) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    let connectingTriggered = false;
+
+    const checkStatus = async () => {
+      if (cancelled) return;
+      if (Date.now() - startedAt > 5 * 60 * 1000) {
+        setPendingOAuthServerId(null);
+        return;
+      }
+      try {
+        const res = await api.listMcpServers();
+        if (cancelled) return;
+        const srv = res.servers.find((s) => s.id === pendingOAuthServerId);
+        if (!srv) {
+          setPendingOAuthServerId(null);
+          setPendingOAuthUrl(null);
+          return;
+        }
+        if (srv.status === 'connected') {
+          oauthCompletedRef.current = true;
+          setPendingOAuthServerId(null);
+          setPendingOAuthUrl(null);
+          setBanner({
+            kind: 'ok',
+            text: `Connected "${srv.name}" (${srv.toolCount} tools discovered).`,
+          });
+          await refreshMcpData();
+          await loadWorkspaceDetails();
+        } else if (srv.status === 'error' && srv.lastError) {
+          oauthCompletedRef.current = true;
+          setPendingOAuthServerId(null);
+          setPendingOAuthUrl(null);
+          setBanner({
+            kind: 'err',
+            text: srv.lastError,
+          });
+          await refreshMcpData();
+          await loadWorkspaceDetails();
+        } else if (
+          srv.hasCredentials &&
+          srv.status !== 'pending_oauth' &&
+          srv.status !== 'connecting' &&
+          !connectingTriggered
+        ) {
+          connectingTriggered = true;
+          const conn = await api.connectMcpServer(srv.id).catch(() => null);
+          await refreshMcpData();
+          await loadWorkspaceDetails();
+          if (conn?.ok) {
+            oauthCompletedRef.current = true;
+            setPendingOAuthServerId(null);
+            setPendingOAuthUrl(null);
+            setBanner({
+              kind: 'ok',
+              text: `Connected "${srv.name}" (${conn.tools?.length ?? 0} tools discovered).`,
+            });
+          }
+        }
+      } catch {
+        // retry on next interval
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void checkStatus();
+    }, 2000);
+    const onFocus = () => {
+      void checkStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadWorkspaceDetails, pendingOAuthServerId, refreshMcpData]);
+
+  const openOAuthPopup = (authUrl: string, serverId: string) => {
     const safeUrl = safeExternalHttpUrl(authUrl);
     if (!safeUrl) {
       setBanner({
@@ -269,6 +356,7 @@ export function McpHubPage() {
 
     oauthCompletedRef.current = false;
     setPendingOAuthUrl(safeUrl);
+    setPendingOAuthServerId(serverId);
     const openedAt = Date.now();
     const popup = window.open(
       safeUrl,
@@ -280,7 +368,7 @@ export function McpHubPage() {
     if (!popup) {
       setBanner({
         kind: 'warn',
-        text: 'Popup was blocked by the browser. Use the "Open Authorization Page" link below.',
+        text: 'Authorize in the opened browser window or click "Open Authorization Page". Kitsu will connect automatically once approved.',
       });
       return;
     }
@@ -299,7 +387,6 @@ export function McpHubPage() {
             oauthPollTimerRef.current = null;
           }
           if (!oauthCompletedRef.current) {
-            setPendingOAuthUrl(null);
             void refreshMcpData();
             void loadWorkspaceDetails();
           }
@@ -472,11 +559,27 @@ export function McpHubPage() {
       if (action === 'connect') {
         const res = await api.connectMcpServer(serverId);
         if (res.needsOAuth && res.authUrl) {
-          openOAuthPopup(res.authUrl);
+          openOAuthPopup(res.authUrl, serverId);
         } else if (res.needsOAuth) {
           const oauthRes = await api.startMcpOAuth(serverId);
-          if (oauthRes.authUrl) openOAuthPopup(oauthRes.authUrl);
+          if (oauthRes.authorized) {
+            const retried = await api.connectMcpServer(serverId);
+            if (retried.ok) {
+              setBanner({
+                kind: 'ok',
+                text: `Connected (${retried.tools?.length ?? 0} tools discovered).`,
+              });
+            } else {
+              setBanner({ kind: 'err', text: retried.error || 'Connection failed.' });
+            }
+          } else if (oauthRes.authUrl) {
+            openOAuthPopup(oauthRes.authUrl, serverId);
+          } else {
+            setBanner({ kind: 'err', text: oauthRes.error || 'Could not start OAuth authorization.' });
+          }
         } else if (res.ok) {
+          setPendingOAuthServerId(null);
+          setPendingOAuthUrl(null);
           setBanner({
             kind: 'ok',
             text: `Connected (${res.tools?.length ?? 0} tools discovered${
@@ -492,8 +595,10 @@ export function McpHubPage() {
       } else if (action === 'reconnect') {
         const res = await api.reconnectMcpServer(serverId);
         if (res.needsOAuth && res.authUrl) {
-          openOAuthPopup(res.authUrl);
+          openOAuthPopup(res.authUrl, serverId);
         } else if (res.ok) {
+          setPendingOAuthServerId(null);
+          setPendingOAuthUrl(null);
           setBanner({
             kind: 'ok',
             text: `Reconnected (${res.tools?.length ?? 0} tools refreshed).`,
@@ -504,7 +609,7 @@ export function McpHubPage() {
       } else if (action === 'test') {
         const res = await api.testMcpServer(serverId);
         if (res.needsOAuth && res.authUrl) {
-          openOAuthPopup(res.authUrl);
+          openOAuthPopup(res.authUrl, serverId);
         } else if (res.ok) {
           setBanner({
             kind: 'ok',
@@ -518,10 +623,13 @@ export function McpHubPage() {
       } else if (action === 'oauth') {
         const res = await api.startMcpOAuth(serverId);
         if (res.authorized) {
-          await api.connectMcpServer(serverId);
-          setBanner({ kind: 'ok', text: 'OAuth credentials valid; server connected.' });
+          const conn = await api.connectMcpServer(serverId);
+          setBanner({
+            kind: conn.ok ? 'ok' : 'err',
+            text: conn.ok ? 'OAuth credentials valid; server connected.' : conn.error || 'Connection failed.',
+          });
         } else if (res.authUrl) {
-          openOAuthPopup(res.authUrl);
+          openOAuthPopup(res.authUrl, serverId);
         } else {
           setBanner({ kind: 'err', text: res.error || 'Could not start OAuth authorization.' });
         }
@@ -577,7 +685,7 @@ export function McpHubPage() {
       const conn = await api.connectMcpServer(created.server.id);
       if (conn.needsOAuth && conn.authUrl) {
         setTab('connections');
-        openOAuthPopup(conn.authUrl);
+        openOAuthPopup(conn.authUrl, created.server.id);
       } else if (conn.ok) {
         setBanner({
           kind: 'ok',
@@ -922,6 +1030,7 @@ export function McpHubPage() {
               onClick={() => {
                 setBanner(null);
                 setPendingOAuthUrl(null);
+                setPendingOAuthServerId(null);
               }}
               className="rounded p-1 hover:bg-black/20 cursor-pointer"
               aria-label="Dismiss message"

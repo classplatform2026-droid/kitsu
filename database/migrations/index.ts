@@ -804,6 +804,25 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 13,
+    name: 'mcp_oauth_persistent_states',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS mcp_oauth_states (
+          state TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          server_id TEXT NOT NULL,
+          nonce_hash TEXT NOT NULL,
+          redirect_uri TEXT NOT NULL,
+          mode TEXT NOT NULL CHECK(mode IN ('sdk', 'manual')),
+          expires_at INTEGER NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mcp_oauth_states_expires ON mcp_oauth_states(expires_at);
+      `);
+    },
+  },
 ];
 
 
