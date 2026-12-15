@@ -75,7 +75,7 @@ export function getMcpOAuthRedirectUri(requestOrigin?: string): string {
   const cleanRequest = (requestOrigin || '').trim().replace(/\/+$/, '');
   const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   const base = cleanRequest || configured || 'http://127.0.0.1:3000';
-  return `${base}/auth/mcp/callback`;
+  return `${base}/api/mcp/oauth/callback`;
 }
 
 export function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
@@ -127,17 +127,20 @@ export class DbMcpOAuthClientProvider implements OAuthClientProvider {
   private readonly userId: string;
   private readonly server: RawMcpServerRow;
   private readonly redirectUri: string;
+  private readonly strictRedirectOrigin: boolean;
   private readonly stateGenerator?: () => string;
 
   constructor(params: {
     userId: string;
     server: RawMcpServerRow;
     redirectUri: string;
+    strictRedirectOrigin?: boolean;
     stateGenerator?: () => string;
   }) {
     this.userId = params.userId;
     this.server = serverFromParams(params.server);
     this.redirectUri = params.redirectUri;
+    this.strictRedirectOrigin = Boolean(params.strictRedirectOrigin);
     this.stateGenerator = params.stateGenerator;
   }
 
@@ -184,7 +187,32 @@ export class DbMcpOAuthClientProvider implements OAuthClientProvider {
       try {
         const parsed = JSON.parse(creds.clientInfoJson) as OAuthClientInformationMixed & {
           client_secret?: string;
+          redirect_uris?: unknown;
         };
+        if (Array.isArray(parsed.redirect_uris) && parsed.redirect_uris.length > 0) {
+          const registeredUris = parsed.redirect_uris.filter(
+            (u): u is string => typeof u === 'string'
+          );
+          if (registeredUris.length > 0) {
+            if (this.strictRedirectOrigin) {
+              if (!registeredUris.includes(this.redirectUri)) {
+                return undefined;
+              }
+            } else {
+              const targetPath = new URL(this.redirectUri).pathname;
+              const hasMatchingPath = registeredUris.some((u) => {
+                try {
+                  return new URL(u).pathname === targetPath;
+                } catch {
+                  return false;
+                }
+              });
+              if (!hasMatchingPath) {
+                return undefined;
+              }
+            }
+          }
+        }
         if (creds.clientSecret && !parsed.client_secret) {
           parsed.client_secret = creds.clientSecret;
         }
@@ -353,6 +381,7 @@ export async function startMcpOAuthFlow(
     userId,
     server,
     redirectUri,
+    strictRedirectOrigin: true,
     stateGenerator: () => issueOAuthStateBinding(req, res, { userId, serverId, redirectUri, mode: 'sdk' }),
   });
 
@@ -519,6 +548,7 @@ export async function completeMcpOAuthCallback(
         userId: pending.userId,
         server,
         redirectUri,
+        strictRedirectOrigin: true,
       });
       const authOutcome = await auth(provider, {
         serverUrl: server.url,

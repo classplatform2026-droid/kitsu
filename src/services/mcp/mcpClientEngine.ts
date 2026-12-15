@@ -129,7 +129,8 @@ async function closeManagedConnection(userId: string, serverId: string): Promise
 
 export async function connectMcpServer(
   userId: string,
-  serverId: string
+  serverId: string,
+  options?: { requestOrigin?: string }
 ): Promise<{
   ok: boolean;
   server: McpServerPublic | null;
@@ -157,10 +158,12 @@ export async function connectMcpServer(
   updateMcpServer(userId, serverId, { status: 'connecting', lastError: '' });
 
   const startedAt = Date.now();
+  const explicitOrigin = options?.requestOrigin?.trim() || (process.env.APP_URL || '').trim();
   const oauthProvider = new DbMcpOAuthClientProvider({
     userId,
     server: row,
-    redirectUri: getMcpOAuthRedirectUri(),
+    redirectUri: getMcpOAuthRedirectUri(options?.requestOrigin),
+    strictRedirectOrigin: Boolean(explicitOrigin),
   });
 
   const transportModes: Array<'streamable_http' | 'sse'> =
@@ -282,14 +285,19 @@ export async function disconnectMcpServer(
   return { ok: true, server: updated };
 }
 
-export async function reconnectMcpServer(userId: string, serverId: string) {
+export async function reconnectMcpServer(
+  userId: string,
+  serverId: string,
+  options?: { requestOrigin?: string }
+) {
   await disconnectMcpServer(userId, serverId);
-  return connectMcpServer(userId, serverId);
+  return connectMcpServer(userId, serverId, options);
 }
 
 export async function testMcpServerConnection(
   userId: string,
-  serverId: string
+  serverId: string,
+  options?: { requestOrigin?: string }
 ): Promise<{
   ok: boolean;
   latencyMs: number;
@@ -339,7 +347,7 @@ export async function testMcpServerConnection(
     }
   }
 
-  const res = await connectMcpServer(userId, serverId);
+  const res = await connectMcpServer(userId, serverId, options);
   return {
     ok: res.ok,
     latencyMs: res.latencyMs ?? Date.now() - startedAt,

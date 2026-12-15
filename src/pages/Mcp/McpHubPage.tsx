@@ -805,7 +805,7 @@ export function McpHubPage() {
   const safePendingOAuthUrl = safeExternalHttpUrl(pendingOAuthUrl);
   const callbackPreviewUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/auth/mcp/callback`
+      ? `${window.location.origin}/api/mcp/oauth/callback`
       : mcpRedirectUri;
 
   return (

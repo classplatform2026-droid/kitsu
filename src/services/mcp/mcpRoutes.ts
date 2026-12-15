@@ -314,7 +314,8 @@ export function registerMcpRoutes(app: Express): void {
   app.post('/api/mcp/servers/:id/connect', async (req: Request, res: Response) => {
     if (!enforceMcpOriginGuard(req, res)) return;
     const user = resolveOrCreateMcpUser(req, res);
-    const result = await connectMcpServer(user.id, req.params.id);
+    const requestOrigin = getRequestBaseUrl(req);
+    const result = await connectMcpServer(user.id, req.params.id, { requestOrigin });
     if (!result.server) {
       res.status(404).json({ error: result.error || 'MCP server not found.' });
       return;
@@ -322,7 +323,7 @@ export function registerMcpRoutes(app: Express): void {
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
       if (oauth.ok && oauth.authorized) {
-        const retried = await connectMcpServer(user.id, req.params.id);
+        const retried = await connectMcpServer(user.id, req.params.id, { requestOrigin });
         res.json(retried);
         return;
       }
@@ -355,7 +356,8 @@ export function registerMcpRoutes(app: Express): void {
   app.post('/api/mcp/servers/:id/reconnect', async (req: Request, res: Response) => {
     if (!enforceMcpOriginGuard(req, res)) return;
     const user = resolveOrCreateMcpUser(req, res);
-    const result = await reconnectMcpServer(user.id, req.params.id);
+    const requestOrigin = getRequestBaseUrl(req);
+    const result = await reconnectMcpServer(user.id, req.params.id, { requestOrigin });
     if (!result.server) {
       res.status(404).json({ error: result.error || 'MCP server not found.' });
       return;
@@ -363,7 +365,7 @@ export function registerMcpRoutes(app: Express): void {
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
       if (oauth.ok && oauth.authorized) {
-        const retried = await connectMcpServer(user.id, req.params.id);
+        const retried = await connectMcpServer(user.id, req.params.id, { requestOrigin });
         res.json(retried);
         return;
       }
@@ -385,7 +387,8 @@ export function registerMcpRoutes(app: Express): void {
   app.post('/api/mcp/servers/:id/test', async (req: Request, res: Response) => {
     if (!enforceMcpOriginGuard(req, res)) return;
     const user = resolveOrCreateMcpUser(req, res);
-    const result = await testMcpServerConnection(user.id, req.params.id);
+    const requestOrigin = getRequestBaseUrl(req);
+    const result = await testMcpServerConnection(user.id, req.params.id, { requestOrigin });
     if (!result.server) {
       res.status(404).json({ error: result.error || 'MCP server not found.' });
       return;
@@ -393,7 +396,7 @@ export function registerMcpRoutes(app: Express): void {
     if (result.needsOAuth) {
       const oauth = await startMcpOAuthFlow(req, res, user.id, req.params.id);
       if (oauth.ok && oauth.authorized) {
-        const retried = await testMcpServerConnection(user.id, req.params.id);
+        const retried = await testMcpServerConnection(user.id, req.params.id, { requestOrigin });
         res.json(retried);
         return;
       }
@@ -424,15 +427,24 @@ export function registerMcpRoutes(app: Express): void {
     res.status(result.ok ? 200 : 400).json(result);
   });
 
-  app.get(['/auth/mcp/callback', '/auth/mcp/callback/'], async (req: Request, res: Response) => {
-    try {
-      const outcome = await completeMcpOAuthCallback(req, res);
-      if (outcome.ok && outcome.userId && outcome.serverId) {
-        // Connect and discover tools synchronously before returning callback HTML so UI & external browsers see final state immediately
-        const conn = await connectMcpServer(outcome.userId, outcome.serverId).catch((err) => ({
-          ok: false,
-          error: err instanceof Error ? err.message : 'Failed to connect after OAuth.',
-        }));
+  app.get(
+    [
+      '/api/mcp/oauth/callback',
+      '/api/mcp/oauth/callback/',
+      '/auth/mcp/callback',
+      '/auth/mcp/callback/',
+    ],
+    async (req: Request, res: Response) => {
+      try {
+        const outcome = await completeMcpOAuthCallback(req, res);
+        if (outcome.ok && outcome.userId && outcome.serverId) {
+          // Connect and discover tools synchronously before returning callback HTML so UI & external browsers see final state immediately
+          const conn = await connectMcpServer(outcome.userId, outcome.serverId, {
+            requestOrigin: getRequestBaseUrl(req),
+          }).catch((err) => ({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to connect after OAuth.',
+          }));
         res
           .status(200)
           .type('html')
@@ -459,18 +471,19 @@ export function registerMcpRoutes(app: Express): void {
             error: outcome.error,
           })
         );
-    } catch (err) {
-      res
-        .status(500)
-        .type('html')
-        .send(
-          renderMcpOAuthCallbackHtml({
-            ok: false,
-            error: err instanceof Error ? err.message : 'Unexpected OAuth callback error.',
-          })
-        );
+      } catch (err) {
+        res
+          .status(500)
+          .type('html')
+          .send(
+            renderMcpOAuthCallbackHtml({
+              ok: false,
+              error: err instanceof Error ? err.message : 'Unexpected OAuth callback error.',
+            })
+          );
+      }
     }
-  });
+  );
 
   app.post('/api/mcp/servers/:id/credentials/revoke', async (req: Request, res: Response) => {
     if (!enforceMcpOriginGuard(req, res)) return;

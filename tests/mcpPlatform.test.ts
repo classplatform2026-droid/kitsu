@@ -593,7 +593,7 @@ describe('Universal MCP Client Platform End-to-End', () => {
     const startJson = (await startRes.json()) as { authUrl: string };
     const authUrl = new URL(startJson.authUrl);
     assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
-    const expectedRedirectUri = `${appBaseUrl}/auth/mcp/callback`;
+    const expectedRedirectUri = `${appBaseUrl}/api/mcp/oauth/callback`;
     assert.equal(authUrl.searchParams.get('redirect_uri'), expectedRedirectUri);
     capturedPkceChallenge = authUrl.searchParams.get('code_challenge') || '';
     const state = authUrl.searchParams.get('state') || '';
@@ -603,14 +603,14 @@ describe('Universal MCP Client Platform End-to-End', () => {
     // Mismatched state must fail
     const badCb = await jarFetch(
       oauthJar,
-      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=tampered-state`
+      `${appBaseUrl}/api/mcp/oauth/callback?code=oauth-auth-code-xyz&state=tampered-state`
     );
     assert.equal(badCb.status, 400);
 
     // Valid callback with cookie-bound nonce + state exchanges PKCE code on backend
     const goodCb = await jarFetch(
       oauthJar,
-      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(state)}`
+      `${appBaseUrl}/api/mcp/oauth/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(state)}`
     );
     assert.equal(goodCb.status, 200);
     const html = await goodCb.text();
@@ -640,7 +640,7 @@ describe('Universal MCP Client Platform End-to-End', () => {
     // State replay must be blocked (consumed atomically)
     const replayCb = await jarFetch(
       oauthJar,
-      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(state)}`
+      `${appBaseUrl}/api/mcp/oauth/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(state)}`
     );
     assert.equal(replayCb.status, 400);
 
@@ -660,11 +660,11 @@ describe('Universal MCP Client Platform End-to-End', () => {
     await jarFetch(otherUserJar, `${appBaseUrl}/api/mcp/session`);
     const crossUserCb = await jarFetch(
       otherUserJar,
-      `${appBaseUrl}/auth/mcp/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(extState)}`
+      `${appBaseUrl}/api/mcp/oauth/callback?code=oauth-auth-code-xyz&state=${encodeURIComponent(extState)}`
     );
     assert.equal(crossUserCb.status, 400);
 
-    // Fresh start for clean external browser (no Kitsu cookies at all)
+    // Fresh start for clean external browser (no Kitsu cookies at all, also verifying legacy /auth/mcp/callback alias)
     const startExt2Res = await jarFetch(
       oauthJar,
       `${appBaseUrl}/api/mcp/servers/${server.id}/oauth/start`,

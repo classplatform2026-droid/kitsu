@@ -61,11 +61,30 @@ export default function App() {
     () => typeof window !== 'undefined' && window.location.hash === '#companion'
   );
 
+  const [isOAuthCallbackForward] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return /^\/auth\/mcp\/callback\/?$/.test(window.location.pathname) && Boolean(window.location.search);
+  });
+
+  useEffect(() => {
+    if (isOAuthCallbackForward) {
+      window.location.replace(`/api/mcp/oauth/callback${window.location.search}`);
+    }
+  }, [isOAuthCallbackForward]);
+
   useEffect(() => {
     const onHash = () => setIsCompanionRoute(window.location.hash === '#companion');
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  if (isOAuthCallbackForward) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#111318] p-6 text-sm text-[#E8F0FF]">
+        Completing MCP OAuth authorization...
+      </div>
+    );
+  }
 
   if (isPhoneMicRoute) {
     return <PhoneMicPage />;
