@@ -67,6 +67,7 @@ export function DashboardPage() {
     isSpeaking,
     mouthLevel,
     characterPrefs,
+    updateCharacterPrefs,
     conversations,
     memories,
     settings,
@@ -379,6 +380,7 @@ export function DashboardPage() {
             }}
             onStopAudioBeatSync={stopAudioBeatSync}
             onClearAudioBeatError={clearAudioBeatError}
+            onUpdateBeatStyle={(style) => void updateCharacterPrefs({ beat_style: style })}
           />
         </div>
 

@@ -276,6 +276,7 @@ export function KitsuCharacter({
 
   const beatActive = Boolean(
     audioBeat?.active &&
+      !audioBeat.isSilent &&
       preferences.audio_vibe_sync_enabled !== 0 &&
       !isSpeaking &&
       !isListening &&
@@ -360,7 +361,7 @@ export function KitsuCharacter({
         y: {
           duration: rig.body.floatDuration,
           repeat: rig.body.floatY.length > 1 && !reducedMotion ? Infinity : 0,
-          ease: 'easeInOut',
+          ease: beatActive ? 'easeOut' : 'easeInOut',
         },
         rotate: { type: 'spring', stiffness: 260, damping: 18 },
         scale: { duration: 0.16 },
@@ -399,6 +400,63 @@ export function KitsuCharacter({
             <stop offset="100%" stopColor="#2563EB" />
           </radialGradient>
         </defs>
+
+        {/* Beat Sync Reactive Aura Halo Ring */}
+        {beatActive && audioBeat && !reducedMotion && (
+          <g className="pointer-events-none" transform="translate(124, 152)">
+            <motion.circle
+              cx="0"
+              cy="0"
+              r="98"
+              fill="none"
+              stroke={rig.body.auraColor}
+              strokeWidth={audioBeat.dropActive ? 2.4 : 1.5}
+              strokeDasharray={audioBeat.dropActive ? undefined : '8 10'}
+              style={{ transformOrigin: '0px 0px' }}
+              animate={{
+                scale: Number(
+                  (
+                    0.96 +
+                    audioBeat.bass * 0.08 +
+                    audioBeat.beatPulse * 0.045 +
+                    (audioBeat.dropActive ? 0.04 : 0)
+                  ).toFixed(4)
+                ),
+                opacity: Number(
+                  Math.min(
+                    0.75,
+                    0.16 + audioBeat.beatPulse * 0.34 + (audioBeat.dropActive ? 0.16 : 0)
+                  ).toFixed(3)
+                ),
+              }}
+              transition={{ duration: 0.08, ease: 'easeOut' }}
+            />
+            <motion.circle
+              cx="0"
+              cy="0"
+              r="84"
+              fill={rig.body.auraColor}
+              style={{ transformOrigin: '0px 0px' }}
+              animate={{
+                scale: Number((0.97 + audioBeat.snarePulse * 0.05).toFixed(4)),
+                opacity: Number(
+                  Math.min(
+                    0.22,
+                    0.04 + audioBeat.energy * 0.1 + (audioBeat.dropActive ? 0.06 : 0)
+                  ).toFixed(3)
+                ),
+              }}
+              transition={{ duration: 0.09, ease: 'easeOut' }}
+            />
+            {audioBeat.hiHatPulse > 0.32 && (
+              <g opacity={Number(Math.min(0.85, audioBeat.hiHatPulse * 0.85).toFixed(2))}>
+                <circle cx="-78" cy="-64" r="2.2" fill={rig.tail.accentStroke} />
+                <circle cx="82" cy="-58" r="2.6" fill={rig.tail.accentStroke} />
+                <circle cx="74" cy="58" r="1.9" fill={rig.tail.accentStroke} />
+              </g>
+            )}
+          </g>
+        )}
 
         <g transform="translate(124, 242)">
           <motion.ellipse
@@ -519,6 +577,7 @@ export function KitsuCharacter({
                       microAction={effectiveMicroAction}
                       autonomousActivity={autonomousActivity}
                       gameReaction={gameReaction}
+                      audioBeat={beatActive ? audioBeat : null}
                       isPerched={isPerched}
                       dragTrashState={dragTrashState}
                       pawToCheek={rig.paws.pawToCheek}

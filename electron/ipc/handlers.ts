@@ -29,6 +29,8 @@ export function registerIpcHandlers(params: {
   saveCompanionPosition: (x: number, y: number) => void;
   quitApp: () => void;
 }): void {
+  let companionLiveVoiceActive = false;
+
   const openMainWindow = (page?: string): BrowserWindow | null => {
     const win = params.ensureMainWindow ? params.ensureMainWindow(page) : params.getMainWindow();
     if (!win || win.isDestroyed()) return null;
@@ -134,6 +136,23 @@ export function registerIpcHandlers(params: {
       {
         label: 'Chat with Kitsu',
         click: () => openMainWindow('chats'),
+      },
+      {
+        label: 'Live Voice',
+        type: 'checkbox',
+        checked: companionLiveVoiceActive,
+        click: () => {
+          const win = params.ensureMainWindow ? params.ensureMainWindow() : params.getMainWindow();
+          if (win && !win.isDestroyed()) {
+            if (win.webContents.isLoading()) {
+              win.webContents.once('did-finish-load', () => {
+                if (!win.isDestroyed()) win.webContents.send('kitsu:toggle-live-voice');
+              });
+            } else {
+              win.webContents.send('kitsu:toggle-live-voice');
+            }
+          }
+        },
       },
       {
         label: 'Help with Current Screen (Ctrl+Shift+K)',
@@ -247,7 +266,7 @@ export function registerIpcHandlers(params: {
     }
   });
 
-  ipcMain.on('kitsu:sync-character-prefs', (event, prefs: Record<string, number>) => {
+  ipcMain.on('kitsu:sync-character-prefs', (event, prefs: Record<string, number | string>) => {
     if (!prefs || typeof prefs !== 'object') return;
     const mainWin = params.getMainWindow();
     const compWin = params.getCompanionWindow();
@@ -286,6 +305,7 @@ export function registerIpcHandlers(params: {
       event,
       state: { isSpeaking: boolean; isLiveVoiceActive: boolean; mouthLevel: number }
     ) => {
+      companionLiveVoiceActive = Boolean(state?.isLiveVoiceActive);
       const mainWin = params.getMainWindow();
       const compWin = params.getCompanionWindow();
       if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {

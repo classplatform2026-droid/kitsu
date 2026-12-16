@@ -1170,6 +1170,15 @@ export async function startServer(options?: {
     if (typeof raw.floating_y === 'number' && Number.isFinite(raw.floating_y)) {
       sanitized.floating_y = Math.max(-4000, Math.min(8000, Math.round(raw.floating_y)));
     }
+    if (typeof raw.beat_sensitivity === 'number' && Number.isFinite(raw.beat_sensitivity)) {
+      sanitized.beat_sensitivity = Math.max(0.4, Math.min(1.8, Math.round(raw.beat_sensitivity * 100) / 100));
+    }
+    if (
+      typeof raw.beat_style === 'string' &&
+      ['auto', 'lofi', 'edm', 'acoustic', 'cinema', 'match'].includes(raw.beat_style)
+    ) {
+      sanitized.beat_style = raw.beat_style;
+    }
     if (
       typeof raw.fur_variant === 'string' &&
       ['classic_fox', 'arctic_fox', 'sakura_fox', 'midnight_kitsune'].includes(raw.fur_variant)

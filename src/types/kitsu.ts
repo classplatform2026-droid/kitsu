@@ -428,6 +428,8 @@ export type KitsuAccessoryId =
   | 'sakura_clip'
   | 'cozy_beret';
 
+export type BeatStylePreset = 'auto' | 'lofi' | 'edm' | 'acoustic' | 'cinema' | 'match';
+
 export interface CharacterPreferences {
   id: number;
   character_size: number;
@@ -445,6 +447,8 @@ export interface CharacterPreferences {
   window_sitting_enabled: number;
   cursor_play_enabled: number;
   audio_vibe_sync_enabled: number;
+  beat_sensitivity?: number;
+  beat_style?: BeatStylePreset;
   fur_variant?: KitsuFurVariant;
   accessory?: KitsuAccessoryId;
   updated_at: string;

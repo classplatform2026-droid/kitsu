@@ -31,10 +31,12 @@ const NUMERIC_PREF_KEYS = new Set([
   'window_sitting_enabled',
   'cursor_play_enabled',
   'audio_vibe_sync_enabled',
+  'beat_sensitivity',
 ]);
 
 const ALLOWED_BEAT_SOURCES = new Set(['off', 'system', 'mic', 'ambient']);
 const ALLOWED_BEAT_VIBES = new Set(['music', 'cinema', 'match', 'idle']);
+const ALLOWED_BEAT_STYLES = new Set(['auto', 'lofi', 'edm', 'acoustic', 'cinema', 'match']);
 
 function clampFinite(val: unknown, min: number, max: number, fallback = 0): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
@@ -46,28 +48,40 @@ function sanitizeAudioBeatTelemetry(raw: unknown) {
   const obj = raw as Record<string, unknown>;
   const source = typeof obj.source === 'string' && ALLOWED_BEAT_SOURCES.has(obj.source) ? obj.source : 'off';
   const vibe = typeof obj.vibe === 'string' && ALLOWED_BEAT_VIBES.has(obj.vibe) ? obj.vibe : 'idle';
+  const style = typeof obj.style === 'string' && ALLOWED_BEAT_STYLES.has(obj.style) ? obj.style : 'auto';
   return {
     active: Boolean(obj.active),
     source: source as 'off' | 'system' | 'mic' | 'ambient',
     vibe: vibe as 'music' | 'cinema' | 'match' | 'idle',
+    style: style as 'auto' | 'lofi' | 'edm' | 'acoustic' | 'cinema' | 'match',
     energy: clampFinite(obj.energy, 0, 1, 0),
     bass: clampFinite(obj.bass, 0, 1, 0),
     mid: clampFinite(obj.mid, 0, 1, 0),
+    high: clampFinite(obj.high, 0, 1, 0),
     beatPulse: clampFinite(obj.beatPulse, 0, 1, 0),
+    snarePulse: clampFinite(obj.snarePulse, 0, 1, 0),
+    hiHatPulse: clampFinite(obj.hiHatPulse, 0, 1, 0),
+    buildupLevel: clampFinite(obj.buildupLevel, 0, 1, 0),
+    dropActive: Boolean(obj.dropActive),
+    isSilent: Boolean(obj.isSilent),
     bpm: Math.round(clampFinite(obj.bpm, 0, 220, 0)),
     beatCount: Math.max(0, Math.round(clampFinite(obj.beatCount, 0, 1_000_000_000, 0))),
     earGrooveDeg: clampFinite(obj.earGrooveDeg, -25, 25, 0),
     tailGrooveDeg: clampFinite(obj.tailGrooveDeg, -30, 30, 0),
     headBobDeg: clampFinite(obj.headBobDeg, -20, 20, 0),
     headBounceY: clampFinite(obj.headBounceY, -20, 10, 0),
+    pawGrooveDeg: clampFinite(obj.pawGrooveDeg, -30, 30, 0),
+    scarfSnapDeg: clampFinite(obj.scarfSnapDeg, -20, 20, 0),
   };
 }
 
-function sanitizeCharacterPrefs(raw: unknown): Record<string, number> {
+function sanitizeCharacterPrefs(raw: unknown): Record<string, number | string> {
   if (!raw || typeof raw !== 'object') return {};
-  const clean: Record<string, number> = {};
+  const clean: Record<string, number | string> = {};
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
     if (NUMERIC_PREF_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val)) {
+      clean[key] = val;
+    } else if (key === 'beat_style' && typeof val === 'string' && ALLOWED_BEAT_STYLES.has(val)) {
       clean[key] = val;
     }
   }
@@ -108,6 +122,15 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
     ipcRenderer.on('kitsu:chat-prompt', listener);
     return () => {
       ipcRenderer.removeListener('kitsu:chat-prompt', listener);
+    };
+  },
+  onToggleLiveVoice: (callback: () => void) => {
+    const listener = () => {
+      callback();
+    };
+    ipcRenderer.on('kitsu:toggle-live-voice', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:toggle-live-voice', listener);
     };
   },
   startBreakTimerInMain: (seconds: number) => {
@@ -208,8 +231,11 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
       ipcRenderer.send('kitsu:sync-character-prefs', clean);
     }
   },
-  onCharacterPrefsUpdate: (callback: (prefs: Record<string, number>) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, prefs: Record<string, number>) => {
+  onCharacterPrefsUpdate: (callback: (prefs: Record<string, number | string>) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      prefs: Record<string, number | string>
+    ) => {
       const clean = sanitizeCharacterPrefs(prefs);
       if (Object.keys(clean).length > 0) {
         callback(clean);

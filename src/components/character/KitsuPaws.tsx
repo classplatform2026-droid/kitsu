@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
+import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import { KITSU_PALETTES, type KitsuPalette } from '../../services/companion/characterTheme';
 import type { GameReactionState } from '../../services/games/gameTypes';
 import type { KitsuEmotion } from '../../types/kitsu';
@@ -15,6 +16,7 @@ interface KitsuPawsProps {
   microAction?: IdleMicroAction;
   autonomousActivity?: AutonomousActivityId;
   gameReaction?: GameReactionState;
+  audioBeat?: AudioBeatTelemetry | null;
   isPerched?: boolean;
   dragTrashState?: DeskTrashAnimState;
   pawToCheek?: boolean;
@@ -36,6 +38,7 @@ export function KitsuPaws({
   microAction = 'none',
   autonomousActivity = 'idle',
   gameReaction = 'idle',
+  audioBeat = null,
   isPerched = false,
   dragTrashState = 'none',
   pawToCheek = false,
@@ -65,6 +68,21 @@ export function KitsuPaws({
   const isTrashHovering = dragTrashState === 'hovering';
   const isTrashEating = dragTrashState === 'eating';
   const showDanglingLegs = isPerched && !isWalking && !isNapping;
+  const beatGrooveActive = Boolean(
+    audioBeat?.active &&
+      !audioBeat.isSilent &&
+      !reducedMotion &&
+      !isTrashHovering &&
+      !isTrashEating &&
+      !isCelebrating &&
+      !isReading &&
+      !isCoding &&
+      !isTea &&
+      !isWalking &&
+      !isNapping &&
+      !isStretching &&
+      !chinRest
+  );
 
   const leftArmAnim = reducedMotion
     ? { rotate: 0 }
@@ -88,37 +106,43 @@ export function KitsuPaws({
                       ? { rotate: [-26, -19, -26] }
                       : isTea
                         ? { rotate: [-27, -23, -27] }
-                        : isMusic
-                          ? { rotate: [10, 26, 10] }
-                          : isReading
-                            ? { rotate: [-28, -25, -28] }
-                            : isOrbPlay
-                              ? { rotate: [-36, -18, -36] }
-                              : isWalking
-                                ? { rotate: [-14, 16, -14] }
-                                : isSeeking
-                                  ? { rotate: [16, 24, 16] }
-                                  : awaitingWave
-                                    ? { rotate: [12, 20, 12] }
-                                    : isNapping
-                                      ? { rotate: [-12, -10, -12] }
-                                      : microAction === 'happy_wag'
-                                        ? { rotate: [12, 28, 12] }
-                                        : pawToCheek
-                                          ? { rotate: [-24, -30, -24] }
-                                          : showDanglingLegs
-                                            ? { rotate: [6, 14, 6] }
-                                            : emotion === 'excited'
-                                              ? { rotate: [20, 42, 20] }
-                                              : emotion === 'happy' || emotion === 'caring'
-                                                ? { rotate: [10, 24, 10] }
-                                                : emotion === 'shy'
-                                                  ? { rotate: [-15, -20, -15] }
-                                                  : emotion === 'thinking'
-                                                    ? { rotate: [-34, -38, -34] }
-                                                    : emotion === 'surprised'
-                                                      ? { rotate: [24, 30, 24] }
-                                                      : { rotate: [0, 3.5, 0] };
+                        : beatGrooveActive && audioBeat
+                          ? {
+                              rotate: Number(
+                                (12 + audioBeat.pawGrooveDeg + audioBeat.snarePulse * 9.5).toFixed(2)
+                              ),
+                            }
+                          : isMusic
+                            ? { rotate: [10, 26, 10] }
+                            : isReading
+                              ? { rotate: [-28, -25, -28] }
+                              : isOrbPlay
+                                ? { rotate: [-36, -18, -36] }
+                                : isWalking
+                                  ? { rotate: [-14, 16, -14] }
+                                  : isSeeking
+                                    ? { rotate: [16, 24, 16] }
+                                    : awaitingWave
+                                      ? { rotate: [12, 20, 12] }
+                                      : isNapping
+                                        ? { rotate: [-12, -10, -12] }
+                                        : microAction === 'happy_wag'
+                                          ? { rotate: [12, 28, 12] }
+                                          : pawToCheek
+                                            ? { rotate: [-24, -30, -24] }
+                                            : showDanglingLegs
+                                              ? { rotate: [6, 14, 6] }
+                                              : emotion === 'excited'
+                                                ? { rotate: [20, 42, 20] }
+                                                : emotion === 'happy' || emotion === 'caring'
+                                                  ? { rotate: [10, 24, 10] }
+                                                  : emotion === 'shy'
+                                                    ? { rotate: [-15, -20, -15] }
+                                                    : emotion === 'thinking'
+                                                      ? { rotate: [-34, -38, -34] }
+                                                      : emotion === 'surprised'
+                                                        ? { rotate: [24, 30, 24] }
+                                                        : { rotate: [0, 3.5, 0] };
 
   const rightArmAnim = reducedMotion
     ? { rotate: 0 }
@@ -142,61 +166,71 @@ export function KitsuPaws({
                       ? { rotate: [26, 19, 26] }
                       : isTea
                         ? { rotate: [27, 23, 27] }
-                        : isMusic
-                          ? { rotate: [-10, -26, -10] }
-                          : isReading
-                            ? { rotate: [28, 25, 28] }
-                            : isOrbPlay
-                              ? { rotate: [36, 18, 36] }
-                              : isWalking
-                                ? { rotate: [-14, 16, -14] }
-                                : isSeeking || awaitingWave
-                                  ? { rotate: [-48, -72, -48] }
-                                  : isNapping
-                                    ? { rotate: [12, 10, 12] }
-                                    : microAction === 'happy_wag'
-                                      ? { rotate: [-12, -28, -12] }
-                                      : pawToCheek
-                                        ? { rotate: [24, 30, 24] }
-                                        : showDanglingLegs
-                                          ? { rotate: [-6, -14, -6] }
-                                          : emotion === 'excited'
-                                            ? { rotate: [-20, -42, -20] }
-                                            : emotion === 'happy' || emotion === 'caring'
-                                              ? { rotate: [-10, -24, -10] }
-                                              : emotion === 'shy'
-                                                ? { rotate: [15, 20, 15] }
-                                                : emotion === 'surprised'
-                                                  ? { rotate: [-24, -30, -24] }
-                                                  : { rotate: [0, -3.5, 0] };
+                        : beatGrooveActive && audioBeat
+                          ? {
+                              rotate: Number(
+                                (-12 + audioBeat.pawGrooveDeg - audioBeat.snarePulse * 9.5).toFixed(
+                                  2
+                                )
+                              ),
+                            }
+                          : isMusic
+                            ? { rotate: [-10, -26, -10] }
+                            : isReading
+                              ? { rotate: [28, 25, 28] }
+                              : isOrbPlay
+                                ? { rotate: [36, 18, 36] }
+                                : isWalking
+                                  ? { rotate: [-14, 16, -14] }
+                                  : isSeeking || awaitingWave
+                                    ? { rotate: [-48, -72, -48] }
+                                    : isNapping
+                                      ? { rotate: [12, 10, 12] }
+                                      : microAction === 'happy_wag'
+                                        ? { rotate: [-12, -28, -12] }
+                                        : pawToCheek
+                                          ? { rotate: [24, 30, 24] }
+                                          : showDanglingLegs
+                                            ? { rotate: [-6, -14, -6] }
+                                            : emotion === 'excited'
+                                              ? { rotate: [-20, -42, -20] }
+                                              : emotion === 'happy' || emotion === 'caring'
+                                                ? { rotate: [-10, -24, -10] }
+                                                : emotion === 'shy'
+                                                  ? { rotate: [15, 20, 15] }
+                                                  : emotion === 'surprised'
+                                                    ? { rotate: [-24, -30, -24] }
+                                                    : { rotate: [0, -3.5, 0] };
 
-  const armDuration = isTrashEating
-    ? 0.32 / Math.max(0.3, speed)
-    : isTrashHovering
-      ? 0.5 / Math.max(0.3, speed)
-      : isCelebrating
-        ? 0.48 / Math.max(0.3, speed)
-        : isCoding
-          ? 0.38 / Math.max(0.3, speed)
-          : isGaming
-            ? 0.52 / Math.max(0.3, speed)
-            : isMusic
-              ? 0.68 / Math.max(0.3, speed)
-              : isTeasing
-                ? 0.62 / Math.max(0.3, speed)
-                : isLosing
-                  ? 1.4 / Math.max(0.3, speed)
-                  : isStretching
-                    ? 2.1 / Math.max(0.3, speed)
-                    : isWalking
-                      ? walkDur
-                      : isSeeking || isOrbPlay || awaitingWave
-                        ? 0.72 / Math.max(0.3, speed)
-                        : emotion === 'excited' || emotion === 'happy' || microAction === 'happy_wag'
-                          ? dur
-                          : showDanglingLegs
-                            ? dangleDur * 1.4
-                            : 2.5 / Math.max(0.3, speed);
+  const armDuration = beatGrooveActive
+    ? 0.08
+    : isTrashEating
+      ? 0.32 / Math.max(0.3, speed)
+      : isTrashHovering
+        ? 0.5 / Math.max(0.3, speed)
+        : isCelebrating
+          ? 0.48 / Math.max(0.3, speed)
+          : isCoding
+            ? 0.38 / Math.max(0.3, speed)
+            : isGaming
+              ? 0.52 / Math.max(0.3, speed)
+              : isMusic
+                ? 0.68 / Math.max(0.3, speed)
+                : isTeasing
+                  ? 0.62 / Math.max(0.3, speed)
+                  : isLosing
+                    ? 1.4 / Math.max(0.3, speed)
+                    : isStretching
+                      ? 2.1 / Math.max(0.3, speed)
+                      : isWalking
+                        ? walkDur
+                        : isSeeking || isOrbPlay || awaitingWave
+                          ? 0.72 / Math.max(0.3, speed)
+                          : emotion === 'excited' || emotion === 'happy' || microAction === 'happy_wag'
+                            ? dur
+                            : showDanglingLegs
+                              ? dangleDur * 1.4
+                              : 2.5 / Math.max(0.3, speed);
 
   return (
     <g>
@@ -303,8 +337,8 @@ export function KitsuPaws({
           animate={leftArmAnim}
           transition={{
             duration: reducedMotion ? 0 : armDuration,
-            repeat: reducedMotion ? 0 : Infinity,
-            ease: 'easeInOut',
+            repeat: reducedMotion || beatGrooveActive ? 0 : Infinity,
+            ease: beatGrooveActive ? 'easeOut' : 'easeInOut',
           }}
         >
           <g transform={`translate(${-LEFT_SHOULDER.x}, ${-LEFT_SHOULDER.y})`}>
@@ -328,8 +362,8 @@ export function KitsuPaws({
           animate={rightArmAnim}
           transition={{
             duration: reducedMotion ? 0 : armDuration,
-            repeat: reducedMotion ? 0 : Infinity,
-            ease: 'easeInOut',
+            repeat: reducedMotion || beatGrooveActive ? 0 : Infinity,
+            ease: beatGrooveActive ? 'easeOut' : 'easeInOut',
           }}
         >
           <g transform={`translate(${-RIGHT_SHOULDER.x}, ${-RIGHT_SHOULDER.y})`}>

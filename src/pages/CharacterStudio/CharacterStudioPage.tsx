@@ -29,7 +29,16 @@ import {
   KITSU_PALETTES,
 } from '../../services/companion/characterTheme';
 import { useKitsu } from '../../store/KitsuContext';
-import type { KitsuEmotion, KitsuFurVariant } from '../../types/kitsu';
+import type { BeatStylePreset, KitsuEmotion, KitsuFurVariant } from '../../types/kitsu';
+
+const BEAT_STYLES: Array<{ id: BeatStylePreset; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'lofi', label: 'Lo-Fi' },
+  { id: 'edm', label: 'EDM' },
+  { id: 'acoustic', label: 'Acoustic' },
+  { id: 'cinema', label: 'Cinema' },
+  { id: 'match', label: 'Match' },
+];
 
 const EMOTIONS: Array<{ id: KitsuEmotion; label: string }> = [
   { id: 'neutral', label: 'Neutral' },
@@ -130,16 +139,33 @@ export function CharacterStudioPage() {
       setPreviewBeat(null);
       return;
     }
+    const stylePreset = characterPrefs.beat_style ?? 'auto';
+    const sensitivity = characterPrefs.beat_sensitivity ?? 1.0;
+    const previewBpm =
+      stylePreset === 'edm'
+        ? 126
+        : stylePreset === 'lofi'
+          ? 82
+          : stylePreset === 'acoustic'
+            ? 96
+            : stylePreset === 'cinema'
+              ? 76
+              : stylePreset === 'match'
+                ? 124
+                : 108;
     const tick = () => {
-      const sample = stepAmbientContextVibe('music', Date.now());
-      setPreviewBeat({ ...sample, bpm: 122 });
+      const sample = stepAmbientContextVibe('music', Date.now(), {
+        sensitivity,
+        stylePreset,
+      });
+      setPreviewBeat({ ...sample, bpm: previewBpm });
     };
     tick();
     const timer = window.setInterval(tick, 65);
     return () => {
       window.clearInterval(timer);
     };
-  }, [previewBeatActive]);
+  }, [previewBeatActive, characterPrefs.beat_sensitivity, characterPrefs.beat_style]);
 
   useEffect(() => {
     return () => {
@@ -222,8 +248,13 @@ export function CharacterStudioPage() {
       window_sitting_enabled: 1,
       cursor_play_enabled: 1,
       audio_vibe_sync_enabled: 1,
+      beat_sensitivity: 1.0,
+      beat_style: 'auto',
     });
   };
+
+  const activeStudioBeat = previewBeat ?? (isSpeaking ? null : audioBeatState.active ? audioBeatState : null);
+  const beatBtnBpm = activeStudioBeat?.bpm || 0;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
@@ -292,7 +323,11 @@ export function CharacterStudioPage() {
               }`}
             >
               <Music className="h-3.5 w-3.5 shrink-0" />
-              <span>{previewBeatActive ? 'Stop Beat · 122 BPM' : 'Test Beat'}</span>
+              <span>
+                {previewBeatActive
+                  ? `Stop Beat · ${beatBtnBpm || 108} BPM`
+                  : 'Test Beat'}
+              </span>
             </button>
           </div>
 
@@ -585,6 +620,95 @@ export function CharacterStudioPage() {
                 </button>
               );
             })}
+          </div>
+        </section>
+
+        {/* Beat Sync & Reactivity */}
+        <section className="p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold text-[#E8F0FF]">Beat Sync &amp; Reactivity</h2>
+              <p className="mt-0.5 text-[11px] text-[#8F9BAD]">
+                মিউজিক, মুভি বা ম্যাচের Kick, Snare ও Hi-Hat অনুযায়ী Kitsu-র ডান্স স্টাইল ও সেন্সিটিভিটি সেট করো।
+              </p>
+            </div>
+            <span className="font-mono text-[11px] text-[#8F9BAD] tabular-nums">
+              {activeStudioBeat
+                ? activeStudioBeat.isSilent
+                  ? 'Idle · Quiet'
+                  : `${activeStudioBeat.dropActive ? 'DROP · ' : ''}${
+                      activeStudioBeat.bpm > 0 ? `${activeStudioBeat.bpm} BPM` : 'Live'
+                    }`
+                : 'Inactive'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            {BEAT_STYLES.map((styleItem) => {
+              const active = (characterPrefs.beat_style ?? 'auto') === styleItem.id;
+              return (
+                <button
+                  key={styleItem.id}
+                  type="button"
+                  onClick={() => void updateCharacterPrefs({ beat_style: styleItem.id })}
+                  className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                      : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                  }`}
+                >
+                  {styleItem.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-center border-t border-[#2C3340]/70 pt-3">
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-[#8F9BAD]">Beat Sensitivity</span>
+                <span className="font-mono text-[#E8F0FF] tabular-nums">
+                  {(characterPrefs.beat_sensitivity ?? 1.0).toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.4"
+                max="1.8"
+                step="0.05"
+                value={characterPrefs.beat_sensitivity ?? 1.0}
+                onChange={(e) =>
+                  void updateCharacterPrefs({ beat_sensitivity: Number(e.target.value) })
+                }
+                className="w-full accent-[#368BFF]"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] p-2.5">
+              {(
+                [
+                  { label: 'Kick', value: activeStudioBeat?.bass ?? 0, color: '#368BFF' },
+                  { label: 'Snare', value: activeStudioBeat?.mid ?? 0, color: '#42C98A' },
+                  { label: 'Hi-Hat', value: activeStudioBeat?.high ?? 0, color: '#FBBF24' },
+                ] as const
+              ).map((band) => {
+                const pct = Math.round(Math.max(0, Math.min(1, band.value)) * 100);
+                return (
+                  <div key={band.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="text-[#8F9BAD]">{band.label}</span>
+                      <span className="font-mono text-[#E8F0FF] tabular-nums">{pct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#242B38]">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-75"
+                        style={{ width: `${pct}%`, backgroundColor: band.color }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </section>
 

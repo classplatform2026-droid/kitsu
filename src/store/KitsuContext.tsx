@@ -119,6 +119,7 @@ interface KitsuElectronBridge {
   openMainChatWithPrompt?: (prompt: string) => void;
   onNavigatePage?: (cb: (page: string) => void) => () => void;
   onChatPrompt?: (cb: (prompt: string) => void) => () => void;
+  onToggleLiveVoice?: (cb: () => void) => () => void;
   startBreakTimerInMain?: (seconds: number) => void;
   onStartBreakTimer?: (cb: (seconds: number) => void) => () => void;
   toggleCompanion?: (show?: boolean) => void;
@@ -220,6 +221,8 @@ const DEFAULT_CHARACTER_PREFS: CharacterPreferences = {
   window_sitting_enabled: 1,
   cursor_play_enabled: 1,
   audio_vibe_sync_enabled: 1,
+  beat_sensitivity: 1.0,
+  beat_style: 'auto',
   fur_variant: 'classic_fox',
   accessory: 'none',
   updated_at: '',
@@ -781,6 +784,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const prevTimerStatusRef = useRef(timerState.status);
   const proactiveAutoDismissTimer = useRef<number | null>(null);
   const proactiveCheckInRef = useRef(proactiveCheckIn);
+  const toggleLiveVoiceHandlerRef = useRef<() => void>(() => {});
   proactiveCheckInRef.current = proactiveCheckIn;
   const ignoreBrowserCopyRef = useRef<string | null>(null);
   const clipboardPromptRef = useRef(clipboardPrompt);
@@ -1209,6 +1213,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
             setPendingChatPrompt(prompt);
             setChatsTab('chat');
             setPage('chats');
+          })
+        );
+      }
+      if (bridge.onToggleLiveVoice) {
+        cleanups.push(
+          bridge.onToggleLiveVoice(() => {
+            toggleLiveVoiceHandlerRef.current();
           })
         );
       }
@@ -2572,6 +2583,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     liveVoiceState === 'speaking' ||
     liveVoiceState === 'interrupted';
 
+  toggleLiveVoiceHandlerRef.current = () => {
+    if (localLiveVoiceActive) {
+      endLiveConversation();
+    } else {
+      void startLiveConversation();
+    }
+  };
+
   const isLiveVoiceActive = isCompanionWindow ? syncedLiveVoiceActive : localLiveVoiceActive;
 
   const lastVoiceSyncAtRef = useRef(0);
@@ -2620,6 +2639,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         const startedSource = await audioBeatCaptureRef.current.start({
           mode,
           getVibe: () => audioVibeKindRef.current,
+          getSensitivity: () => characterPrefsRef.current.beat_sensitivity ?? 1.0,
+          getStylePreset: () => characterPrefsRef.current.beat_style ?? 'auto',
           onTelemetry: (telemetry) => {
             setAudioBeatState(telemetry);
           },
@@ -2674,7 +2695,12 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     }
 
     const tick = () => {
-      setAudioBeatState(stepAmbientContextVibe(detectedVibe, Date.now()));
+      setAudioBeatState(
+        stepAmbientContextVibe(detectedVibe, Date.now(), {
+          sensitivity: characterPrefs.beat_sensitivity ?? 1.0,
+          stylePreset: characterPrefs.beat_style ?? 'auto',
+        })
+      );
     };
     tick();
     const timer = window.setInterval(tick, 90);
@@ -2684,6 +2710,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   }, [
     audioBeatCaptureSource,
     characterPrefs.audio_vibe_sync_enabled,
+    characterPrefs.beat_sensitivity,
+    characterPrefs.beat_style,
     companionContext,
     isCompanionWindow,
     isSpeaking,

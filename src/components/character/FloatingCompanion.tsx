@@ -92,6 +92,8 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     setEmotion,
     isSpeaking,
     isLiveVoiceActive,
+    startLiveConversation,
+    endLiveConversation,
     mouthLevel,
     characterPrefs,
     updateCharacterPrefs,
@@ -1596,6 +1598,27 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
             className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
           >
             <span>Open Main App</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
+              notifyUserInteraction();
+              if (isLiveVoiceActive) {
+                endLiveConversation();
+                showBubble('Live Voice off', 1800);
+              } else {
+                showBubble('Live Voice চালু হচ্ছে...', 2200);
+                void startLiveConversation();
+              }
+            }}
+            className="flex w-full items-center justify-between px-3.5 py-2 text-left hover:bg-[#263C5B] cursor-pointer"
+          >
+            <span>Live Voice</span>
+            <span className={isLiveVoiceActive ? 'text-[#42C98A]' : 'text-[#929DAD]'}>
+              {isLiveVoiceActive ? 'On' : 'Off'}
+            </span>
           </button>
 
           <button

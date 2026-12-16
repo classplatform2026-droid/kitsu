@@ -246,6 +246,7 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
 
   const beatActive = Boolean(
     audioBeat?.active &&
+      !audioBeat.isSilent &&
       preferences.audio_vibe_sync_enabled !== 0 &&
       !isSpeaking &&
       !isListening &&
@@ -288,6 +289,8 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
     floatY = [2.5, 4.2, 2.5];
   } else if (microAction === 'happy_wag') {
     floatY = [0, -10, 0, -7, 0];
+  } else if (beatActive && audioBeat && !isWalking && !isNapping) {
+    floatY = [Number((audioBeat.headBounceY * 0.52).toFixed(2))];
   } else if (gentleFloating) {
     if (effectiveEmotion === 'excited') {
       floatY = scaleWave([0, -11, 0, -7, 0], 0.8 + intensity * 0.25);
@@ -300,30 +303,33 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
     floatY = [0, -7, 0];
   }
 
-  const floatDuration = isWalking
-    ? 0.54 / speed
-    : isMusic
-      ? 0.72 / speed
-      : isGaming
-        ? 0.66 / speed
-        : isCelebrating
-          ? 0.68 / speed
-          : isTeasing
-            ? 0.9 / speed
-            : (isHappyHop
-                ? 0.82
-                : effectiveEmotion === 'happy' || effectiveEmotion === 'caring'
-                  ? 1.4
-                  : isNapping || effectiveEmotion === 'sleepy'
-                    ? 3.7
-                    : 3.1) / speed;
+  const floatDuration = beatActive && !isWalking && !isNapping
+    ? 0.09
+    : isWalking
+      ? 0.54 / speed
+      : isMusic
+        ? 0.72 / speed
+        : isGaming
+          ? 0.66 / speed
+          : isCelebrating
+            ? 0.68 / speed
+            : isTeasing
+              ? 0.9 / speed
+              : (isHappyHop
+                  ? 0.82
+                  : effectiveEmotion === 'happy' || effectiveEmotion === 'caring'
+                    ? 1.4
+                    : isNapping || effectiveEmotion === 'sleepy'
+                      ? 3.7
+                      : 3.1) / speed;
 
   let squashX: number | number[] = [1];
   let squashY: number | number[] = [1];
   if (!reducedMotion && !isDragging) {
-    if (beatActive) {
-      squashX = 1 + beatPulse * 0.045;
-      squashY = 1 - beatPulse * 0.045;
+    if (beatActive && audioBeat) {
+      const squashAmp = 0.052 + (audioBeat.dropActive ? 0.025 : 0);
+      squashX = Number((1 + beatPulse * squashAmp).toFixed(4));
+      squashY = Number((1 - beatPulse * squashAmp).toFixed(4));
     } else if (phase === 'enter' && effectiveEmotion === 'surprised') {
       squashX = [1, 0.93, 1.05, 1];
       squashY = [1, 1.08, 0.95, 1];
@@ -349,48 +355,64 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
   const weightShiftX: number[] =
     reducedMotion || isDragging || !idleBreathing || isNapping
       ? [0]
-      : isWalking
-        ? [-2.5, 2.5, -2.5]
-        : isMusic || isCelebrating
-          ? [-3, 3, -3]
-          : [-1.4, 1.4, -1.4];
+      : beatActive && audioBeat && !isWalking
+        ? [Number(((audioBeat.tailGrooveDeg / 22) * (2.6 + audioBeat.energy * 2.2)).toFixed(2))]
+        : isWalking
+          ? [-2.5, 2.5, -2.5]
+          : isMusic || isCelebrating
+            ? [-3, 3, -3]
+            : [-1.4, 1.4, -1.4];
 
   const leanAngles: number[] =
     reducedMotion || isDragging || !headTilting || isNapping
       ? [0]
-      : isWalking
-        ? [-2.2, 2.2, -2.2]
-        : isMusic || isCelebrating
-          ? [-2.6, 2.6, -2.6]
-          : [-0.9, 0.9, -0.9];
+      : beatActive && audioBeat && !isWalking
+        ? [Number((audioBeat.headBobDeg * 0.36).toFixed(2))]
+        : isWalking
+          ? [-2.2, 2.2, -2.2]
+          : isMusic || isCelebrating
+            ? [-2.6, 2.6, -2.6]
+            : [-0.9, 0.9, -0.9];
 
-  const weightShiftDuration = isWalking
-    ? 0.54 / speed
-    : isMusic || isCelebrating
-      ? 1.15 / speed
-      : 5.2 / speed;
+  const weightShiftDuration = beatActive && !isWalking
+    ? 0.09
+    : isWalking
+      ? 0.54 / speed
+      : isMusic || isCelebrating
+        ? 1.15 / speed
+        : 5.2 / speed;
 
   const auraColor =
     aiActivityState === 'awaiting_approval'
       ? '#FBBF24'
       : aiActivityState === 'tool_running'
         ? '#368BFF'
-        : effectiveEmotion === 'caring'
-          ? '#F06D78'
-          : effectiveEmotion === 'angry'
-            ? '#EF4444'
-            : effectiveEmotion === 'excited'
-              ? '#FBBF24'
-              : effectiveEmotion === 'thinking'
-                ? '#60A5FA'
-                : '#5BA2FF';
+        : beatActive && audioBeat
+          ? audioBeat.style === 'match' || audioBeat.vibe === 'match'
+            ? '#FBBF24'
+            : audioBeat.style === 'cinema' || audioBeat.vibe === 'cinema'
+              ? '#F472B6'
+              : audioBeat.style === 'lofi'
+                ? '#A78BFA'
+                : '#38BDF8'
+          : effectiveEmotion === 'caring'
+            ? '#F06D78'
+            : effectiveEmotion === 'angry'
+              ? '#EF4444'
+              : effectiveEmotion === 'excited'
+                ? '#FBBF24'
+                : effectiveEmotion === 'thinking'
+                  ? '#60A5FA'
+                  : '#5BA2FF';
 
   const auraOpacity =
-    effectiveEmotion === 'excited' || effectiveEmotion === 'caring' || aiActivityState !== 'idle'
-      ? clamp(0.18 + intensity * 0.24 + (bondLevel >= 4 ? 0.08 : 0), 0.1, 0.5)
-      : bondLevel >= 4
-        ? 0.14
-        : 0;
+    beatActive && audioBeat
+      ? clamp(0.2 + beatPulse * 0.25 + (audioBeat.dropActive ? 0.12 : 0), 0.14, 0.56)
+      : effectiveEmotion === 'excited' || effectiveEmotion === 'caring' || aiActivityState !== 'idle'
+        ? clamp(0.18 + intensity * 0.24 + (bondLevel >= 4 ? 0.08 : 0), 0.1, 0.5)
+        : bondLevel >= 4
+          ? 0.14
+          : 0;
 
   // --- Head, Blush & Rim Lighting ---
   const baseTilt = !headTilting
@@ -633,11 +655,13 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
     effectiveEmotion === 'caring' ||
     isOrbPlay ||
     isTailPlay ||
-    isCelebrating;
+    isCelebrating ||
+    Boolean(beatActive && audioBeat?.dropActive);
   const spiritTailCount: 0 | 2 | 3 =
-    bondLevel >= 7 && (effectiveEmotion === 'excited' || isOrbPlay || isCelebrating)
+    (bondLevel >= 7 && (effectiveEmotion === 'excited' || isOrbPlay || isCelebrating)) ||
+    (beatActive && audioBeat?.dropActive && bondLevel >= 5)
       ? 3
-      : bondLevel >= 4 && isSpiritEmotion
+      : (bondLevel >= 4 && isSpiritEmotion) || (beatActive && audioBeat?.dropActive)
         ? 2
         : isOrbPlay
           ? 2
@@ -645,22 +669,35 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
   const spiritTailOpacity =
     spiritTailCount === 0
       ? 0
-      : clamp(0.26 + (bondLevel >= 7 ? 0.12 : 0) + (phase === 'peak' ? 0.08 : 0), 0.2, 0.48);
+      : clamp(
+          0.26 +
+            (bondLevel >= 7 ? 0.12 : 0) +
+            (phase === 'peak' ? 0.08 : 0) +
+            (beatActive && audioBeat?.dropActive ? beatPulse * 0.16 : 0),
+          0.2,
+          0.52
+        );
 
   const tailAccentStroke =
     !beatActive || !audioBeat
       ? isTailPlay || isOrbPlay
         ? '#93C5FD'
         : '#FFE4CC'
-      : audioBeat.vibe === 'match'
+      : audioBeat.style === 'match' || audioBeat.vibe === 'match'
         ? '#FBBF24'
-        : audioBeat.vibe === 'cinema'
+        : audioBeat.style === 'cinema' || audioBeat.vibe === 'cinema'
           ? '#F472B6'
-          : '#60A5FA';
+          : audioBeat.style === 'lofi'
+            ? '#A78BFA'
+            : '#60A5FA';
 
   const tailAccentOpacity =
     beatActive && audioBeat
-      ? clamp(0.48 + audioBeat.beatPulse * 0.42, 0.48, 0.92)
+      ? clamp(
+          0.48 + audioBeat.beatPulse * 0.36 + audioBeat.hiHatPulse * 0.14,
+          0.48,
+          0.96
+        )
       : isTailPlay
         ? 0.8
         : 0.55;
@@ -670,28 +707,36 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
   const scarfBase =
     reducedMotion
       ? [0]
-      : effectiveEmotion === 'excited' || effectiveEmotion === 'happy' || isCelebrating
-        ? [-5 + dragInertia, 7 + dragInertia, -5 + dragInertia]
-        : effectiveEmotion === 'sad' || effectiveEmotion === 'sleepy'
-          ? [-0.8 + dragInertia, 1.2 + dragInertia, -0.8 + dragInertia]
-          : [-1.5 + dragInertia, 2.5 + dragInertia, -1.5 + dragInertia];
-  const scarfDuration =
-    (effectiveEmotion === 'excited' ? 1.35 : effectiveEmotion === 'sleepy' ? 2.8 : 1.9) / speed;
+      : beatActive && audioBeat
+        ? [Number((dragInertia + audioBeat.scarfSnapDeg).toFixed(2))]
+        : effectiveEmotion === 'excited' || effectiveEmotion === 'happy' || isCelebrating
+          ? [-5 + dragInertia, 7 + dragInertia, -5 + dragInertia]
+          : effectiveEmotion === 'sad' || effectiveEmotion === 'sleepy'
+            ? [-0.8 + dragInertia, 1.2 + dragInertia, -0.8 + dragInertia]
+            : [-1.5 + dragInertia, 2.5 + dragInertia, -1.5 + dragInertia];
+  const scarfDuration = beatActive
+    ? 0.09
+    : (effectiveEmotion === 'excited' ? 1.35 : effectiveEmotion === 'sleepy' ? 2.8 : 1.9) / speed;
 
+  const beatBellPulse = Boolean(beatActive && audioBeat && (audioBeat.dropActive || audioBeat.snarePulse > 0.72));
   const jingle =
     effectiveEmotion === 'excited' ||
     effectiveEmotion === 'happy' ||
     effectiveEmotion === 'surprised' ||
-    bellImpulseActive;
+    bellImpulseActive ||
+    beatBellPulse;
   const bellJingleAngles = reducedMotion
     ? [0]
-    : bellImpulseActive
-      ? [-16, 18, -13, 10, -5, 0]
-      : jingle
-        ? [-11, 13, -9, 7, 0]
-        : [-2, 2, -2];
-  const bellDuration =
-    (bellImpulseActive ? 0.42 : jingle ? 0.52 : 3.2) / speed;
+    : beatActive && audioBeat
+      ? [Number((audioBeat.scarfSnapDeg * 0.78 + (audioBeat.dropActive ? beatPulse * 7.5 : 0)).toFixed(2))]
+      : bellImpulseActive
+        ? [-16, 18, -13, 10, -5, 0]
+        : jingle
+          ? [-11, 13, -9, 7, 0]
+          : [-2, 2, -2];
+  const bellDuration = beatActive
+    ? 0.09
+    : (bellImpulseActive ? 0.42 : jingle ? 0.52 : 3.2) / speed;
 
   // --- Paws & AI State ---
   const pawToCheek = effectiveEmotion === 'shy' && !isWalking && !isReading;

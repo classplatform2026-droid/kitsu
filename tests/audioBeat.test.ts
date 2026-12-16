@@ -142,11 +142,94 @@ describe('Audio-Beat & Vibe Sync Engine (Zero-AI Local DSP)', () => {
         vibe: 'match',
       });
     }
+    assert.equal(afterSilence.isSilent, true);
     assert.equal(afterSilence.bpm, 0);
     assert.equal(afterSilence.earGrooveDeg, 0);
     assert.equal(afterSilence.tailGrooveDeg, 0);
     assert.equal(afterSilence.headBobDeg, 0);
     assert.equal(afterSilence.headBounceY, 0);
+    assert.equal(afterSilence.pawGrooveDeg, 0);
+    assert.equal(afterSilence.scarfSnapDeg, 0);
+  });
+
+  it('tracks 3-band snare/hi-hat pulses, buildup/drop transitions, and style sensitivity scaling', () => {
+    const tracker = createBeatTrackerState();
+    const fftSize = 512;
+    const binCount = fftSize / 2;
+    const sampleRate = 48000;
+
+    // 1. Buildup frames: rising mid + high shimmer, low bass
+    const buildupBins = new Uint8Array(binCount);
+    for (let i = 6; i < 20; i++) buildupBins[i] = 110; // ~560..1875 Hz rising mid
+    for (let i = 45; i < 95; i++) buildupBins[i] = 135; // ~4200..8900 Hz hi-hat shimmer
+
+    let sample = stepBeatAnalysis({
+      tracker,
+      frequencyBins: new Uint8Array(binCount),
+      sampleRate,
+      fftSize,
+      nowMs: 1000,
+      source: 'system',
+      vibe: 'music',
+      stylePreset: 'edm',
+      sensitivity: 1.4,
+    });
+
+    for (let t = 1100; t <= 2100; t += 100) {
+      sample = stepBeatAnalysis({
+        tracker,
+        frequencyBins: buildupBins,
+        sampleRate,
+        fftSize,
+        nowMs: t,
+        source: 'system',
+        vibe: 'music',
+        stylePreset: 'edm',
+        sensitivity: 1.4,
+      });
+    }
+
+    assert.ok(sample.mid > 0.25, `expected strong mid, got ${sample.mid}`);
+    assert.ok(sample.high > 0.25, `expected strong high, got ${sample.high}`);
+    assert.ok(sample.buildupLevel > 0.25, `expected rising buildup, got ${sample.buildupLevel}`);
+
+    // 2. Drop impact: heavy sub-bass kick + snare punch + crisp hi-hat burst triggers dropActive
+    const dropBins = new Uint8Array(binCount);
+    dropBins[0] = 250;
+    dropBins[1] = 245;
+    dropBins[2] = 210;
+    for (let i = 6; i < 22; i++) dropBins[i] = 225;
+    for (let i = 45; i < 105; i++) dropBins[i] = 230;
+
+    const dropFrame = stepBeatAnalysis({
+      tracker,
+      frequencyBins: dropBins,
+      sampleRate,
+      fftSize,
+      nowMs: 2500,
+      source: 'system',
+      vibe: 'music',
+      stylePreset: 'edm',
+      sensitivity: 1.4,
+    });
+
+    assert.equal(dropFrame.dropActive, true);
+    assert.equal(dropFrame.style, 'edm');
+    assert.ok(dropFrame.snarePulse > 0.5);
+    assert.ok(dropFrame.hiHatPulse > 0.5);
+
+    // 3. Sensitivity & preset amplitude check via ambient vibe
+    const softLofi = stepAmbientContextVibe('music', 5000, {
+      stylePreset: 'lofi',
+      sensitivity: 0.6,
+    });
+    const punchyEdm = stepAmbientContextVibe('music', 5000, {
+      stylePreset: 'edm',
+      sensitivity: 1.5,
+    });
+    assert.equal(softLofi.style, 'lofi');
+    assert.equal(punchyEdm.style, 'edm');
+    assert.ok(Math.abs(punchyEdm.headBounceY) > Math.abs(softLofi.headBounceY));
   });
 
   it('produces zero-AI ambient context vibe motion across music, cinema, and match modes', () => {
@@ -159,20 +242,38 @@ describe('Audio-Beat & Vibe Sync Engine (Zero-AI Local DSP)', () => {
       assert.ok(Number.isFinite(sample.tailGrooveDeg));
       assert.ok(Number.isFinite(sample.headBobDeg));
       assert.ok(Number.isFinite(sample.headBounceY));
+      assert.ok(Number.isFinite(sample.pawGrooveDeg));
+      assert.ok(Number.isFinite(sample.scarfSnapDeg));
     }
   });
 
-  it('persists audio_vibe_sync_enabled in SQLite character preferences', () => {
+  it('persists audio_vibe_sync_enabled, beat_sensitivity, and beat_style in SQLite character preferences', () => {
     const initial = getCharacterPreferences();
     assert.equal(initial.audio_vibe_sync_enabled, 1);
+    assert.equal(initial.beat_sensitivity, 1);
+    assert.equal(initial.beat_style, 'auto');
 
-    const disabled = updateCharacterPreferences({ audio_vibe_sync_enabled: 0 });
-    assert.equal(disabled.audio_vibe_sync_enabled, 0);
+    const updated = updateCharacterPreferences({
+      audio_vibe_sync_enabled: 0,
+      beat_sensitivity: 1.45,
+      beat_style: 'edm',
+    });
+    assert.equal(updated.audio_vibe_sync_enabled, 0);
+    assert.equal(updated.beat_sensitivity, 1.45);
+    assert.equal(updated.beat_style, 'edm');
 
     const reloaded = getCharacterPreferences();
     assert.equal(reloaded.audio_vibe_sync_enabled, 0);
+    assert.equal(reloaded.beat_sensitivity, 1.45);
+    assert.equal(reloaded.beat_style, 'edm');
 
-    const reenabled = updateCharacterPreferences({ audio_vibe_sync_enabled: 1 });
-    assert.equal(reenabled.audio_vibe_sync_enabled, 1);
+    const restored = updateCharacterPreferences({
+      audio_vibe_sync_enabled: 1,
+      beat_sensitivity: 1.0,
+      beat_style: 'auto',
+    });
+    assert.equal(restored.audio_vibe_sync_enabled, 1);
+    assert.equal(restored.beat_sensitivity, 1);
+    assert.equal(restored.beat_style, 'auto');
   });
 });

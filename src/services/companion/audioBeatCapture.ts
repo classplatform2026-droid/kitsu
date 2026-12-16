@@ -1,3 +1,4 @@
+import type { BeatStylePreset } from '../../types/kitsu';
 import {
   createBeatTrackerState,
   INACTIVE_AUDIO_BEAT_TELEMETRY,
@@ -12,6 +13,8 @@ export type AudioCaptureStartMode = 'system' | 'mic';
 export interface AudioBeatCaptureStartOptions {
   mode: AudioCaptureStartMode;
   getVibe: () => AudioVibeKind;
+  getSensitivity?: () => number;
+  getStylePreset?: () => BeatStylePreset;
   onTelemetry: (telemetry: AudioBeatTelemetry) => void;
   onEnded: () => void;
 }
@@ -117,8 +120,8 @@ export class AudioBeatCaptureController {
 
     const sourceNode = audioCtx.createMediaStreamSource(stream);
     const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 256;
-    analyser.smoothingTimeConstant = 0.62;
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.58;
     // Note: intentionally NOT connected to audioCtx.destination to prevent echo/feedback loop.
     sourceNode.connect(analyser);
 
@@ -149,6 +152,8 @@ export class AudioBeatCaptureController {
         nowMs: Date.now(),
         source: this.activeSource,
         vibe: options.getVibe(),
+        sensitivity: options.getSensitivity?.() ?? 1.0,
+        stylePreset: options.getStylePreset?.() ?? 'auto',
       });
       options.onTelemetry(telemetry);
     }, 55);

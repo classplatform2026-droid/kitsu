@@ -19,6 +19,7 @@ import type { AudioBeatSource, AudioBeatTelemetry } from '../../services/compani
 import type { GameInvitation, GameReactionState } from '../../services/games/gameTypes';
 import type { LiveVoiceState } from '../../services/voice/liveVoiceClient';
 import type {
+  BeatStylePreset,
   CharacterPreferences,
   KitsuEmotion,
   KitsuMoodKind,
@@ -77,6 +78,7 @@ interface KitsuStageCardProps {
   onStartAudioBeatSync?: (mode: 'system' | 'mic') => void;
   onStopAudioBeatSync?: () => void;
   onClearAudioBeatError?: () => void;
+  onUpdateBeatStyle?: (style: BeatStylePreset) => void;
   bondLevel?: number;
   moodKind?: KitsuMoodKind;
   aiActivityState?: AiActivityVisualState;
@@ -148,6 +150,7 @@ export function KitsuStageCard({
   onStartAudioBeatSync,
   onStopAudioBeatSync,
   onClearAudioBeatError,
+  onUpdateBeatStyle,
   bondLevel,
   moodKind,
   aiActivityState = 'idle',
@@ -169,21 +172,29 @@ export function KitsuStageCard({
   };
 
   const isLiveAudioBeat = audioBeatSource === 'system' || audioBeatSource === 'mic';
-  const beatActive = Boolean(audioBeat?.active && !isSpeaking && !isLiveVoiceActive);
+  const beatActive = Boolean(audioBeat?.active && !audioBeat.isSilent && !isSpeaking && !isLiveVoiceActive);
   const beatVibeText = !beatActive || !audioBeat
     ? null
     : `${
-        audioBeat.vibe === 'match'
-          ? 'Match Vibe'
-          : audioBeat.vibe === 'cinema'
-            ? 'Cinema Vibe'
-            : 'Music Vibe'
+        audioBeat.style === 'lofi'
+          ? 'Lo-Fi Vibe'
+          : audioBeat.style === 'edm'
+            ? 'EDM Vibe'
+            : audioBeat.style === 'acoustic'
+              ? 'Acoustic Vibe'
+              : audioBeat.vibe === 'match'
+                ? 'Match Vibe'
+                : audioBeat.vibe === 'cinema'
+                  ? 'Cinema Vibe'
+                  : 'Music Vibe'
       } · ${
-        audioBeat.bpm > 0
-          ? `${audioBeat.bpm} BPM`
-          : audioBeat.source === 'ambient'
-            ? 'Context'
-            : 'Live Beat'
+        audioBeat.dropActive
+          ? 'Drop'
+          : audioBeat.bpm > 0
+            ? `${audioBeat.bpm} BPM`
+            : audioBeat.source === 'ambient'
+              ? 'Context'
+              : 'Live Beat'
       }`;
 
   const stageSubtitle = isScreenAssisting
@@ -457,8 +468,36 @@ export function KitsuStageCard({
                 </button>
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-[#929DAD]">
-                কোনো AI ছাড়াই স্থানীয় FFT বিট ডিটেকশন—কোনো অডিও সেভ বা আপলোড হয় না।
+                কোনো AI ছাড়াই ৩-ব্যান্ড FFT বিট ডিটেকশন—কোনো অডিও সেভ বা আপলোড হয় না।
               </p>
+              {onUpdateBeatStyle && (
+                <div className="mt-2 grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'lofi', label: 'Lo-Fi' },
+                      { id: 'edm', label: 'EDM' },
+                      { id: 'acoustic', label: 'Acoustic' },
+                    ] as Array<{ id: BeatStylePreset; label: string }>
+                  ).map((item) => {
+                    const active = (preferences.beat_style ?? 'auto') === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onUpdateBeatStyle(item.id)}
+                        className={`rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                            : 'border-[#2C3340] bg-[#1D222B] text-[#929DAD] hover:text-[#E8F0FF]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {audioBeatError && (
                 <p className="mt-2 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-2.5 py-1.5 text-[11px] leading-snug text-[#F06D78]">
                   {audioBeatError}

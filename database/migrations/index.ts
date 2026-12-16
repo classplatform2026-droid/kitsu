@@ -918,4 +918,18 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 16,
+    name: 'beat_sync_presets_and_sensitivity',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(character_preferences)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('beat_sensitivity')) {
+        db.exec('ALTER TABLE character_preferences ADD COLUMN beat_sensitivity REAL NOT NULL DEFAULT 1.0;');
+      }
+      if (!colNames.has('beat_style')) {
+        db.exec("ALTER TABLE character_preferences ADD COLUMN beat_style TEXT NOT NULL DEFAULT 'auto';");
+      }
+    },
+  },
 ];
