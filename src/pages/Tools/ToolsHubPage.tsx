@@ -1,13 +1,24 @@
-import { CheckSquare, Gamepad2, Images, Monitor } from 'lucide-react';
+import { CalendarClock, CheckSquare, Gamepad2, Images, Monitor } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import { GamesPage } from '../Games/GamesPage';
 import { PcControlPage } from '../PcControl/PcControlPage';
 import { ScreenshotVaultPage } from '../Vault/ScreenshotVaultPage';
+import { SchedulesPanel } from './SchedulesPanel';
 import { TodoListPanel } from './TodoListPanel';
 
 export function ToolsHubPage() {
-  const { toolsTab, setToolsTab, gameMemory, tasks } = useKitsu();
+  const {
+    toolsTab,
+    setToolsTab,
+    gameMemory,
+    tasks,
+    schedules,
+    pendingScheduleApprovals,
+    missedSchedules,
+  } = useKitsu();
   const pendingTasksCount = tasks.filter((t) => !t.done).length;
+  const activeSchedulesCount = schedules.filter((s) => s.enabled).length;
+  const scheduleAttentionCount = pendingScheduleApprovals.length + missedSchedules.length;
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-5">
@@ -82,10 +93,34 @@ export function ToolsHubPage() {
               </span>
             )}
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'schedules'}
+            onClick={() => setToolsTab('schedules')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'schedules'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Automations</span>
+            {(scheduleAttentionCount > 0 || activeSchedulesCount > 0) && (
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  scheduleAttentionCount > 0 ? 'text-[#F59E0B]' : 'text-[#8F9BAD]'
+                }`}
+              >
+                {scheduleAttentionCount > 0 ? scheduleAttentionCount : activeSchedulesCount}
+              </span>
+            )}
+          </button>
         </div>
 
         <div className="text-xs text-[#8F9BAD] tabular-nums">
-          Game Score: {gameMemory.totalScore} · Pending Tasks: {pendingTasksCount}
+          Game Score: {gameMemory.totalScore} · Pending Tasks: {pendingTasksCount} · Automations: {activeSchedulesCount}
         </div>
       </div>
 
@@ -93,6 +128,7 @@ export function ToolsHubPage() {
       {toolsTab === 'pc_control' && <PcControlPage />}
       {toolsTab === 'vault' && <ScreenshotVaultPage />}
       {toolsTab === 'todo' && <TodoListPanel />}
+      {toolsTab === 'schedules' && <SchedulesPanel />}
     </div>
   );
 }

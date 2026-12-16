@@ -14,6 +14,10 @@ import type {
   StickyNoteColor,
   TimerPresetMode,
 } from '../../types/kitsu.ts';
+import {
+  createScheduleFromDraft,
+  parseNaturalScheduleCommand,
+} from '../scheduler/automationScheduler.ts';
 import { executeTaskWithKitsuAI } from '../tasks/taskScheduler.ts';
 
 function normalizeBanglaDigits(raw: string): string {
@@ -734,6 +738,44 @@ export async function tryProcessQuickActionCommand(
         toolTab: 'notes',
         replyText: 'Sticky Notes ট্যাব খুলে দিয়েছি।',
         emotion: 'happy',
+      };
+    }
+  }
+
+  // =========================================================
+  // 3.5 RECURRING SCHEDULED AUTOMATIONS
+  // =========================================================
+  const isRecurringScheduleIntent =
+    !isQuestionOrHowTo(stripped) &&
+    !/\b(?:add\s+task|task\s+add|to-?do|sticky\s*note|notes?)\b|টাস্ক|নোট/i.test(stripped) &&
+    (/^(?:schedule|automate|create\s+schedule|set\s+schedule|শিডিউল\s*করো|অটোমেট\s*করো)\b/i.test(stripped) ||
+      /(?:\b(?:every\s*(?:day|morning|night|evening|weekday|weekend|\d+\s*(?:minutes?|mins?|hours?|hrs?))|daily|protidin|on\s+startup)\b|প্রতিদিন|রোজ|প্রতি\s*\d+\s*(?:মিনিট|ঘণ্টা|ঘন্টা))/i.test(
+        stripped
+      ));
+
+  if (isRecurringScheduleIntent) {
+    const parsed = parseNaturalScheduleCommand(stripped);
+    if (parsed) {
+      const schedule = createScheduleFromDraft({
+        userId: 'default',
+        name: parsed.name,
+        description: parsed.description,
+        actionType: parsed.actionType,
+        frequency: parsed.frequency,
+        timeOfDay: parsed.timeOfDay,
+        daysOfWeek: parsed.daysOfWeek,
+        intervalMinutes: parsed.intervalMinutes,
+        payload: parsed.payload,
+        deliveryMode: parsed.deliveryMode,
+        enabled: true,
+      });
+      return {
+        handled: true,
+        kind: 'schedule_add',
+        toolTab: 'tasks',
+        replyText: `শিডিউল অটোমেশন তৈরি করেছি: "${schedule.name}" (${schedule.frequency})।`,
+        emotion: 'happy',
+        payload: { schedule },
       };
     }
   }

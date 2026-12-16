@@ -162,6 +162,7 @@ import type { ClientTimeContext, ScreenAssistMode } from './src/types/kitsu.ts';
 import {
   executeTaskWithKitsuAI,
   processDueScheduledTasks,
+  setSchedulerClientTimeHint,
 } from './src/services/tasks/taskScheduler.ts';
 import {
   deleteVaultItemAndOptionalFile,
@@ -177,6 +178,10 @@ import { buildActiveMcpToolSetForUser } from './src/services/mcp/mcpAiBridge.ts'
 import { shutdownAllMcpClients } from './src/services/mcp/mcpClientEngine.ts';
 import { registerMcpRoutes } from './src/services/mcp/mcpRoutes.ts';
 import { resolveOrCreateMcpUser } from './src/services/mcp/mcpUserSession.ts';
+import {
+  registerScheduleRoutes,
+  startBackgroundScheduler,
+} from './src/services/scheduler/scheduleRoutes.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -427,6 +432,9 @@ export async function startServer(options?: {
         req.body?.clientTime && typeof req.body.clientTime === 'object'
           ? (req.body.clientTime as Partial<ClientTimeContext>)
           : null;
+      if (clientTime) {
+        setSchedulerClientTimeHint(clientTime);
+      }
       const dateTimeContext = buildCurrentDateTimeContext(clientTime);
       const quickActionsState = buildQuickActionsStateContext(clientTime);
       const quickActionsGuide = buildQuickActionsPromptInstructions();
@@ -585,7 +593,11 @@ export async function startServer(options?: {
       const executedQuickActions = await executeAiQuickActionsBatch(
         result.structured.suggested_actions,
         result.structured.reply,
-        result.structured.emotion
+        result.structured.emotion,
+        {
+          userId: mcpUser.id,
+          clientTime,
+        }
       );
       const primaryQuickAction = executedQuickActions[0] ?? undefined;
       const finalIntent = primaryQuickAction
@@ -1214,8 +1226,15 @@ export async function startServer(options?: {
     res.json({ ok: true, deletedCount, tasks: listTasks() });
   });
 
-  app.post('/api/tasks/process-due', async (_req, res) => {
+  app.post('/api/tasks/process-due', async (req, res) => {
     try {
+      const clientTime =
+        req.body?.clientTime && typeof req.body.clientTime === 'object'
+          ? (req.body.clientTime as Partial<ClientTimeContext>)
+          : null;
+      if (clientTime) {
+        setSchedulerClientTimeHint(clientTime);
+      }
       const executed = await processDueScheduledTasks();
       res.json({ executed, tasks: listTasks() });
     } catch (err) {
@@ -1304,12 +1323,21 @@ export async function startServer(options?: {
             (h) => (h?.role === 'user' || h?.role === 'assistant') && typeof h?.content === 'string'
           )
         : [];
+      const mcpUser = resolveOrCreateMcpUser(req, res);
       const clientTime =
         req.body?.clientTime && typeof req.body.clientTime === 'object'
           ? (req.body.clientTime as Partial<ClientTimeContext>)
           : null;
+      if (clientTime) {
+        setSchedulerClientTimeHint(clientTime);
+      }
 
-      const aiRes = await runAiGuidedQuickAction({ text, history, clientTime });
+      const aiRes = await runAiGuidedQuickAction({
+        text,
+        history,
+        clientTime,
+        userId: mcpUser.id,
+      });
       if (aiRes.quickAction) {
         res.json({
           ...aiRes.quickAction,
@@ -2409,6 +2437,7 @@ export async function startServer(options?: {
 
   registerPhoneMicRoutes(app);
   registerMcpRoutes(app);
+  registerScheduleRoutes(app);
 
   const httpServer = http.createServer(app);
   attachLiveVoiceWebSocket(httpServer);
@@ -2515,10 +2544,13 @@ export async function startServer(options?: {
     }
   }, 120_000);
 
+  const stopBackgroundScheduler = startBackgroundScheduler(20_000);
+
   let closed = false;
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    stopBackgroundScheduler();
     if (warmUpTimer) clearTimeout(warmUpTimer);
     clearTimeout(initialVaultTimer);
     clearInterval(vaultScanInterval);

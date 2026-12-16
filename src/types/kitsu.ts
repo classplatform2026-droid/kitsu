@@ -20,11 +20,11 @@ export type NavPage =
   | 'settings';
 
 export type ChatsHubTab = 'chat' | 'history';
-export type ToolsHubTab = 'games' | 'pc_control' | 'todo' | 'vault';
+export type ToolsHubTab = 'games' | 'pc_control' | 'todo' | 'vault' | 'schedules';
 export type CharacterHubTab = 'look' | 'voice';
 export type SettingsHubTab = 'general' | 'api';
 
-export type TaskAiActionStatus = 'none' | 'scheduled' | 'running' | 'completed' | 'failed';
+export type TaskAiActionStatus = 'none' | 'scheduled' | 'running' | 'completed' | 'failed' | 'pending_confirmation';
 
 export interface TodoTaskItem {
   id: string;
@@ -111,7 +111,8 @@ export type QuickActionCommandKind =
   | 'note_clear'
   | 'note_list'
   | 'floating_toggle'
-  | 'pc_tab_open';
+  | 'pc_tab_open'
+  | 'schedule_add';
 
 export interface ClientWorkbenchSnapshot {
   timer?: {
@@ -166,7 +167,8 @@ export interface AiQuickActionPayload {
     | 'stopwatch_status'
     | 'floating_toggle'
     | 'tab_switch'
-    | 'pc_tab_open';
+    | 'pc_tab_open'
+    | 'schedule_add';
   title?: string;
   note?: string;
   due_at?: string | null;
@@ -185,6 +187,12 @@ export interface AiQuickActionPayload {
   soundEnabled?: boolean;
   floatingVisible?: boolean;
   toolTab?: QuickActionToolId;
+  scheduleFrequency?: ScheduleFrequency;
+  scheduleTimeOfDay?: string;
+  scheduleIntervalMinutes?: number;
+  scheduleDaysOfWeek?: number[];
+  scheduleActionType?: ScheduleActionType;
+  schedulePrompt?: string;
 }
 
 export interface QuickActionCommandResult {
@@ -203,6 +211,7 @@ export interface QuickActionCommandResult {
     tasks?: TodoTaskItem[];
     note?: StickyNoteItem;
     notes?: StickyNoteItem[];
+    schedule?: ScheduledAutomation;
   };
 }
 
@@ -1059,4 +1068,122 @@ export interface McpChatToolEvent {
   confirmationId?: string;
 }
 
+export type ScheduleActionType =
+  | 'morning_briefing'
+  | 'ai_prompt'
+  | 'pc_command'
+  | 'mcp_workflow'
+  | 'wellbeing_reminder'
+  | 'vault_scan';
 
+export type ScheduleFrequency = 'once' | 'daily' | 'weekly' | 'interval' | 'startup';
+
+export type ScheduleDeliveryMode = 'chat' | 'notification' | 'voice' | 'all';
+
+export type ScheduleLastStatus =
+  | 'idle'
+  | 'running'
+  | 'success'
+  | 'failed'
+  | 'skipped'
+  | 'pending_approval'
+  | 'quiet_deferred';
+
+export type ScheduleRunStatus =
+  | 'success'
+  | 'failed'
+  | 'skipped'
+  | 'pending_approval'
+  | 'quiet_deferred';
+
+export type ScheduleTriggerSource = 'auto' | 'manual' | 'catchup' | 'startup';
+
+export interface SchedulePayload {
+  prompt?: string;
+  location?: string;
+  includeWeather?: boolean;
+  includeNews?: boolean;
+  includeTasks?: boolean;
+  includeNotes?: boolean;
+  includeMemories?: boolean;
+  pcCommand?: string;
+  mcpServerId?: string;
+  mcpToolId?: string;
+  mcpToolName?: string;
+  mcpArgs?: Record<string, unknown>;
+  reminderMessage?: string;
+  runAiTagging?: boolean;
+  oneTimeIso?: string;
+  conversationId?: string;
+}
+
+export interface ScheduledAutomation {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  actionType: ScheduleActionType;
+  frequency: ScheduleFrequency;
+  timeOfDay: string;
+  daysOfWeek: number[];
+  intervalMinutes: number;
+  timezone: string;
+  utcOffsetMinutes: number;
+  payload: SchedulePayload;
+  deliveryMode: ScheduleDeliveryMode;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: ScheduleLastStatus;
+  lastResult: string;
+  lastError: string;
+  missedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduleConfirmationPayload {
+  kind: 'pc_confirmation' | 'mcp_confirmation';
+  confirmationId: string;
+  actionLabel: string;
+  reason: string;
+  serverName?: string;
+  toolName?: string;
+  pcCommand?: string;
+}
+
+export interface ScheduleRunRecord {
+  id: string;
+  scheduleId: string;
+  scheduleName?: string;
+  actionType?: ScheduleActionType;
+  userId: string;
+  status: ScheduleRunStatus;
+  triggerSource: ScheduleTriggerSource;
+  summary: string;
+  outputText: string;
+  errorMessage: string;
+  confirmationPayload: ScheduleConfirmationPayload | null;
+  conversationId: string | null;
+  durationMs: number;
+  executedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ScheduleTickAlert {
+  runId: string;
+  scheduleId: string;
+  scheduleName: string;
+  actionType: ScheduleActionType;
+  status: ScheduleRunStatus;
+  deliveryMode: ScheduleDeliveryMode;
+  suppressVoice: boolean;
+  suppressPopup: boolean;
+  summary: string;
+  outputText: string;
+  conversationId: string | null;
+  confirmationPayload: ScheduleConfirmationPayload | null;
+  executedAt: string;
+}

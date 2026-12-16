@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
 import { screen } from 'electron';
 import type { BrowserWindow } from 'electron';
 import {
@@ -13,8 +13,6 @@ import {
 } from '../src/services/companion/deskFoxEngine';
 import { clampBoundsToWorkArea, markProgrammaticWindowAdjust } from './windows/companionWindow';
 
-const execFileAsync = promisify(execFile);
-
 interface NativeWindowSnapshot {
   pid: number;
   x: number;
@@ -25,7 +23,7 @@ interface NativeWindowSnapshot {
   appLabel: string | null;
 }
 
-const WIN_FOREGROUND_BOUNDS_PS = `
+const WIN_FOREGROUND_WORKER_PS = `
 Add-Type -TypeDefinition @"
 using System;
 using System.Text;
@@ -45,99 +43,237 @@ public class KitsuWinBounds {
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out KITSU_RECT rect, int cbAttribute);
 }
 "@
-$h = [KitsuWinBounds]::GetForegroundWindow()
-if ($h -eq [IntPtr]::Zero) { exit 0 }
-$min = [KitsuWinBounds]::IsIconic($h)
-$pidOut = 0
-[KitsuWinBounds]::GetWindowThreadProcessId($h, [ref]$pidOut) | Out-Null
-$rect = New-Object KITSU_RECT
-$hr = [KitsuWinBounds]::DwmGetWindowAttribute($h, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf([type][KITSU_RECT]))
-if ($hr -ne 0) {
-  [KitsuWinBounds]::GetWindowRect($h, [ref]$rect) | Out-Null
+[Console]::Out.WriteLine('READY')
+while (($cmd = [Console]::In.ReadLine()) -ne $null) {
+  if ($cmd -eq 'EXIT') { break }
+  if ($cmd -ne 'POLL') { continue }
+  try {
+    $h = [KitsuWinBounds]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) {
+      [Console]::Out.WriteLine('NULL')
+      continue
+    }
+    $min = [KitsuWinBounds]::IsIconic($h)
+    $pidOut = 0
+    [KitsuWinBounds]::GetWindowThreadProcessId($h, [ref]$pidOut) | Out-Null
+    $rect = New-Object KITSU_RECT
+    $hr = [KitsuWinBounds]::DwmGetWindowAttribute($h, 9, [ref]$rect, [System.Runtime.InteropServices.Marshal]::SizeOf([type][KITSU_RECT]))
+    if ($hr -ne 0) {
+      [KitsuWinBounds]::GetWindowRect($h, [ref]$rect) | Out-Null
+    }
+    $sb = New-Object System.Text.StringBuilder 128
+    [KitsuWinBounds]::GetWindowText($h, $sb, 128) | Out-Null
+    $proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
+    $json = @{
+      pid = [int]$pidOut
+      left = $rect.Left
+      top = $rect.Top
+      right = $rect.Right
+      bottom = $rect.Bottom
+      minimized = [bool]$min
+      title = $sb.ToString()
+      processName = if ($proc) { $proc.ProcessName } else { "" }
+    } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($json)
+  } catch {
+    [Console]::Out.WriteLine('NULL')
+  }
 }
-$sb = New-Object System.Text.StringBuilder 128
-[KitsuWinBounds]::GetWindowText($h, $sb, 128) | Out-Null
-$proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
-@{
-  pid = [int]$pidOut
-  left = $rect.Left
-  top = $rect.Top
-  right = $rect.Right
-  bottom = $rect.Bottom
-  minimized = [bool]$min
-  title = $sb.ToString()
-  processName = if ($proc) { $proc.ProcessName } else { "" }
-} | ConvertTo-Json -Compress
 `;
 
-const ENCODED_FOREGROUND_SCRIPT = Buffer.from(WIN_FOREGROUND_BOUNDS_PS, 'utf16le').toString('base64');
+const ENCODED_WORKER_SCRIPT = Buffer.from(WIN_FOREGROUND_WORKER_PS, 'utf16le').toString('base64');
 
-async function getForeignForegroundWindowBounds(): Promise<NativeWindowSnapshot | null> {
-  if (process.platform !== 'win32') return null;
+type ForegroundPollOutcome =
+  | { status: 'window'; snapshot: NativeWindowSnapshot }
+  | { status: 'self' }
+  | { status: 'empty' }
+  | { status: 'error' };
 
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ENCODED_FOREGROUND_SCRIPT],
-      {
-        timeout: 1800,
-        windowsHide: true,
-        maxBuffer: 512 * 1024,
-      }
-    );
-    const trimmed = stdout.trim();
-    if (!trimmed) return null;
+class PersistentWinForegroundClient {
+  private child: ChildProcessByStdio<Writable, Readable, null> | null = null;
+  private ready = false;
+  private stdoutBuf = '';
+  private pendingResolve: ((line: string | null) => void) | null = null;
+  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
-    const parsed = JSON.parse(trimmed) as {
-      pid?: number;
-      left?: number;
-      top?: number;
-      right?: number;
-      bottom?: number;
-      minimized?: boolean;
-      title?: string;
-      processName?: string;
-    };
+  private ensureStarted(): boolean {
+    if (this.disposed || process.platform !== 'win32') return false;
+    if (this.child && !this.child.killed) return this.ready;
 
-    if (!parsed || typeof parsed.pid !== 'number') return null;
-    // Never snap onto Kitsu's own companion/main windows
-    if (parsed.pid === process.pid) return null;
+    try {
+      const ps = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', ENCODED_WORKER_SCRIPT],
+        {
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'ignore'],
+        }
+      );
+      this.child = ps;
+      this.ready = false;
+      this.stdoutBuf = '';
 
-    const rawLeft = Number(parsed.left);
-    const rawTop = Number(parsed.top);
-    const rawRight = Number(parsed.right);
-    const rawBottom = Number(parsed.bottom);
-    if (
-      !Number.isFinite(rawLeft) ||
-      !Number.isFinite(rawTop) ||
-      !Number.isFinite(rawRight) ||
-      !Number.isFinite(rawBottom)
-    ) {
-      return null;
+      ps.stdout.setEncoding('utf8');
+      ps.stdout.on('data', (chunk: string) => {
+        this.stdoutBuf += chunk;
+        let idx = this.stdoutBuf.indexOf('\n');
+        while (idx !== -1) {
+          const line = this.stdoutBuf.slice(0, idx).replace(/\r$/, '').trim();
+          this.stdoutBuf = this.stdoutBuf.slice(idx + 1);
+          if (line === 'READY') {
+            this.ready = true;
+          } else if (line && this.pendingResolve) {
+            const resolve = this.pendingResolve;
+            this.pendingResolve = null;
+            if (this.pendingTimer) {
+              clearTimeout(this.pendingTimer);
+              this.pendingTimer = null;
+            }
+            resolve(line);
+          }
+          idx = this.stdoutBuf.indexOf('\n');
+        }
+      });
+
+      const cleanup = () => {
+        if (this.child === ps) {
+          this.child = null;
+          this.ready = false;
+        }
+        if (this.pendingResolve) {
+          const resolve = this.pendingResolve;
+          this.pendingResolve = null;
+          if (this.pendingTimer) {
+            clearTimeout(this.pendingTimer);
+            this.pendingTimer = null;
+          }
+          resolve(null);
+        }
+      };
+
+      ps.on('exit', cleanup);
+      ps.on('error', cleanup);
+    } catch {
+      this.child = null;
+      this.ready = false;
     }
 
-    const physW = Math.round(rawRight - rawLeft);
-    const physH = Math.round(rawBottom - rawTop);
-    if (physW < 120 || physH < 80) return null;
+    return this.ready;
+  }
 
-    const dipRect = screen.screenToDipRect(null, {
-      x: Math.round(rawLeft),
-      y: Math.round(rawTop),
-      width: physW,
-      height: physH,
+  async poll(): Promise<ForegroundPollOutcome> {
+    if (this.disposed || process.platform !== 'win32') return { status: 'empty' };
+    const isReady = this.ensureStarted();
+    if (!this.child || !isReady) {
+      return { status: 'error' };
+    }
+    if (this.pendingResolve) {
+      return { status: 'error' };
+    }
+
+    const line = await new Promise<string | null>((resolve) => {
+      this.pendingResolve = resolve;
+      this.pendingTimer = setTimeout(() => {
+        this.pendingTimer = null;
+        if (this.pendingResolve) {
+          const r = this.pendingResolve;
+          this.pendingResolve = null;
+          r(null);
+        }
+      }, 1400);
+
+      try {
+        this.child?.stdin.write('POLL\n');
+      } catch {
+        if (this.pendingTimer) {
+          clearTimeout(this.pendingTimer);
+          this.pendingTimer = null;
+        }
+        this.pendingResolve = null;
+        resolve(null);
+      }
     });
 
-    return {
-      pid: parsed.pid,
-      x: dipRect.x,
-      y: dipRect.y,
-      width: dipRect.width,
-      height: dipRect.height,
-      isMinimized: Boolean(parsed.minimized),
-      appLabel: sanitizeWindowAppLabel(parsed.title, parsed.processName),
-    };
-  } catch {
-    return null;
+    if (!line) return { status: 'error' };
+    if (line === 'NULL') return { status: 'empty' };
+
+    try {
+      const parsed = JSON.parse(line) as {
+        pid?: number;
+        left?: number;
+        top?: number;
+        right?: number;
+        bottom?: number;
+        minimized?: boolean;
+        title?: string;
+        processName?: string;
+      };
+
+      if (!parsed || typeof parsed.pid !== 'number') return { status: 'empty' };
+      if (parsed.pid === process.pid) return { status: 'self' };
+
+      const rawLeft = Number(parsed.left);
+      const rawTop = Number(parsed.top);
+      const rawRight = Number(parsed.right);
+      const rawBottom = Number(parsed.bottom);
+      if (
+        !Number.isFinite(rawLeft) ||
+        !Number.isFinite(rawTop) ||
+        !Number.isFinite(rawRight) ||
+        !Number.isFinite(rawBottom)
+      ) {
+        return { status: 'empty' };
+      }
+
+      const physW = Math.round(rawRight - rawLeft);
+      const physH = Math.round(rawBottom - rawTop);
+      if (physW < 120 || physH < 80) return { status: 'empty' };
+
+      const dipRect = screen.screenToDipRect(null, {
+        x: Math.round(rawLeft),
+        y: Math.round(rawTop),
+        width: physW,
+        height: physH,
+      });
+
+      return {
+        status: 'window',
+        snapshot: {
+          pid: parsed.pid,
+          x: dipRect.x,
+          y: dipRect.y,
+          width: dipRect.width,
+          height: dipRect.height,
+          isMinimized: Boolean(parsed.minimized),
+          appLabel: sanitizeWindowAppLabel(parsed.title, parsed.processName),
+        },
+      };
+    } catch {
+      return { status: 'error' };
+    }
+  }
+
+  destroy(): void {
+    this.disposed = true;
+    if (this.pendingTimer) {
+      clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+    }
+    this.pendingResolve = null;
+    if (this.child) {
+      try {
+        this.child.stdin.write('EXIT\n');
+      } catch {
+        // ignore write failure during shutdown
+      }
+      try {
+        this.child.kill();
+      } catch {
+        // ignore kill failure during shutdown
+      }
+      this.child = null;
+    }
   }
 }
 
@@ -169,9 +305,11 @@ export function createDeskFoxTracker(params: {
   let edgeZone: DeskPerchEdgeZone = 'none';
   let targetWindowLabel: string | null = null;
   let lastTargetWindow: NativeWindowSnapshot | null = null;
+  let consecutiveEmptyPolls = 0;
   let windowPollInFlight = false;
   let lastCursorEmitSig = '';
   const cursorTracker = createCursorPlayTrackerState();
+  const winForegroundClient = new PersistentWinForegroundClient();
 
   const emitTelemetry = (telemetry: DeskFoxTelemetry) => {
     const compWin = params.getCompanionWindow();
@@ -233,7 +371,7 @@ export function createDeskFoxTracker(params: {
     const dx = Math.abs(clamped.x - compBounds.x);
     const dy = Math.abs(clamped.y - compBounds.y);
     if (dx > 3 || dy > 3) {
-      markProgrammaticWindowAdjust(compWin, 320);
+      markProgrammaticWindowAdjust(compWin, 450);
       compWin.setBounds(clamped);
     }
 
@@ -261,14 +399,29 @@ export function createDeskFoxTracker(params: {
 
     windowPollInFlight = true;
     try {
-      const snapshot = await getForeignForegroundWindowBounds();
-      if (snapshot) {
-        lastTargetWindow = snapshot;
-        applyPerchToWindow(snapshot, force);
+      const outcome = await winForegroundClient.poll();
+      if (outcome.status === 'window') {
+        consecutiveEmptyPolls = 0;
+        lastTargetWindow = outcome.snapshot;
+        applyPerchToWindow(outcome.snapshot, force);
+      } else if (outcome.status === 'self') {
+        // Keep current perch state while user interacts with Kitsu's card/window
+        consecutiveEmptyPolls = 0;
+      } else if (outcome.status === 'empty') {
+        consecutiveEmptyPolls += 1;
+        if (consecutiveEmptyPolls >= 2 || force) {
+          isPerched = false;
+          edgeZone = 'none';
+          targetWindowLabel = null;
+        }
       } else {
-        isPerched = false;
-        edgeZone = 'none';
-        targetWindowLabel = null;
+        // Transient worker startup/timeout error — keep last perch unless repeated
+        consecutiveEmptyPolls += 1;
+        if (consecutiveEmptyPolls >= 4) {
+          isPerched = false;
+          edgeZone = 'none';
+          targetWindowLabel = null;
+        }
       }
     } finally {
       windowPollInFlight = false;
@@ -382,6 +535,7 @@ export function createDeskFoxTracker(params: {
       destroyed = true;
       clearInterval(windowTimer);
       clearInterval(cursorTimer);
+      winForegroundClient.destroy();
     },
   };
 }

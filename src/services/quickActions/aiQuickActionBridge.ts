@@ -11,6 +11,10 @@ import {
   updateStickyNoteDb,
   updateTask,
 } from '../../../database/db.ts';
+import {
+  VALID_SCHEDULE_ACTION_TYPES,
+  VALID_SCHEDULE_FREQUENCIES,
+} from '../../../database/scheduleDb.ts';
 import type {
   AiQuickActionPayload,
   ChatMessage,
@@ -18,10 +22,16 @@ import type {
   KitsuEmotion,
   QuickActionCommandResult,
   QuickActionToolId,
+  ScheduleActionType,
+  ScheduleFrequency,
   StickyNoteColor,
   TimerPresetMode,
 } from '../../types/kitsu.ts';
 import { runAIChatStream } from '../ai/providerAdapter.ts';
+import {
+  createScheduleFromDraft,
+  parseNaturalScheduleCommand,
+} from '../scheduler/automationScheduler.ts';
 import { executeTaskWithKitsuAI } from '../tasks/taskScheduler.ts';
 
 const VALID_TIMER_MODES = new Set<TimerPresetMode>(['focus', 'break', 'short', 'custom']);
@@ -267,6 +277,8 @@ export function buildQuickActionsPromptInstructions(): string {
      - {"type":"floating_toggle","floatingVisible":true}
      - {"type":"tab_switch","toolTab":"tasks|timer|stopwatch|notes|pc"}
      - {"type":"pc_tab_open"}
+  6) Recurring Scheduled Automations (use ONLY when the user wants a repeating daily/weekly/interval/startup automation or daily briefing):
+     - {"type":"schedule_add","title":"Automation name","scheduleActionType":"morning_briefing|ai_prompt|pc_command|mcp_workflow|wellbeing_reminder|vault_scan","scheduleFrequency":"daily|weekly|interval|startup|once","scheduleTimeOfDay":"08:00","scheduleIntervalMinutes":60,"scheduleDaysOfWeek":[0,1,2,3,4,5,6],"schedulePrompt":"Instruction or reminder text"}
 - Keep action tags hidden at the very end; never explain or mention [[action:...]] syntax in your visible reply.`;
 }
 
@@ -382,10 +394,16 @@ function findMatchingNote(matchContent?: string, noteId?: string) {
   return notes[0];
 }
 
+export interface AiQuickActionExecContext {
+  userId?: string;
+  clientTime?: Partial<ClientTimeContext> | null;
+}
+
 export async function executeAiQuickAction(
   action: AiQuickActionPayload,
   defaultReplyText = '',
-  emotion: KitsuEmotion = 'happy'
+  emotion: KitsuEmotion = 'happy',
+  context?: AiQuickActionExecContext
 ): Promise<QuickActionCommandResult | null> {
   if (!action || typeof action.type !== 'string') return null;
 
@@ -743,6 +761,77 @@ export async function executeAiQuickAction(
         emotion,
       };
 
+    case 'schedule_add': {
+      const rawTitle = typeof action.title === 'string' ? action.title.trim() : '';
+      const rawPrompt = typeof action.schedulePrompt === 'string' ? action.schedulePrompt.trim() : '';
+      if ((rawTitle && isFillerOnlyText(rawTitle)) || (!rawTitle && !rawPrompt)) {
+        return null;
+      }
+
+      const parsedFallback = parseNaturalScheduleCommand(rawPrompt || rawTitle);
+      const actionType: ScheduleActionType =
+        action.scheduleActionType && VALID_SCHEDULE_ACTION_TYPES.has(action.scheduleActionType)
+          ? action.scheduleActionType
+          : parsedFallback?.actionType || 'ai_prompt';
+      const frequency: ScheduleFrequency =
+        action.scheduleFrequency && VALID_SCHEDULE_FREQUENCIES.has(action.scheduleFrequency)
+          ? action.scheduleFrequency
+          : parsedFallback?.frequency || 'daily';
+
+      const timeOfDay =
+        typeof action.scheduleTimeOfDay === 'string' && /^\d{1,2}:\d{2}$/.test(action.scheduleTimeOfDay.trim())
+          ? action.scheduleTimeOfDay.trim().padStart(5, '0')
+          : parsedFallback?.timeOfDay || '08:00';
+
+      const intervalMinutes =
+        typeof action.scheduleIntervalMinutes === 'number' && Number.isFinite(action.scheduleIntervalMinutes)
+          ? Math.max(1, Math.min(10080, Math.round(action.scheduleIntervalMinutes)))
+          : parsedFallback?.intervalMinutes || 60;
+
+      const daysOfWeek = Array.isArray(action.scheduleDaysOfWeek)
+        ? action.scheduleDaysOfWeek.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+        : parsedFallback?.daysOfWeek || [];
+
+      const name = (rawTitle || parsedFallback?.name || rawPrompt.slice(0, 56)).slice(0, 120);
+      const payload = {
+        ...(parsedFallback?.payload || {}),
+        ...(rawPrompt
+          ? actionType === 'pc_command'
+            ? { pcCommand: rawPrompt }
+            : actionType === 'wellbeing_reminder'
+              ? { reminderMessage: rawPrompt }
+              : { prompt: rawPrompt }
+          : {}),
+      };
+
+      const schedule = createScheduleFromDraft({
+        userId: context?.userId || 'default',
+        name,
+        description: rawPrompt || parsedFallback?.description || '',
+        actionType,
+        frequency,
+        timeOfDay,
+        daysOfWeek,
+        intervalMinutes,
+        timezone: context?.clientTime?.timeZone || 'UTC',
+        utcOffsetMinutes: context?.clientTime?.utcOffsetMinutes ?? 0,
+        payload,
+        deliveryMode: parsedFallback?.deliveryMode || 'all',
+        enabled: true,
+      });
+
+      return {
+        handled: true,
+        kind: 'schedule_add',
+        toolTab: 'tasks',
+        replyText:
+          defaultReplyText ||
+          `শিডিউল অটোমেশন তৈরি করেছি: "${schedule.name}" (${schedule.frequency})।`,
+        emotion,
+        payload: { schedule },
+      };
+    }
+
     default:
       return null;
   }
@@ -751,12 +840,13 @@ export async function executeAiQuickAction(
 export async function executeAiQuickActionsBatch(
   actions: AiQuickActionPayload[] | undefined,
   defaultReplyText = '',
-  emotion: KitsuEmotion = 'happy'
+  emotion: KitsuEmotion = 'happy',
+  context?: AiQuickActionExecContext
 ): Promise<QuickActionCommandResult[]> {
   if (!Array.isArray(actions) || actions.length === 0) return [];
   const results: QuickActionCommandResult[] = [];
   for (const act of actions) {
-    const res = await executeAiQuickAction(act, defaultReplyText, emotion);
+    const res = await executeAiQuickAction(act, defaultReplyText, emotion, context);
     if (res) results.push(res);
   }
   return results;
@@ -775,6 +865,7 @@ export async function runAiGuidedQuickAction(params: {
   text: string;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   clientTime?: Partial<ClientTimeContext> | null;
+  userId?: string;
 }): Promise<AiGuidedQuickCommandResponse> {
   const cleaned = params.text.trim();
   const chain = getOrderedFailoverChain();
@@ -832,7 +923,11 @@ export async function runAiGuidedQuickAction(params: {
       const executed = await executeAiQuickActionsBatch(
         aiRes.structured.suggested_actions,
         aiRes.structured.reply,
-        aiRes.structured.emotion
+        aiRes.structured.emotion,
+        {
+          userId: params.userId,
+          clientTime: params.clientTime,
+        }
       );
 
       return {

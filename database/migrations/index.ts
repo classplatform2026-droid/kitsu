@@ -823,6 +823,85 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 14,
+    name: 'smart_scheduled_automations_and_task_confirmation',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS tasks_v14 (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          due_at TEXT,
+          done INTEGER NOT NULL DEFAULT 0,
+          priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal', 'high')),
+          ai_action_status TEXT NOT NULL DEFAULT 'none' CHECK(ai_action_status IN ('none', 'scheduled', 'running', 'completed', 'failed', 'pending_confirmation')),
+          ai_result TEXT NOT NULL DEFAULT '',
+          executed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        INSERT INTO tasks_v14 (
+          id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+        )
+        SELECT
+          id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
+        FROM tasks;
+
+        DROP TABLE tasks;
+        ALTER TABLE tasks_v14 RENAME TO tasks;
+        CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(done, ai_action_status, due_at);
+        CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS scheduled_automations (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL DEFAULT 'default',
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          action_type TEXT NOT NULL CHECK(action_type IN ('morning_briefing', 'ai_prompt', 'pc_command', 'mcp_workflow', 'wellbeing_reminder', 'vault_scan')),
+          frequency TEXT NOT NULL CHECK(frequency IN ('once', 'daily', 'weekly', 'interval', 'startup')),
+          time_of_day TEXT NOT NULL DEFAULT '08:00',
+          days_of_week_json TEXT NOT NULL DEFAULT '[]',
+          interval_minutes INTEGER NOT NULL DEFAULT 60,
+          timezone TEXT NOT NULL DEFAULT 'UTC',
+          utc_offset_minutes INTEGER NOT NULL DEFAULT 0,
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          delivery_mode TEXT NOT NULL DEFAULT 'all' CHECK(delivery_mode IN ('chat', 'notification', 'voice', 'all')),
+          quiet_hours_start TEXT NOT NULL DEFAULT '',
+          quiet_hours_end TEXT NOT NULL DEFAULT '',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          next_run_at TEXT,
+          last_run_at TEXT,
+          last_status TEXT NOT NULL DEFAULT 'idle' CHECK(last_status IN ('idle', 'running', 'success', 'failed', 'skipped', 'pending_approval', 'quiet_deferred')),
+          last_result TEXT NOT NULL DEFAULT '',
+          last_error TEXT NOT NULL DEFAULT '',
+          missed_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedules_due ON scheduled_automations(enabled, next_run_at);
+        CREATE INDEX IF NOT EXISTS idx_schedules_user ON scheduled_automations(user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS schedule_runs (
+          id TEXT PRIMARY KEY,
+          schedule_id TEXT NOT NULL,
+          user_id TEXT NOT NULL DEFAULT 'default',
+          status TEXT NOT NULL CHECK(status IN ('success', 'failed', 'skipped', 'pending_approval', 'quiet_deferred')),
+          trigger_source TEXT NOT NULL DEFAULT 'auto' CHECK(trigger_source IN ('auto', 'manual', 'catchup', 'startup')),
+          summary TEXT NOT NULL DEFAULT '',
+          output_text TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          confirmation_payload_json TEXT NOT NULL DEFAULT '',
+          conversation_id TEXT,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          executed_at TEXT NOT NULL,
+          resolved_at TEXT,
+          FOREIGN KEY (schedule_id) REFERENCES scheduled_automations(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_schedule_runs_sched ON schedule_runs(schedule_id, executed_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_schedule_runs_status ON schedule_runs(user_id, status, executed_at DESC);
+      `);
+    },
+  },
 ];
-
-

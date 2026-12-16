@@ -5,19 +5,45 @@ interface KitsuScarfProps {
   emotion: KitsuEmotion;
   speed: number;
   scarfGradId: string;
+  swayAngles?: number[];
+  duration?: number;
+  reducedMotion?: boolean;
 }
 
 const KNOT_PIVOT = { x: 128, y: 168 };
 
-export function KitsuScarf({ emotion, speed, scarfGradId }: KitsuScarfProps) {
-  const sway = emotion === 'excited' || emotion === 'happy' ? [-5, 7, -5] : [-1.5, 2.5, -1.5];
+export function KitsuScarf({
+  emotion,
+  speed,
+  scarfGradId,
+  swayAngles,
+  duration,
+  reducedMotion = false,
+}: KitsuScarfProps) {
+  const sway =
+    swayAngles ??
+    (reducedMotion
+      ? [0]
+      : emotion === 'excited' || emotion === 'happy'
+        ? [-5, 7, -5]
+        : [-1.5, 2.5, -1.5]);
+  const dur = duration ?? 1.9 / Math.max(0.3, speed);
+
   return (
     <g>
       <g transform={`translate(${KNOT_PIVOT.x}, ${KNOT_PIVOT.y})`}>
         <motion.g
           style={{ transformOrigin: '0px 0px' }}
           animate={{ rotate: sway }}
-          transition={{ duration: 1.9 / Math.max(0.3, speed), repeat: Infinity, ease: 'easeInOut' }}
+          transition={
+            reducedMotion
+              ? { duration: 0 }
+              : {
+                  duration: dur,
+                  repeat: sway.length > 1 ? Infinity : 0,
+                  ease: 'easeInOut',
+                }
+          }
         >
           <g transform={`translate(${-KNOT_PIVOT.x}, ${-KNOT_PIVOT.y})`}>
             <path

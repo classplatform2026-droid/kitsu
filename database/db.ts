@@ -1996,6 +1996,14 @@ export function getTaskById(id: string): TodoTaskItem | null {
   return row ? mapTaskRow(row) : null;
 }
 
+function normalizeTaskDueAt(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 export function createTask(input: {
   id?: string;
   title: string;
@@ -2011,7 +2019,7 @@ export function createTask(input: {
   const id = input.id?.trim() || `task-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
   const cleanTitle = input.title.trim();
   const cleanNote = (input.note || '').trim();
-  const cleanDue = input.due_at ? String(input.due_at).trim() : null;
+  const cleanDue = normalizeTaskDueAt(input.due_at);
   const priority = input.priority === 'high' ? 'high' : 'normal';
   const aiStatus: TaskAiActionStatus =
     input.ai_action_status ?? (cleanDue && !input.done ? 'scheduled' : 'none');
@@ -2055,7 +2063,7 @@ export function updateTask(
   const nextTitle = typeof updates.title === 'string' ? updates.title.trim() || existing.title : existing.title;
   const nextNote = typeof updates.note === 'string' ? updates.note.trim() : existing.note ?? '';
   const nextDue =
-    updates.due_at !== undefined ? (updates.due_at ? String(updates.due_at).trim() : null) : existing.due_at ?? null;
+    updates.due_at !== undefined ? normalizeTaskDueAt(updates.due_at) : existing.due_at ?? null;
   const nextDone = typeof updates.done === 'boolean' ? updates.done : existing.done;
   const nextPriority =
     updates.priority === 'high' || updates.priority === 'normal' ? updates.priority : existing.priority ?? 'normal';
@@ -2063,6 +2071,8 @@ export function updateTask(
   let nextAiStatus: TaskAiActionStatus = updates.ai_action_status ?? existing.ai_action_status ?? 'none';
   if (updates.ai_action_status === undefined && updates.due_at !== undefined) {
     nextAiStatus = nextDue && !nextDone ? 'scheduled' : 'none';
+  } else if (updates.ai_action_status === undefined && updates.done === true && nextAiStatus === 'scheduled') {
+    nextAiStatus = 'none';
   }
   const nextAiResult =
     updates.ai_result !== undefined ? updates.ai_result ?? '' : existing.ai_result ?? '';
@@ -2102,15 +2112,37 @@ export function clearCompletedTasksDb(): number {
 
 export function listDueScheduledTasks(nowIso = new Date().toISOString()): TodoTaskItem[] {
   const db = getDb();
+  const nowMs = new Date(nowIso).getTime();
+  const cutoffMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const rows = db
     .prepare(
       `SELECT id, title, note, due_at, done, priority, ai_action_status, ai_result, executed_at, created_at, updated_at
        FROM tasks
-       WHERE done = 0 AND ai_action_status = 'scheduled' AND due_at IS NOT NULL AND due_at <= ?
+       WHERE done = 0 AND ai_action_status = 'scheduled' AND due_at IS NOT NULL
        ORDER BY due_at ASC`
     )
-    .all(nowIso) as unknown as RawTaskRow[];
-  return rows.map(mapTaskRow);
+    .all() as unknown as RawTaskRow[];
+
+  return rows
+    .filter((row) => {
+      if (!row.due_at) return false;
+      const ms = new Date(row.due_at).getTime();
+      return Number.isFinite(ms) && ms <= cutoffMs;
+    })
+    .sort((a, b) => new Date(a.due_at!).getTime() - new Date(b.due_at!).getTime())
+    .map(mapTaskRow);
+}
+
+export function recoverStuckScheduledTasks(): number {
+  const db = getDb();
+  const info = db
+    .prepare(
+      `UPDATE tasks
+       SET ai_action_status = 'scheduled', updated_at = ?
+       WHERE done = 0 AND ai_action_status = 'running' AND due_at IS NOT NULL`
+    )
+    .run(new Date().toISOString());
+  return Number(info.changes);
 }
 
 interface RawStickyNoteRow {

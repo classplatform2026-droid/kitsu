@@ -21,6 +21,7 @@ import type { LiveVoiceState } from '../../services/voice/liveVoiceClient';
 import type {
   CharacterPreferences,
   KitsuEmotion,
+  KitsuMoodKind,
   ProactiveCheckInAction,
   ProactiveCheckInPayload,
   ScreenAssistMode,
@@ -28,6 +29,7 @@ import type {
 } from '../../types/kitsu';
 import {
   KitsuCharacter,
+  type AiActivityVisualState,
   type KitsuParticleBurst,
   type KitsuPetZone,
 } from '../character/KitsuCharacter';
@@ -75,6 +77,9 @@ interface KitsuStageCardProps {
   onStartAudioBeatSync?: (mode: 'system' | 'mic') => void;
   onStopAudioBeatSync?: () => void;
   onClearAudioBeatError?: () => void;
+  bondLevel?: number;
+  moodKind?: KitsuMoodKind;
+  aiActivityState?: AiActivityVisualState;
 }
 
 const ROOM_IMAGE_URL = '/src/assets/images/kitsu_virtual_room_1796867290718.jpg';
@@ -143,6 +148,9 @@ export function KitsuStageCard({
   onStartAudioBeatSync,
   onStopAudioBeatSync,
   onClearAudioBeatError,
+  bondLevel,
+  moodKind,
+  aiActivityState = 'idle',
 }: KitsuStageCardProps) {
   const [gazeOffset, setGazeOffset] = useState({ x: 0, y: 0 });
   const [imgFailed, setImgFailed] = useState(false);
@@ -615,6 +623,9 @@ export function KitsuStageCard({
           audioBeat={beatActive ? audioBeat : null}
           particleBurst={particleBurst}
           particleBurstKey={particleBurstKey}
+          bondLevel={bondLevel}
+          moodKind={moodKind}
+          aiActivityState={aiActivityState}
           onInteractZone={onInteractZone ? (zone) => onInteractZone(zone) : undefined}
           onPetZone={onPetZone}
           onInteractClick={onInteractZone ? undefined : onInteractKitsu}

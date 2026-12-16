@@ -83,6 +83,7 @@ export function DashboardPage() {
     clearCompletedTasks,
     notifyPcAction,
     floatingOverlayOpen,
+    setFloatingOverlayOpen,
     liveVoiceState,
     isLiveVoiceActive,
     isMicMuted,
@@ -112,6 +113,7 @@ export function DashboardPage() {
     startAudioBeatSync,
     stopAudioBeatSync,
     clearAudioBeatError,
+    companionMood,
   } = useKitsu();
 
   const [systemInfo, setSystemInfo] = useState<{
@@ -262,6 +264,8 @@ export function DashboardPage() {
   const handleToggleFloating = () => {
     if (window.kitsuDesktop?.isElectron) {
       window.kitsuDesktop.toggleCompanion?.();
+    } else {
+      setFloatingOverlayOpen(!floatingOverlayOpen);
     }
   };
 
@@ -338,6 +342,9 @@ export function DashboardPage() {
             screenAssistResult={lastScreenAssist}
             particleBurst={particleBurst}
             particleBurstKey={particleBurstKey}
+            bondLevel={companionMood?.bondLevel}
+            moodKind={companionMood?.mood}
+            aiActivityState={isScreenAssisting ? 'tool_running' : 'idle'}
             onAcceptGameInvite={acceptGameInvite}
             onRejectGameInvite={rejectGameInvite}
             onProactiveAction={handleProactiveAction}

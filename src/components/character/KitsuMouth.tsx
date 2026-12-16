@@ -8,6 +8,7 @@ interface KitsuMouthProps {
   isYawning?: boolean;
   isCatchingFile?: boolean;
   isEatingSnack?: boolean;
+  reducedMotion?: boolean;
 }
 
 const MOUTH_CENTER = { x: 124, y: 136.5 };
@@ -19,10 +20,13 @@ export function KitsuMouth({
   isYawning = false,
   isCatchingFile = false,
   isEatingSnack = false,
+  reducedMotion = false,
 }: KitsuMouthProps) {
   const hasLiveAudio = typeof mouthLevel === 'number' && mouthLevel > 0.015;
-  const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.05 : undefined;
+  const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.08 : undefined;
   const openX = hasLiveAudio ? 1.06 - Math.min(1, mouthLevel) * 0.16 : undefined;
+  const happyMouthTint =
+    emotion === 'sad' || emotion === 'angry' ? '#9F1239' : '#7F1D1D';
 
   return (
     <g>
@@ -36,10 +40,14 @@ export function KitsuMouth({
         <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
-            animate={{
-              scaleY: [0.3, 1.25, 0.25, 1.15, 0.3],
-              scaleX: [1.08, 0.92, 1.1, 0.94, 1.08],
-            }}
+            animate={
+              reducedMotion
+                ? { scaleY: 0.7, scaleX: 1 }
+                : {
+                    scaleY: [0.3, 1.25, 0.25, 1.15, 0.3],
+                    scaleX: [1.08, 0.92, 1.1, 0.94, 1.08],
+                  }
+            }
             transition={{ duration: 0.46, repeat: Infinity, ease: 'easeInOut' }}
           >
             <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
@@ -55,21 +63,25 @@ export function KitsuMouth({
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
             animate={
-              hasLiveAudio
-                ? { scaleY: openY, scaleX: openX }
-                : {
-                    scaleY: [0.55, 1.18, 0.72, 1.25, 0.6],
-                    scaleX: [1.05, 0.94, 1.02, 0.92, 1.05],
-                  }
+              reducedMotion
+                ? { scaleY: 0.72, scaleX: 1 }
+                : hasLiveAudio
+                  ? { scaleY: openY, scaleX: openX }
+                  : {
+                      scaleY: [0.55, 1.18, 0.72, 1.25, 0.6],
+                      scaleX: [1.05, 0.94, 1.02, 0.92, 1.05],
+                    }
             }
             transition={
-              hasLiveAudio
-                ? { duration: 0.06, ease: 'linear' }
-                : { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
+              reducedMotion
+                ? { duration: 0 }
+                : hasLiveAudio
+                  ? { duration: 0.06, ease: 'linear' }
+                  : { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
             }
           >
             <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
-              <ellipse cx="124" cy="136.5" rx="5.8" ry="4.8" fill="#7F1D1D" stroke="#2E1A12" strokeWidth="1.8" />
+              <ellipse cx="124" cy="136.5" rx="5.8" ry="4.8" fill={happyMouthTint} stroke="#2E1A12" strokeWidth="1.8" />
               <path d="M 120.5 138.5 Q 124 136 127.5 138.5 Q 124 141 120.5 138.5 Z" fill="#F06D78" />
             </g>
           </motion.g>
@@ -78,10 +90,14 @@ export function KitsuMouth({
         <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
-            animate={{
-              scaleY: [0.35, 1.28, 1.38, 0.42],
-              scaleX: [0.85, 1.05, 1.02, 0.85],
-            }}
+            animate={
+              reducedMotion
+                ? { scaleY: 1, scaleX: 1 }
+                : {
+                    scaleY: [0.35, 1.28, 1.38, 0.42],
+                    scaleX: [0.85, 1.05, 1.02, 0.85],
+                  }
+            }
             transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
           >
             <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
@@ -108,6 +124,22 @@ export function KitsuMouth({
           />
           <path d="M 120.5 138.5 Q 124 136.5 127.5 138.5" fill="none" stroke="#FCA5A5" strokeWidth="1.4" strokeLinecap="round" />
         </g>
+      ) : emotion === 'caring' ? (
+        <path
+          d="M 116 133 Q 120 138.5 124 134 Q 128 138.5 132 133"
+          fill="none"
+          stroke="#2E1A12"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+      ) : emotion === 'shy' ? (
+        <path
+          d="M 117.5 135 Q 120.5 137.2 124 134.5 Q 127.5 137.2 130.5 135"
+          fill="none"
+          stroke="#2E1A12"
+          strokeWidth="2.0"
+          strokeLinecap="round"
+        />
       ) : emotion === 'sad' ? (
         <path
           d="M 117 137.5 Q 124 131.5 131 137.5"
@@ -136,7 +168,7 @@ export function KitsuMouth({
           fill="#F06D78"
           stroke="#2E1A12"
           strokeWidth="1.6"
-          animate={{ r: [2.3, 3.1, 2.3] }}
+          animate={reducedMotion ? { r: 2.7 } : { r: [2.3, 3.1, 2.3] }}
           transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
         />
       ) : (

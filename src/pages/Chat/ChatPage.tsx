@@ -94,6 +94,7 @@ export function ChatPage() {
     runScreenAssist,
     mcpServers,
     refreshMcpData,
+    companionMood,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -798,6 +799,15 @@ export function ChatPage() {
                 isInterrupted={liveVoiceState === 'interrupted'}
                 mouthLevel={mouthLevel}
                 sizePx={30}
+                bondLevel={companionMood?.bondLevel}
+                moodKind={companionMood?.mood}
+                aiActivityState={
+                  hasPendingMcpConfirmation
+                    ? 'awaiting_approval'
+                    : isStreaming || isScreenAssisting
+                      ? 'thinking'
+                      : 'idle'
+                }
               />
             </div>
             <div className="min-w-0">
@@ -1932,6 +1942,15 @@ export function ChatPage() {
             isInterrupted={liveVoiceState === 'interrupted'}
             mouthLevel={mouthLevel}
             sizePx={180}
+            bondLevel={companionMood?.bondLevel}
+            moodKind={companionMood?.mood}
+            aiActivityState={
+              hasPendingMcpConfirmation
+                ? 'awaiting_approval'
+                : isStreaming || isScreenAssisting
+                  ? 'thinking'
+                  : 'idle'
+            }
             onInteractClick={() => setEmotion('happy', { durationMs: 2500 })}
           />
           <div className="mt-2 text-xs text-[#8F9BAD]">

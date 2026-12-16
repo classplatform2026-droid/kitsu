@@ -47,7 +47,7 @@ import {
   playTimerAlertChime,
   unlockTimerAudio,
 } from '../utils/alertSound';
-import { setClientWorkbenchSnapshot } from '../utils/clientTime';
+import { getClientTimeContext, setClientWorkbenchSnapshot } from '../utils/clientTime';
 import { classifyClipboardText } from '../utils/clipboardClassifier';
 import { captureBrowserScreenFrame } from '../utils/screenCaptureClient';
 import type {
@@ -80,6 +80,13 @@ import type {
   ProactiveCheckInPayload,
   QuickActionCommandResult,
   QuickActionToolId,
+  ScheduleActionType,
+  ScheduleDeliveryMode,
+  ScheduleFrequency,
+  SchedulePayload,
+  ScheduleRunRecord,
+  ScheduleTickAlert,
+  ScheduledAutomation,
   ScreenAssistRequest,
   ScreenAssistResponse,
   SettingsHubTab,
@@ -144,6 +151,13 @@ interface KitsuElectronBridge {
   ) => () => void;
   syncAudioVibe?: (telemetry: AudioBeatTelemetry) => void;
   onAudioVibeUpdate?: (cb: (telemetry: AudioBeatTelemetry) => void) => () => void;
+  isMainWindowVisible?: () => Promise<boolean>;
+  syncConversationBusy?: (busy: boolean) => void;
+  onConversationBusyUpdate?: (cb: (busy: boolean) => void) => () => void;
+  syncAutonomousState?: (snapshot: AutonomousActivitySnapshot) => void;
+  onAutonomousStateUpdate?: (cb: (snapshot: AutonomousActivitySnapshot) => void) => () => void;
+  syncProactiveCheckIn?: (payload: ProactiveCheckInPayload | null) => void;
+  onProactiveCheckInUpdate?: (cb: (payload: ProactiveCheckInPayload | null) => void) => () => void;
   saveCompanionPosition?: (x: number, y: number) => void;
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
@@ -506,6 +520,59 @@ interface KitsuContextValue {
   mcpServers: McpServerPublic[];
   mcpRedirectUri: string;
   refreshMcpData: () => Promise<void>;
+  // Smart Scheduled Automations
+  schedules: ScheduledAutomation[];
+  scheduleRuns: ScheduleRunRecord[];
+  pendingScheduleApprovals: ScheduleRunRecord[];
+  missedSchedules: ScheduledAutomation[];
+  scheduleAlerts: ScheduleTickAlert[];
+  dismissScheduleAlert: (runId: string) => void;
+  refreshSchedules: () => Promise<void>;
+  createAutomation: (input: {
+    name?: string;
+    description?: string;
+    naturalCommand?: string;
+    actionType?: ScheduleActionType;
+    frequency?: ScheduleFrequency;
+    timeOfDay?: string;
+    daysOfWeek?: number[];
+    intervalMinutes?: number;
+    timezone?: string;
+    utcOffsetMinutes?: number;
+    payload?: SchedulePayload;
+    deliveryMode?: ScheduleDeliveryMode;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+    enabled?: boolean;
+  }) => Promise<ScheduledAutomation>;
+  updateAutomation: (
+    id: string,
+    updates: Partial<{
+      name: string;
+      description: string;
+      actionType: ScheduleActionType;
+      frequency: ScheduleFrequency;
+      timeOfDay: string;
+      daysOfWeek: number[];
+      intervalMinutes: number;
+      timezone: string;
+      utcOffsetMinutes: number;
+      payload: SchedulePayload;
+      deliveryMode: ScheduleDeliveryMode;
+      quietHoursStart: string;
+      quietHoursEnd: string;
+      enabled: boolean;
+    }>
+  ) => Promise<ScheduledAutomation>;
+  deleteAutomation: (id: string) => Promise<void>;
+  runAutomationNow: (id: string) => Promise<{
+    ok: boolean;
+    schedule: ScheduledAutomation;
+    run: ScheduleRunRecord;
+    alert: ScheduleTickAlert;
+  }>;
+  recoverMissedAutomation: (id: string, decision: 'catchup' | 'skip') => Promise<void>;
+  resolveScheduleApproval: (runId: string, decision: 'approve' | 'reject') => Promise<void>;
 }
 
 const KitsuContext = createContext<KitsuContextValue | null>(null);
@@ -589,9 +656,35 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [mcpUser, setMcpUser] = useState<McpUserAccount | null>(null);
   const [mcpServers, setMcpServers] = useState<McpServerPublic[]>([]);
   const [mcpRedirectUri, setMcpRedirectUri] = useState<string>('');
+  const [schedules, setSchedules] = useState<ScheduledAutomation[]>([]);
+  const [scheduleRuns, setScheduleRuns] = useState<ScheduleRunRecord[]>([]);
+  const [pendingScheduleApprovals, setPendingScheduleApprovals] = useState<ScheduleRunRecord[]>([]);
+  const [missedSchedules, setMissedSchedules] = useState<ScheduledAutomation[]>([]);
+  const [scheduleAlerts, setScheduleAlerts] = useState<ScheduleTickAlert[]>([]);
   const [dataDir, setDataDir] = useState<string>('');
   const [isLoading, setIsLoading] = useState(true);
-  const [floatingOverlayOpen, setFloatingOverlayOpen] = useState(false);
+  const [floatingOverlayOpen, setFloatingOverlayOpenState] = useState<boolean>(() => {
+    try {
+      if (typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron) {
+        return window.localStorage.getItem('kitsu_web_floating_overlay_v1') === '1';
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
+
+  const setFloatingOverlayOpen = useCallback((open: boolean) => {
+    const next = Boolean(open);
+    setFloatingOverlayOpenState(next);
+    try {
+      if (typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron) {
+        window.localStorage.setItem('kitsu_web_floating_overlay_v1', next ? '1' : '0');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [bondInteractions, setBondInteractions] = useState<number>(() => {
     try {
@@ -626,6 +719,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [lastOfflineSyncedAt, setLastOfflineSyncedAt] = useState<string | null>(null);
 
   const [userConversationBusy, setUserConversationBusy] = useState(false);
+  const [syncedMainConversationBusy, setSyncedMainConversationBusy] = useState(false);
+  const [syncedAutonomousState, setSyncedAutonomousState] = useState<AutonomousActivitySnapshot | null>(null);
+  const effectiveConversationBusy = isCompanionWindow ? syncedMainConversationBusy : userConversationBusy;
   const activityControllerRef = useRef<AutonomousActivityController | null>(null);
   if (!activityControllerRef.current) {
     activityControllerRef.current = new AutonomousActivityController();
@@ -633,6 +729,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [autonomousState, setAutonomousState] = useState<AutonomousActivitySnapshot>(() =>
     activityControllerRef.current!.getSnapshot()
   );
+  const effectiveAutonomousState =
+    isCompanionWindow && syncedAutonomousState && !syncedAutonomousState.pausedByVisibility
+      ? syncedAutonomousState
+      : autonomousState;
 
   // Interactive Mini Game State & Memory
   const [gameMemory, setGameMemory] = useState<GameMemoryStore>(() => loadGameMemory());
@@ -670,6 +770,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   audioVibeKindRef.current = classifyAudioVibeFromContext(companionContext);
 
   const emotionResetTimer = useRef<number | null>(null);
+  const hasEmotionActivityRef = useRef(false);
   const gameReactionResetTimer = useRef<number | null>(null);
   const inviteAutoDismissTimer = useRef<number | null>(null);
   const sessionStartAtRef = useRef<number>(Date.now());
@@ -718,6 +819,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const setEmotion = useCallback(
     (next: KitsuEmotion, options?: { persistent?: boolean; durationMs?: number }) => {
+      hasEmotionActivityRef.current = true;
       if (emotionResetTimer.current) {
         window.clearTimeout(emotionResetTimer.current);
         emotionResetTimer.current = null;
@@ -815,6 +917,18 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const refreshSchedules = useCallback(async () => {
+    try {
+      const res = await api.listSchedules();
+      setSchedules(res.schedules);
+      setScheduleRuns(res.runs);
+      setPendingScheduleApprovals(res.pendingApprovals);
+      setMissedSchedules(res.missedSchedules);
+    } catch {
+      // Non-fatal schedule list failure
+    }
+  }, []);
+
   const hydrateFromOfflineCache = useCallback(async () => {
     const cached = await getCachedWorkspaceSnapshot();
     if (cached.settings) setSettings(cached.settings);
@@ -856,6 +970,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         personalityRes,
         mcpSessionRes,
         mcpServersRes,
+        schedulesRes,
       ] = await Promise.all([
         api.health(),
         api.listConversations(),
@@ -870,6 +985,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         api.getCompanionPersonality().catch(() => null),
         api.getMcpSession().catch(() => null),
         api.listMcpServers().catch(() => null),
+        api.listSchedules().catch(() => null),
       ]);
       setDataDir(healthRes.dataDir);
       setConversations(convRes.conversations);
@@ -889,6 +1005,12 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
       if (mcpServersRes) {
         setMcpServers(mcpServersRes.servers);
+      }
+      if (schedulesRes) {
+        setSchedules(schedulesRes.schedules);
+        setScheduleRuns(schedulesRes.runs);
+        setPendingScheduleApprovals(schedulesRes.pendingApprovals);
+        setMissedSchedules(schedulesRes.missedSchedules);
       }
       if (personalityRes) {
         setCompanionMood(personalityRes.moodState);
@@ -974,6 +1096,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshAll();
     const timer = window.setTimeout(() => {
+      if (hasEmotionActivityRef.current) return;
       if (isCompanionWindow) {
         setEmotionState('neutral');
       } else {
@@ -999,6 +1122,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     if (bridge.onEmotionUpdate) {
       cleanups.push(
         bridge.onEmotionUpdate((em) => {
+          hasEmotionActivityRef.current = true;
           setEmotionState(em);
         })
       );
@@ -1029,6 +1153,39 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       cleanups.push(
         bridge.onAudioVibeUpdate((telemetry) => {
           setAudioBeatState(telemetry);
+        })
+      );
+    }
+
+    if (isCompanionWindow && bridge.onConversationBusyUpdate) {
+      cleanups.push(
+        bridge.onConversationBusyUpdate((busy) => {
+          setSyncedMainConversationBusy(Boolean(busy));
+        })
+      );
+    }
+
+    if (isCompanionWindow && bridge.onAutonomousStateUpdate) {
+      cleanups.push(
+        bridge.onAutonomousStateUpdate((snap) => {
+          setSyncedAutonomousState(snap);
+        })
+      );
+    }
+
+    if (bridge.onProactiveCheckInUpdate) {
+      cleanups.push(
+        bridge.onProactiveCheckInUpdate((payload) => {
+          if (proactiveAutoDismissTimer.current) {
+            window.clearTimeout(proactiveAutoDismissTimer.current);
+            proactiveAutoDismissTimer.current = null;
+          }
+          setProactiveCheckIn(payload);
+          if (payload) {
+            proactiveAutoDismissTimer.current = window.setTimeout(() => {
+              setProactiveCheckIn(null);
+            }, 32000);
+          }
         })
       );
     }
@@ -1311,6 +1468,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const dismissDueTaskAlert = useCallback((id: string) => {
     setDueTaskAlerts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const dismissScheduleAlert = useCallback((runId: string) => {
+    setScheduleAlerts((prev) => prev.filter((a) => a.runId !== runId));
   }, []);
 
   useEffect(() => {
@@ -1893,13 +2054,23 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           if (window.kitsuDesktop?.isElectron) {
             window.kitsuDesktop.toggleCompanion?.(desired);
           } else {
-            return 'Desktop floating character শুধু Desktop অ্যাপে ব্যবহার করা যায়।';
+            setFloatingOverlayOpen(typeof desired === 'boolean' ? desired : !floatingOverlayOpen);
           }
           break;
         }
         case 'pc_tab_open':
           setToolsTab('pc_control');
           setPage('tools');
+          break;
+        case 'schedule_add':
+          if (cmd.payload?.schedule) {
+            const createdSched = cmd.payload.schedule;
+            setSchedules((prev) => [
+              createdSched,
+              ...prev.filter((item) => item.id !== createdSched.id),
+            ]);
+          }
+          void refreshSchedules();
           break;
       }
       return cmd.replyText;
@@ -1908,67 +2079,228 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       lapStopwatch,
       pauseStopwatch,
       pauseTimer,
+      refreshSchedules,
       resetStopwatch,
       resetTimer,
       setEmotion,
       startStopwatch,
       startTimer,
+      floatingOverlayOpen,
+      setFloatingOverlayOpen,
     ]
   );
 
-  // Automatic scheduled due-task executor (runs when scheduled due_at arrives)
+  // Automatic scheduled due-task & recurring automation executor
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
   const isSpeakingRef = useRef(isSpeaking);
   isSpeakingRef.current = isSpeaking;
+  const dueTickInFlightRef = useRef(false);
 
-  const checkDueTasksNow = useCallback(async (forceCheck = false) => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-    if (!forceCheck) {
-      const nowMs = Date.now();
-      const hasLocalDue = tasksRef.current.some(
-        (t) =>
-          !t.done &&
-          t.ai_action_status === 'scheduled' &&
-          Boolean(t.due_at) &&
-          new Date(t.due_at!).getTime() <= nowMs
-      );
-      if (!hasLocalDue) return;
-    }
+  const deliverScheduleAlerts = useCallback(
+    (alerts: ScheduleTickAlert[]) => {
+      if (!Array.isArray(alerts) || alerts.length === 0) return;
 
-    try {
-      const res = await api.processDueTasks();
-      if (res.executed.length > 0) {
-        setTasks(res.tasks);
-        setDueTaskAlerts((prev) => {
-          const seen = new Set(res.executed.map((e) => e.id));
-          return [...res.executed, ...prev.filter((p) => !seen.has(p.id))].slice(0, 5);
+      const visibleAlerts = alerts.filter((a) => !a.suppressPopup);
+      if (visibleAlerts.length > 0) {
+        setScheduleAlerts((prev) => {
+          const seen = new Set(visibleAlerts.map((a) => a.runId));
+          return [...visibleAlerts, ...prev.filter((p) => !seen.has(p.runId))].slice(0, 6);
         });
-        setEmotion('excited', { durationMs: 5500 });
+        setEmotion(
+          visibleAlerts.some((a) => a.status === 'failed')
+            ? 'sad'
+            : visibleAlerts.some((a) => a.status === 'pending_approval')
+              ? 'thinking'
+              : 'excited',
+          { durationMs: 5200 }
+        );
         if (timerSoundEnabledRef.current) {
           playTimerAlertChime();
         }
-        const vs = settingsRef.current.voice;
-        const first = res.executed[0];
-        if (vs.autoSpeakReplies !== false && vs.ttsEnabled && !isSpeakingRef.current && first?.ai_result) {
-          void speakMessage(`Scheduled task update for ${first.title}: ${first.ai_result}`, 'happy');
+        const firstPopup = visibleAlerts[0];
+        if (
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted' &&
+          document.visibilityState !== 'visible'
+        ) {
+          try {
+            new Notification(firstPopup.scheduleName, {
+              body: firstPopup.outputText || firstPopup.summary,
+            });
+          } catch {
+            // ignore notification errors
+          }
         }
       }
-    } catch {
-      // non-fatal poll failure
-    }
-  }, [setEmotion, speakMessage]);
+
+      if (alerts.some((a) => Boolean(a.conversationId))) {
+        void refreshConversationsRef.current();
+      }
+
+      const vs = settingsRef.current.voice;
+      const voiceCandidate = alerts.find(
+        (a) =>
+          !a.suppressVoice &&
+          (a.deliveryMode === 'voice' || a.deliveryMode === 'all') &&
+          Boolean(a.outputText || a.summary)
+      );
+      if (
+        voiceCandidate &&
+        vs.autoSpeakReplies !== false &&
+        vs.ttsEnabled &&
+        !isSpeakingRef.current
+      ) {
+        const spokenText = (voiceCandidate.outputText || voiceCandidate.summary).slice(0, 320);
+        void speakMessage(`${voiceCandidate.scheduleName}: ${spokenText}`, 'happy');
+      }
+    },
+    [setEmotion, speakMessage]
+  );
+
+  const createAutomation = useCallback(
+    async (input: Parameters<typeof api.createSchedule>[0]) => {
+      const res = await api.createSchedule({
+        ...input,
+        clientTime: getClientTimeContext(),
+      });
+      await refreshSchedules();
+      return res.schedule;
+    },
+    [refreshSchedules]
+  );
+
+  const updateAutomation = useCallback(
+    async (id: string, updates: Parameters<typeof api.updateSchedule>[1]) => {
+      const res = await api.updateSchedule(id, updates);
+      await refreshSchedules();
+      return res.schedule;
+    },
+    [refreshSchedules]
+  );
+
+  const deleteAutomation = useCallback(
+    async (id: string) => {
+      await api.deleteSchedule(id);
+      await refreshSchedules();
+    },
+    [refreshSchedules]
+  );
+
+  const runAutomationNow = useCallback(
+    async (id: string) => {
+      const res = await api.runScheduleNow(id);
+      await refreshSchedules();
+      if (res.alert) {
+        deliverScheduleAlerts([res.alert]);
+      }
+      return res;
+    },
+    [deliverScheduleAlerts, refreshSchedules]
+  );
+
+  const recoverMissedAutomation = useCallback(
+    async (id: string, decision: 'catchup' | 'skip') => {
+      const res = await api.recoverMissedSchedule(id, decision);
+      await refreshSchedules();
+      if (res.alert) {
+        deliverScheduleAlerts([res.alert]);
+      }
+    },
+    [deliverScheduleAlerts, refreshSchedules]
+  );
+
+  const resolveScheduleApproval = useCallback(
+    async (runId: string, decision: 'approve' | 'reject') => {
+      const res = await api.resolveScheduleRun(runId, decision);
+      setScheduleAlerts((prev) => prev.filter((a) => a.runId !== runId));
+      await refreshSchedules();
+      if (res.run) {
+        setEmotion(res.ok ? 'happy' : 'thinking', { durationMs: 4000 });
+      }
+    },
+    [refreshSchedules, setEmotion]
+  );
+
+  const checkDueTasksNow = useCallback(
+    async (forceCheck = false, startup = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (dueTickInFlightRef.current) return;
+      dueTickInFlightRef.current = true;
+
+      try {
+        const clientTime = getClientTimeContext();
+        const tickRes = await api.tickSchedules({ clientTime, startup });
+
+        if (tickRes.executedTasks && tickRes.executedTasks.length > 0) {
+          const latestTasks = await api.listTasks().catch(() => null);
+          if (latestTasks) {
+            setTasks(latestTasks.tasks);
+          } else {
+            const byId = new Map(tickRes.executedTasks.map((t) => [t.id, t]));
+            setTasks((prev) => prev.map((t) => byId.get(t.id) ?? t));
+          }
+          setDueTaskAlerts((prev) => {
+            const seen = new Set(tickRes.executedTasks.map((e) => e.id));
+            return [...tickRes.executedTasks, ...prev.filter((p) => !seen.has(p.id))].slice(0, 5);
+          });
+          setEmotion('excited', { durationMs: 5500 });
+          if (timerSoundEnabledRef.current) {
+            playTimerAlertChime();
+          }
+          const vs = settingsRef.current.voice;
+          const first = tickRes.executedTasks[0];
+          if (vs.autoSpeakReplies !== false && vs.ttsEnabled && !isSpeakingRef.current && first?.ai_result) {
+            void speakMessage(`Scheduled task update for ${first.title}: ${first.ai_result}`, 'happy');
+          }
+        } else if (forceCheck) {
+          const hasLocalDue = tasksRef.current.some(
+            (t) =>
+              !t.done &&
+              t.ai_action_status === 'scheduled' &&
+              Boolean(t.due_at) &&
+              new Date(t.due_at!).getTime() <= Date.now()
+          );
+          if (hasLocalDue) {
+            const dueRes = await api.processDueTasks(clientTime);
+            if (dueRes.executed.length > 0) {
+              setTasks(dueRes.tasks);
+              setDueTaskAlerts((prev) => {
+                const seen = new Set(dueRes.executed.map((e) => e.id));
+                return [...dueRes.executed, ...prev.filter((p) => !seen.has(p.id))].slice(0, 5);
+              });
+            }
+          }
+        }
+
+        if (
+          (tickRes.executedRuns && tickRes.executedRuns.length > 0) ||
+          (tickRes.missedDetected && tickRes.missedDetected.length > 0)
+        ) {
+          await refreshSchedules();
+        }
+        if (tickRes.alerts && tickRes.alerts.length > 0) {
+          deliverScheduleAlerts(tickRes.alerts);
+        }
+      } catch {
+        // non-fatal poll failure
+      } finally {
+        dueTickInFlightRef.current = false;
+      }
+    },
+    [deliverScheduleAlerts, refreshSchedules, setEmotion, speakMessage]
+  );
 
   useEffect(() => {
     if (isCompanionWindow) return;
     const bootTimer = window.setTimeout(() => {
-      void checkDueTasksNow(true);
+      void checkDueTasksNow(true, true);
     }, 3500);
     const interval = window.setInterval(() => {
-      void checkDueTasksNow(false);
-    }, 10000);
+      void checkDueTasksNow(false, false);
+    }, 15000);
     const onFocus = () => {
-      void checkDueTasksNow(false);
+      void checkDueTasksNow(false, false);
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -2417,14 +2749,34 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const isGamesActive = page === 'tools' && toolsTab === 'games';
     const busy =
-      userConversationBusy ||
+      effectiveConversationBusy ||
       isSpeaking ||
       isSynthesizingVoice ||
       isLiveVoiceActive ||
       isGamesActive ||
       pendingGameInvite !== null;
     activityControllerRef.current?.setConversationPaused(busy);
-  }, [userConversationBusy, isSpeaking, isSynthesizingVoice, isLiveVoiceActive, page, toolsTab, pendingGameInvite]);
+    if (!isCompanionWindow) {
+      window.kitsuDesktop?.syncConversationBusy?.(
+        userConversationBusy || isSpeaking || isSynthesizingVoice || isLiveVoiceActive
+      );
+    }
+  }, [
+    effectiveConversationBusy,
+    userConversationBusy,
+    isCompanionWindow,
+    isSpeaking,
+    isSynthesizingVoice,
+    isLiveVoiceActive,
+    page,
+    toolsTab,
+    pendingGameInvite,
+  ]);
+
+  useEffect(() => {
+    if (isCompanionWindow) return;
+    window.kitsuDesktop?.syncAutonomousState?.(autonomousState);
+  }, [autonomousState, isCompanionWindow]);
 
   // Keep live voice session in local command mode while on Mini Games page
   useEffect(() => {
@@ -2716,6 +3068,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       proactiveAutoDismissTimer.current = null;
     }
     setProactiveCheckIn(null);
+    window.kitsuDesktop?.syncProactiveCheckIn?.(null);
   }, []);
 
   const clearLastScreenAssist = useCallback(() => {
@@ -3089,10 +3442,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const triggerCheckIn = async (timerJustCompleted = false) => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (isCompanionWindow && window.kitsuDesktop?.isMainWindowVisible) {
+        const mainVisible = await window.kitsuDesktop.isMainWindowVisible().catch(() => false);
+        if (mainVisible) return;
+      }
       const now = Date.now();
       const hidden = typeof document !== 'undefined' && document.hidden;
       const busy =
-        userConversationBusy ||
+        effectiveConversationBusy ||
         isSpeaking ||
         isSynthesizingVoice ||
         isLiveVoiceActive ||
@@ -3116,6 +3473,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         lastProactiveAtRef.current = Date.now();
         lastProactiveReasonRef.current = res.checkIn.reason;
         setProactiveCheckIn(res.checkIn);
+        window.kitsuDesktop?.syncProactiveCheckIn?.(res.checkIn);
         setEmotion(res.checkIn.emotion || 'caring', { durationMs: 5500 });
 
         if (proactiveAutoDismissTimer.current) {
@@ -3123,6 +3481,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         }
         proactiveAutoDismissTimer.current = window.setTimeout(() => {
           setProactiveCheckIn(null);
+          window.kitsuDesktop?.syncProactiveCheckIn?.(null);
         }, 32000);
       } catch {
         // ignore transient check-in errors
@@ -3143,7 +3502,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     };
   }, [
     timerState.status,
-    userConversationBusy,
+    effectiveConversationBusy,
+    isCompanionWindow,
     isSpeaking,
     isSynthesizingVoice,
     isLiveVoiceActive,
@@ -3303,8 +3663,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         isUsingOfflineCache,
         pendingOfflineCount,
         lastOfflineSyncedAt,
-        autonomousState,
-        autonomousEnabled: autonomousState.enabled,
+        autonomousState: effectiveAutonomousState,
+        autonomousEnabled: effectiveAutonomousState.enabled,
         setAutonomousEnabled,
         notifyUserInteraction,
         setUserConversationBusy,
@@ -3353,6 +3713,19 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         mcpServers,
         mcpRedirectUri,
         refreshMcpData,
+        schedules,
+        scheduleRuns,
+        pendingScheduleApprovals,
+        missedSchedules,
+        scheduleAlerts,
+        dismissScheduleAlert,
+        refreshSchedules,
+        createAutomation,
+        updateAutomation,
+        deleteAutomation,
+        runAutomationNow,
+        recoverMissedAutomation,
+        resolveScheduleApproval,
       }}
     >
       {children}

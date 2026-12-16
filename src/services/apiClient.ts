@@ -38,6 +38,13 @@ import type {
   PcSystemSnapshot,
   PcToolSummary,
   QuickActionCommandResult,
+  ScheduleActionType,
+  ScheduleDeliveryMode,
+  ScheduleFrequency,
+  SchedulePayload,
+  ScheduleRunRecord,
+  ScheduleTickAlert,
+  ScheduledAutomation,
   StickyNoteColor,
   StickyNoteItem,
   TodoTaskItem,
@@ -734,9 +741,10 @@ export const api = {
       method: 'POST',
     }),
 
-  processDueTasks: () =>
+  processDueTasks: (clientTime?: ClientTimeContext) =>
     requestJson<{ executed: TodoTaskItem[]; tasks: TodoTaskItem[] }>('/api/tasks/process-due', {
       method: 'POST',
+      body: JSON.stringify(clientTime ? { clientTime } : {}),
     }),
 
   listNotes: () => requestJson<{ notes: StickyNoteItem[] }>('/api/notes'),
@@ -1027,6 +1035,131 @@ export const api = {
     }>(`/api/mcp/confirmations/${encodeURIComponent(confirmationId)}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ decision }),
+    }),
+
+  // Smart Scheduled Automations
+  listSchedules: () =>
+    requestJson<{
+      schedules: ScheduledAutomation[];
+      runs: ScheduleRunRecord[];
+      pendingApprovals: ScheduleRunRecord[];
+      missedSchedules: ScheduledAutomation[];
+    }>('/api/schedules'),
+
+  parseScheduleCommand: (text: string) =>
+    requestJson<{
+      ok: boolean;
+      error?: string;
+      draft?: {
+        name: string;
+        description: string;
+        actionType: ScheduleActionType;
+        frequency: ScheduleFrequency;
+        timeOfDay: string;
+        daysOfWeek: number[];
+        intervalMinutes: number;
+        deliveryMode: ScheduleDeliveryMode;
+        payload: SchedulePayload;
+      };
+    }>('/api/schedules/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  createSchedule: (input: {
+    name?: string;
+    description?: string;
+    naturalCommand?: string;
+    actionType?: ScheduleActionType;
+    frequency?: ScheduleFrequency;
+    timeOfDay?: string;
+    daysOfWeek?: number[];
+    intervalMinutes?: number;
+    timezone?: string;
+    utcOffsetMinutes?: number;
+    payload?: SchedulePayload;
+    deliveryMode?: ScheduleDeliveryMode;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+    enabled?: boolean;
+    clientTime?: ClientTimeContext;
+  }) =>
+    requestJson<{ schedule: ScheduledAutomation }>('/api/schedules', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  updateSchedule: (
+    id: string,
+    updates: Partial<{
+      name: string;
+      description: string;
+      actionType: ScheduleActionType;
+      frequency: ScheduleFrequency;
+      timeOfDay: string;
+      daysOfWeek: number[];
+      intervalMinutes: number;
+      timezone: string;
+      utcOffsetMinutes: number;
+      payload: SchedulePayload;
+      deliveryMode: ScheduleDeliveryMode;
+      quietHoursStart: string;
+      quietHoursEnd: string;
+      enabled: boolean;
+    }>
+  ) =>
+    requestJson<{ schedule: ScheduledAutomation }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }),
+
+  deleteSchedule: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  runScheduleNow: (id: string) =>
+    requestJson<{
+      ok: boolean;
+      schedule: ScheduledAutomation;
+      run: ScheduleRunRecord;
+      alert: ScheduleTickAlert;
+    }>(`/api/schedules/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
+
+  recoverMissedSchedule: (id: string, decision: 'catchup' | 'skip') =>
+    requestJson<{
+      ok: boolean;
+      schedule: ScheduledAutomation | null;
+      run?: ScheduleRunRecord;
+      alert?: ScheduleTickAlert;
+    }>(`/api/schedules/${encodeURIComponent(id)}/recover`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
+  resolveScheduleRun: (runId: string, decision: 'approve' | 'reject') =>
+    requestJson<{
+      ok: boolean;
+      run: ScheduleRunRecord | null;
+      schedule: ScheduledAutomation | null;
+      error?: string;
+    }>(`/api/schedules/runs/${encodeURIComponent(runId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
+  tickSchedules: (params?: { clientTime?: ClientTimeContext; startup?: boolean }) =>
+    requestJson<{
+      ok: boolean;
+      executedRuns: ScheduleRunRecord[];
+      missedDetected: ScheduledAutomation[];
+      alerts: ScheduleTickAlert[];
+      executedTasks: TodoTaskItem[];
+    }>('/api/schedules/tick', {
+      method: 'POST',
+      body: JSON.stringify(params || {}),
     }),
 };
 

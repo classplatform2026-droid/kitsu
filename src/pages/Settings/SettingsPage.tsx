@@ -12,6 +12,8 @@ export function SettingsPage() {
     updateAppSettings,
     characterPrefs,
     updateCharacterPrefs,
+    floatingOverlayOpen,
+    setFloatingOverlayOpen,
     dataDir,
     logs,
     refreshAll,
@@ -304,29 +306,39 @@ export function SettingsPage() {
 
           <button
             type="button"
-            disabled={typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron}
             onClick={() => {
-              if (!window.kitsuDesktop?.isElectron) return;
-              void updateCharacterPrefs({
-                floating_enabled: characterPrefs.floating_enabled === 1 ? 0 : 1,
-              });
+              if (window.kitsuDesktop?.isElectron) {
+                void updateCharacterPrefs({
+                  floating_enabled: characterPrefs.floating_enabled === 1 ? 0 : 1,
+                });
+              } else {
+                setFloatingOverlayOpen(!floatingOverlayOpen);
+              }
             }}
-            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60 disabled:opacity-60 disabled:cursor-not-allowed"
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#252B37]/60"
           >
-            <span className="text-[#E8F0FF]">Desktop Floating Companion</span>
+            <span className="text-[#E8F0FF]">
+              {typeof window !== 'undefined' && window.kitsuDesktop?.isElectron
+                ? 'Desktop Floating Companion'
+                : 'Floating Companion Overlay'}
+            </span>
             <span
               className={
-                typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron
-                  ? 'text-[#8F9BAD]'
-                  : characterPrefs.floating_enabled
-                    ? 'text-[#42C98A] font-medium'
-                    : 'text-[#8F9BAD]'
+                (
+                  typeof window !== 'undefined' && window.kitsuDesktop?.isElectron
+                    ? Boolean(characterPrefs.floating_enabled)
+                    : floatingOverlayOpen
+                )
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#8F9BAD]'
               }
             >
-              {typeof window !== 'undefined' && !window.kitsuDesktop?.isElectron
-                ? 'Desktop App Only'
-                : characterPrefs.floating_enabled
+              {typeof window !== 'undefined' && window.kitsuDesktop?.isElectron
+                ? characterPrefs.floating_enabled
                   ? 'Enabled'
+                  : 'Hidden'
+                : floatingOverlayOpen
+                  ? 'Visible'
                   : 'Hidden'}
             </span>
           </button>

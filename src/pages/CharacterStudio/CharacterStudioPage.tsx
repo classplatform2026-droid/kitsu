@@ -10,7 +10,11 @@ import {
   Trash2,
   Volume2,
 } from 'lucide-react';
-import { KitsuCharacter, type KitsuParticleBurst } from '../../components/character/KitsuCharacter';
+import {
+  KitsuCharacter,
+  type AiActivityVisualState,
+  type KitsuParticleBurst,
+} from '../../components/character/KitsuCharacter';
 import type { IdleMicroAction } from '../../components/character/KitsuTail';
 import type {
   ActiveMiniActivityId,
@@ -110,6 +114,8 @@ export function CharacterStudioPage() {
   const [stageBubble, setStageBubble] = useState<string | null>(null);
   const [stageBurst, setStageBurst] = useState<KitsuParticleBurst>('none');
   const [stageBurstKey, setStageBurstKey] = useState(0);
+  const [previewIntensity, setPreviewIntensity] = useState(0.82);
+  const [previewAiState, setPreviewAiState] = useState<AiActivityVisualState>('idle');
   const [customPrefInput, setCustomPrefInput] = useState('');
   const actionTimerRef = useRef<number | null>(null);
   const activityTimerRef = useRef<number | null>(null);
@@ -193,6 +199,8 @@ export function CharacterStudioPage() {
     setPreviewActivity('idle');
     setPreviewPerched(false);
     setPreviewBeatActive(false);
+    setPreviewIntensity(0.82);
+    setPreviewAiState('idle');
     setEmotion('neutral', { persistent: true });
     setAutonomousEnabled(true);
     void updateCharacterPrefs({
@@ -232,6 +240,10 @@ export function CharacterStudioPage() {
             audioBeat={previewBeat ?? (isSpeaking ? null : audioBeatState)}
             particleBurst={stageBurst}
             particleBurstKey={stageBurstKey}
+            bondLevel={companionMood?.bondLevel}
+            moodKind={companionMood?.mood}
+            emotionIntensity={previewIntensity}
+            aiActivityState={previewAiState}
             onInteractClick={() => setEmotion('excited', { persistent: true })}
             onPetZone={() => void triggerMoodAction('pet')}
           />
@@ -315,6 +327,53 @@ export function CharacterStudioPage() {
                 </button>
               );
             })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2 border-t border-[#2C3340]/70">
+            <div>
+              <div className="mb-1.5 flex justify-between text-xs">
+                <span className="text-[#8F9BAD]">Expression Intensity</span>
+                <span className="font-mono text-[#E8F0FF] tabular-nums">
+                  {Math.round(previewIntensity * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.35"
+                max="1.0"
+                step="0.05"
+                value={previewIntensity}
+                onChange={(e) => setPreviewIntensity(Number(e.target.value))}
+                className="w-full accent-[#368BFF]"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-xs text-[#8F9BAD]">AI State Choreography</div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'idle', label: 'Idle' },
+                    { id: 'thinking', label: 'Think' },
+                    { id: 'tool_running', label: 'Tool' },
+                    { id: 'awaiting_approval', label: 'Approve' },
+                  ] as Array<{ id: AiActivityVisualState; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setPreviewAiState(item.id)}
+                    className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                      previewAiState === item.id
+                        ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                        : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
 

@@ -2,8 +2,10 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
+import type { AiActivityVisualState } from '../../services/companion/emotionAnimationEngine';
 import type { GameReactionState } from '../../services/games/gameTypes';
-import type { CharacterPreferences, KitsuEmotion } from '../../types/kitsu';
+import type { CharacterPreferences, KitsuEmotion, KitsuMoodKind } from '../../types/kitsu';
+import { useEmotionChoreography } from './useEmotionChoreography';
 import { KitsuTail, type IdleMicroAction } from './KitsuTail';
 import { KitsuBody } from './KitsuBody';
 import { KitsuPaws, type DeskTrashAnimState } from './KitsuPaws';
@@ -17,6 +19,7 @@ import { KitsuMouth } from './KitsuMouth';
 
 export type KitsuPetZone = 'head' | 'cheek' | 'paws';
 export type KitsuParticleBurst = 'none' | 'hearts' | 'sparkles' | 'notes';
+export type { AiActivityVisualState };
 
 interface KitsuCharacterProps {
   emotion: KitsuEmotion;
@@ -40,6 +43,10 @@ interface KitsuCharacterProps {
   audioBeat?: AudioBeatTelemetry | null;
   particleBurst?: KitsuParticleBurst;
   particleBurstKey?: number;
+  bondLevel?: number;
+  moodKind?: KitsuMoodKind;
+  emotionIntensity?: number;
+  aiActivityState?: AiActivityVisualState;
   onInteractClick?: () => void;
   onInteractZone?: (zone: KitsuPetZone, e: React.MouseEvent) => void;
   onPetZone?: (zone: KitsuPetZone) => void;
@@ -74,6 +81,10 @@ export function KitsuCharacter({
   audioBeat = null,
   particleBurst = 'none',
   particleBurstKey = 0,
+  bondLevel,
+  moodKind,
+  emotionIntensity,
+  aiActivityState = 'idle',
   onInteractClick,
   onInteractZone,
   onPetZone,
@@ -88,7 +99,6 @@ export function KitsuCharacter({
   const bellGradId = `${uid}-bell-gold`;
   const orbGradId = `${uid}-magic-orb-grad`;
 
-  const [isBlinking, setIsBlinking] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [idleAction, setIdleAction] = useState<IdleMicroAction>('none');
   const [activityGaze, setActivityGaze] = useState({ x: 0, y: 0 });
@@ -99,7 +109,6 @@ export function KitsuCharacter({
     lastTriggerAt: 0,
   });
 
-  const speed = Math.max(0.3, preferences.animation_speed || 1.0);
   const baseWidth = sizePx ?? Math.round(220 * (preferences.character_size || 1.0));
 
   const resolveZone = (clientY: number, rect: DOMRect): KitsuPetZone => {
@@ -108,30 +117,6 @@ export function KitsuCharacter({
     if (relY < 0.65) return 'cheek';
     return 'paws';
   };
-
-  useEffect(() => {
-    if (!preferences.blinking) {
-      setIsBlinking(false);
-      return;
-    }
-    let timer: number;
-    let unblinkTimer: number;
-    const scheduleBlink = () => {
-      const delay = 2400 + Math.random() * 2300;
-      timer = window.setTimeout(() => {
-        setIsBlinking(true);
-        unblinkTimer = window.setTimeout(() => {
-          setIsBlinking(false);
-          scheduleBlink();
-        }, 135);
-      }, delay);
-    };
-    scheduleBlink();
-    return () => {
-      window.clearTimeout(timer);
-      window.clearTimeout(unblinkTimer);
-    };
-  }, [preferences.blinking]);
 
   // Subtle ambient eye gaze for sit_relax, read_book, play_magic_orb
   useEffect(() => {
@@ -239,6 +224,32 @@ export function KitsuCharacter({
                       ? 'ear_perk'
                       : idleAction;
 
+  const { rig, isBlinking, bellImpulseKey, reducedMotion } = useEmotionChoreography({
+    emotion,
+    preferences,
+    intensity: emotionIntensity,
+    bondLevel,
+    moodKind,
+    isSpeaking,
+    isListening,
+    isInterrupted,
+    mouthLevel,
+    isDragging,
+    isHovered,
+    isPerched,
+    cursorPlayHeat,
+    externalTilt,
+    autonomousActivity,
+    gameReaction,
+    dragTrashState,
+    microAction: effectiveMicroAction,
+    audioBeat,
+    aiActivityState,
+    particleBurstKey,
+  });
+
+  const speed = rig.speed;
+  const effectiveEmotion = rig.effectiveEmotion;
   const isWalking = autonomousActivity === 'walk_room';
   const isNapping = autonomousActivity === 'nap';
   const isReading = autonomousActivity === 'read_book';
@@ -249,55 +260,6 @@ export function KitsuCharacter({
   const isTea = autonomousActivity === 'cozy_tea';
   const isYawning = autonomousActivity === 'stretch_yawn' && !isSpeaking;
 
-  const isHappyHop =
-    emotion === 'excited' ||
-    effectiveMicroAction === 'happy_wag' ||
-    isCelebrating ||
-    isMusic ||
-    isGaming;
-
-  const floatY = isDragging
-    ? [0]
-    : isCelebrating
-      ? [0, -14, 0, -9, 0]
-      : isTeasing
-        ? [0, -6, 0]
-        : isGameLosing
-          ? [2, 4.5, 2]
-          : isInvited
-            ? [0, -8, 0]
-            : isWalking
-              ? [0, -6, 0, -5, 0]
-              : isMusic
-                ? [0, -6, 0, -4, 0]
-                : isGaming
-                  ? [0, -8, 0, -5, 0]
-                  : isNapping
-                    ? [3, 4.5, 3]
-                    : effectiveMicroAction === 'happy_wag'
-                      ? [0, -10, 0, -7, 0]
-                      : preferences.gentle_floating
-                        ? emotion === 'excited'
-                          ? [0, -11, 0, -7, 0]
-                          : emotion === 'happy'
-                            ? [0, -7, 0]
-                            : [0, -5, 0]
-                        : emotion === 'excited'
-                          ? [0, -8, 0]
-                          : [0];
-
-  const floatDuration = isWalking
-    ? 0.54 / speed
-    : isMusic
-      ? 0.72 / speed
-      : isGaming
-        ? 0.66 / speed
-        : isCelebrating
-          ? 0.68 / speed
-          : isTeasing
-            ? 0.9 / speed
-            : (isHappyHop ? 0.86 : emotion === 'happy' ? 1.45 : isNapping ? 3.8 : 3.2) / speed;
-
   const beatActive = Boolean(
     audioBeat?.active &&
       preferences.audio_vibe_sync_enabled !== 0 &&
@@ -307,66 +269,6 @@ export function KitsuCharacter({
       !isCelebrating &&
       dragTrashState === 'none'
   );
-  const beatPulse = beatActive && audioBeat ? audioBeat.beatPulse : 0;
-
-  const squashX: number | number[] = isDragging
-    ? [1]
-    : beatActive
-      ? 1 + beatPulse * 0.045
-      : isCelebrating
-        ? [1, 1.07, 0.95, 1.04, 1]
-        : isHappyHop
-          ? [1, 1.055, 0.96, 1.03, 1]
-          : effectiveMicroAction === 'stretch'
-            ? [1, 0.95, 0.94, 1]
-            : isNapping
-              ? [1.03, 1.05, 1.03]
-              : [1];
-
-  const squashY: number | number[] = isDragging
-    ? [1]
-    : beatActive
-      ? 1 - beatPulse * 0.045
-      : isCelebrating
-        ? [1, 0.93, 1.07, 0.96, 1]
-        : isHappyHop
-          ? [1, 0.94, 1.055, 0.97, 1]
-          : effectiveMicroAction === 'stretch'
-            ? [1, 1.065, 1.08, 1]
-            : isNapping
-              ? [0.95, 0.935, 0.95]
-              : [1];
-
-  const squashDuration =
-    effectiveMicroAction === 'stretch' ? 2.1 / speed : floatDuration;
-
-  const baseHeadTilt = !preferences.head_tilting
-    ? 0
-    : isInterrupted
-      ? 6
-      : isGameThinking
-        ? -8
-        : isGameLosing
-          ? -5
-          : isListening && !isSpeaking && emotion === 'neutral'
-            ? 4
-            : isReading
-              ? -4
-              : isNapping
-                ? 8
-                : effectiveMicroAction === 'head_curious'
-                  ? 8
-                  : emotion === 'thinking'
-                    ? -7
-                    : emotion === 'caring'
-                      ? 5
-                      : emotion === 'shy'
-                        ? -4
-                        : emotion === 'sad'
-                          ? -3
-                          : isHovered
-                            ? 4
-                            : 0;
 
   const hasPointerGaze =
     gazeOffset && (Math.abs(gazeOffset.x) > 0.05 || Math.abs(gazeOffset.y) > 0.05);
@@ -376,25 +278,9 @@ export function KitsuCharacter({
   const cursorExtraTilt = preferences.head_tilting ? curiosityTilt * 0.7 : 0;
   const speakingTilt = isSpeaking ? ((mouthLevel ?? 0.35) - 0.25) * 4.5 : 0;
   const beatHeadTilt = beatActive && preferences.head_tilting && audioBeat ? audioBeat.headBobDeg : 0;
-  const headTilt = baseHeadTilt + gazeTilt + cursorExtraTilt + speakingTilt + beatHeadTilt;
+  const headTilt = rig.head.baseTilt + gazeTilt + cursorExtraTilt + speakingTilt + beatHeadTilt;
 
-  const breathScale = preferences.idle_breathing
-    ? isNapping
-      ? [1, 1.028, 1]
-      : [1, 1.018, 1]
-    : [1];
-  const headBreathY: number | number[] = beatActive && preferences.head_tilting && audioBeat
-    ? audioBeat.headBounceY
-    : isSpeaking
-      ? [0, -1.6, 0.4, -1.2, 0]
-      : isListening
-        ? [0, -1.5, 0]
-        : preferences.idle_breathing
-          ? [0, -1.1, 0]
-          : [0];
-  const shadowScaleX = isDragging ? [0.78] : floatY.length > 1 ? [1, 0.89, 1] : [1];
   const facingSign = isWalking && activityFacing === -1 ? -1 : 1;
-
   const cursorClass = /\bcursor-/.test(className) ? '' : 'cursor-pointer';
 
   return (
@@ -436,18 +322,18 @@ export function KitsuCharacter({
       }}
       onDoubleClick={onInteractDoubleClick}
       onContextMenu={onContextMenu}
-      whileHover={{ scale: 1.04 }}
-      whileTap={{ scale: 0.93 }}
+      whileHover={reducedMotion ? undefined : { scale: 1.04 }}
+      whileTap={reducedMotion ? undefined : { scale: 0.93 }}
       animate={{
-        y: floatY,
+        y: rig.body.floatY,
         rotate: externalTilt,
         scale: isDragging ? 1.06 : 1,
         scaleX: facingSign,
       }}
       transition={{
         y: {
-          duration: floatDuration,
-          repeat: floatY.length > 1 ? Infinity : 0,
+          duration: rig.body.floatDuration,
+          repeat: rig.body.floatY.length > 1 && !reducedMotion ? Infinity : 0,
           ease: 'easeInOut',
         },
         rotate: { type: 'spring', stiffness: 260, damping: 18 },
@@ -455,7 +341,7 @@ export function KitsuCharacter({
         scaleX: { duration: 0.28, ease: 'easeInOut' },
       }}
       role="img"
-      aria-label={`Kitsu fox companion expressing ${emotion}`}
+      aria-label={`Kitsu fox companion expressing ${effectiveEmotion}`}
     >
       <svg
         viewBox="0 0 260 260"
@@ -502,10 +388,10 @@ export function KitsuCharacter({
                   : 'rgba(0,0,0,0.3)'
             }
             style={{ transformOrigin: '0px 0px' }}
-            animate={{ scaleX: shadowScaleX }}
+            animate={{ scaleX: rig.body.shadowScaleX }}
             transition={{
-              duration: floatDuration,
-              repeat: shadowScaleX.length > 1 ? Infinity : 0,
+              duration: rig.body.floatDuration,
+              repeat: rig.body.shadowScaleX.length > 1 && !reducedMotion ? Infinity : 0,
               ease: 'easeInOut',
             }}
           />
@@ -514,42 +400,63 @@ export function KitsuCharacter({
         <g transform={`translate(${HIP_PIVOT.x}, ${HIP_PIVOT.y})`}>
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
-            animate={{ scaleX: squashX, scaleY: squashY }}
+            animate={{ scaleX: rig.body.squashX, scaleY: rig.body.squashY }}
             transition={
-              beatActive
-                ? { duration: 0.09, ease: 'easeOut' }
-                : {
-                    duration: squashDuration,
-                    repeat: Array.isArray(squashX) && squashX.length > 1 ? Infinity : 0,
-                    ease: 'easeInOut',
-                  }
+              reducedMotion
+                ? { duration: 0 }
+                : beatActive
+                  ? { duration: 0.09, ease: 'easeOut' }
+                  : {
+                      duration: rig.body.squashDuration,
+                      repeat:
+                        Array.isArray(rig.body.squashX) && rig.body.squashX.length > 1
+                          ? Infinity
+                          : 0,
+                      ease: 'easeInOut',
+                    }
             }
           >
             <g transform={`translate(${-HIP_PIVOT.x}, ${-HIP_PIVOT.y})`}>
               <KitsuTail
-                emotion={emotion}
+                emotion={effectiveEmotion}
                 enabled={Boolean(preferences.tail_wagging)}
                 speed={speed}
                 tailGradId={tailGradId}
                 microAction={effectiveMicroAction}
                 autonomousActivity={autonomousActivity}
                 audioBeat={beatActive ? audioBeat : null}
+                rigAngles={rig.tail.angles}
+                rigDuration={rig.tail.duration}
+                rigPlushFlex={rig.tail.plushFlex}
+                spiritTailCount={rig.tail.spiritTailCount}
+                spiritTailOpacity={rig.tail.spiritTailOpacity}
+                accentStroke={rig.tail.accentStroke}
+                accentOpacity={rig.tail.accentOpacity}
+                reducedMotion={reducedMotion}
               />
 
               <g transform={`translate(${HIP_PIVOT.x}, ${HIP_PIVOT.y})`}>
                 <motion.g
                   style={{ transformOrigin: '0px 0px' }}
-                  animate={{ scaleY: breathScale }}
+                  animate={{ scaleY: rig.head.breathScaleY }}
                   transition={{
-                    duration: (isNapping ? 3.4 : 2.6) / speed,
-                    repeat: breathScale.length > 1 ? Infinity : 0,
+                    duration: rig.head.breathDuration,
+                    repeat: rig.head.breathScaleY.length > 1 && !reducedMotion ? Infinity : 0,
                     ease: 'easeInOut',
                   }}
                 >
                   <g transform={`translate(${-HIP_PIVOT.x}, ${-HIP_PIVOT.y})`}>
-                    <KitsuBody emotion={emotion} furGradId={furGradId} />
+                    <KitsuBody
+                      emotion={effectiveEmotion}
+                      furGradId={furGradId}
+                      squishY={rig.body.squishY}
+                      squishScaleY={rig.body.squishScaleY}
+                      auraColor={rig.body.auraColor}
+                      auraOpacity={rig.body.auraOpacity}
+                      reducedMotion={reducedMotion}
+                    />
                     <KitsuPaws
-                      emotion={emotion}
+                      emotion={effectiveEmotion}
                       speed={speed}
                       furGradId={furGradId}
                       microAction={effectiveMicroAction}
@@ -557,9 +464,29 @@ export function KitsuCharacter({
                       gameReaction={gameReaction}
                       isPerched={isPerched}
                       dragTrashState={dragTrashState}
+                      pawToCheek={rig.paws.pawToCheek}
+                      chinRest={rig.paws.chinRest}
+                      awaitingWave={rig.paws.awaitingWave}
+                      reducedMotion={reducedMotion}
                     />
-                    <KitsuScarf emotion={emotion} speed={speed} scarfGradId={scarfGradId} />
-                    <KitsuBell emotion={emotion} speed={speed} bellGradId={bellGradId} />
+                    <KitsuScarf
+                      emotion={effectiveEmotion}
+                      speed={speed}
+                      scarfGradId={scarfGradId}
+                      swayAngles={rig.scarfAndBell.scarfSwayAngles}
+                      duration={rig.scarfAndBell.scarfDuration}
+                      reducedMotion={reducedMotion}
+                    />
+                    <KitsuBell
+                      emotion={effectiveEmotion}
+                      speed={speed}
+                      bellGradId={bellGradId}
+                      jingleAngles={rig.scarfAndBell.bellJingleAngles}
+                      duration={rig.scarfAndBell.bellDuration}
+                      bellImpulseActive={rig.scarfAndBell.bellImpulseActive}
+                      bellImpulseKey={bellImpulseKey}
+                      reducedMotion={reducedMotion}
+                    />
                   </g>
                 </motion.g>
               </g>
@@ -568,27 +495,37 @@ export function KitsuCharacter({
                 <motion.g
                   style={{ transformOrigin: '0px 0px' }}
                   animate={{
-                    rotate: isTeasing ? [headTilt - 7, headTilt + 7, headTilt - 7] : headTilt,
-                    y: headBreathY,
+                    rotate:
+                      isTeasing && !reducedMotion
+                        ? [headTilt - 7, headTilt + 7, headTilt - 7]
+                        : headTilt,
+                    y: rig.head.breathY,
                   }}
                   transition={{
-                    rotate: isTeasing
-                      ? { duration: 0.95 / speed, repeat: Infinity, ease: 'easeInOut' }
-                      : beatActive
+                    rotate:
+                      isTeasing && !reducedMotion
+                        ? { duration: 0.95 / speed, repeat: Infinity, ease: 'easeInOut' }
+                        : beatActive
+                          ? { duration: 0.09, ease: 'easeOut' }
+                          : { type: 'spring', stiffness: 210, damping: 16 },
+                    y:
+                      beatActive && preferences.head_tilting
                         ? { duration: 0.09, ease: 'easeOut' }
-                        : { type: 'spring', stiffness: 210, damping: 16 },
-                    y: beatActive && preferences.head_tilting
-                      ? { duration: 0.09, ease: 'easeOut' }
-                      : {
-                          duration: (isNapping ? 3.4 : 2.6) / speed,
-                          repeat: Array.isArray(headBreathY) && headBreathY.length > 1 ? Infinity : 0,
-                          ease: 'easeInOut',
-                        },
+                        : {
+                            duration: rig.head.breathDuration,
+                            repeat:
+                              Array.isArray(rig.head.breathY) &&
+                              rig.head.breathY.length > 1 &&
+                              !reducedMotion
+                                ? Infinity
+                                : 0,
+                            ease: 'easeInOut',
+                          },
                   }}
                 >
                   <g transform={`translate(${-NECK_PIVOT.x}, ${-NECK_PIVOT.y})`}>
                     <KitsuEars
-                      emotion={emotion}
+                      emotion={effectiveEmotion}
                       enabled={Boolean(preferences.ear_movement)}
                       speed={speed}
                       furGradId={furGradId}
@@ -596,21 +533,52 @@ export function KitsuCharacter({
                       isListening={isListening || isCursorCurious}
                       isInterrupted={isInterrupted}
                       audioBeat={beatActive ? audioBeat : null}
+                      leftAngles={rig.ears.leftAngles}
+                      rightAngles={rig.ears.rightAngles}
+                      duration={rig.ears.duration}
+                      asymmetricalPerk={rig.ears.asymmetricalPerk}
+                      reducedMotion={reducedMotion}
                     />
-                    <KitsuHead emotion={emotion} furGradId={furGradId} />
+                    <KitsuHead
+                      emotion={effectiveEmotion}
+                      furGradId={furGradId}
+                      blushOpacity={rig.head.blushOpacity}
+                      blushScale={rig.head.blushScale}
+                      shyLinesOpacity={rig.head.shyLinesOpacity}
+                      angryTintOpacity={rig.head.angryTintOpacity}
+                      rimGlowColor={rig.head.rimGlowColor}
+                      rimGlowOpacity={rig.head.rimGlowOpacity}
+                      reducedMotion={reducedMotion}
+                    />
                     <KitsuEyes
-                      emotion={isNapping ? 'sleepy' : emotion}
+                      emotion={effectiveEmotion}
                       isBlinking={isBlinking}
                       gazeOffset={resolvedGaze}
+                      eyeMode={rig.eyes.mode}
+                      pupilScale={rig.eyes.pupilScale}
+                      eyelidDroop={rig.eyes.eyelidDroop}
+                      baseLookX={rig.eyes.baseLookX}
+                      baseLookY={rig.eyes.baseLookY}
+                      excitedSparkle={rig.eyes.excitedSparkle}
+                      tearShimmer={rig.eyes.tearShimmer}
+                      caringWarmth={rig.eyes.caringWarmth}
+                      reducedMotion={reducedMotion}
                     />
-                    <KitsuEyebrows emotion={isNapping ? 'sleepy' : emotion} />
+                    <KitsuEyebrows
+                      emotion={effectiveEmotion}
+                      leftPath={rig.eyebrows.leftPath}
+                      rightPath={rig.eyebrows.rightPath}
+                      liftY={rig.eyebrows.liftY}
+                      reducedMotion={reducedMotion}
+                    />
                     <KitsuMouth
-                      emotion={isNapping ? 'sleepy' : emotion}
+                      emotion={effectiveEmotion}
                       isSpeaking={isSpeaking}
                       mouthLevel={mouthLevel}
                       isYawning={isYawning}
                       isCatchingFile={dragTrashState === 'hovering'}
                       isEatingSnack={dragTrashState === 'eating'}
+                      reducedMotion={reducedMotion}
                     />
                   </g>
                 </motion.g>
@@ -618,6 +586,43 @@ export function KitsuCharacter({
             </g>
           </motion.g>
         </g>
+
+        {/* Prop: Holographic AI / Tool / Approval Indicator */}
+        {rig.aiOverlay.showHoloOrb && (
+          <motion.g
+            initial={{ opacity: 0, scale: 0.7 }}
+            animate={
+              reducedMotion
+                ? { opacity: 0.95, scale: 1 }
+                : { opacity: [0.8, 1, 0.8], y: [0, -3.5, 0], scale: 1 }
+            }
+            transition={{ duration: 1.4 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
+            style={{ transformOrigin: '198px 142px' }}
+          >
+            <circle
+              cx="198"
+              cy="142"
+              r="11.5"
+              fill="rgba(22, 26, 34, 0.88)"
+              stroke={rig.aiOverlay.badgeColor}
+              strokeWidth="1.9"
+            />
+            {aiActivityState === 'awaiting_approval' ? (
+              <>
+                <rect x="196.4" y="135.5" width="3.2" height="7.5" rx="1.4" fill="#FBBF24" />
+                <circle cx="198" cy="146.5" r="1.7" fill="#FBBF24" />
+              </>
+            ) : (
+              <motion.path
+                d="M 198 135 L 199.9 140.1 L 205 142 L 199.9 143.9 L 198 149 L 196.1 143.9 L 191 142 L 196.1 140.1 Z"
+                fill="#42C98A"
+                animate={reducedMotion ? undefined : { rotate: [0, 180, 360] }}
+                transition={{ duration: 2.8, repeat: Infinity, ease: 'linear' }}
+                style={{ transformOrigin: '198px 142px' }}
+              />
+            )}
+          </motion.g>
+        )}
 
         {/* Prop: Cute Open Storybook during read_book */}
         {isReading && (
@@ -629,7 +634,6 @@ export function KitsuCharacter({
               y: { duration: 2.6 / speed, repeat: Infinity, ease: 'easeInOut' },
             }}
           >
-            {/* Outer Blue Book Cover */}
             <path
               d="M 94 190 Q 109 185 124 191 Q 139 185 154 190 L 152 218 Q 138 214 124 219 Q 110 214 96 218 Z"
               fill="#2563EB"
@@ -637,7 +641,6 @@ export function KitsuCharacter({
               strokeWidth="2"
               strokeLinejoin="round"
             />
-            {/* Cream Open Pages */}
             <path
               d="M 97 192 Q 110 188 124 193 L 124 216 Q 110 212 98 215 Z"
               fill="#FFFDF5"
@@ -650,7 +653,6 @@ export function KitsuCharacter({
               stroke="#CBD5E1"
               strokeWidth="1.2"
             />
-            {/* Subtle Page Text Lines */}
             <path
               d="M 103 198 L 118 197 M 103 203 L 118 202 M 103 208 L 115 207"
               stroke="#94A3B8"
@@ -663,7 +665,6 @@ export function KitsuCharacter({
               strokeWidth="1.4"
               strokeLinecap="round"
             />
-            {/* Tiny Golden Bookmark Ribbon */}
             <path d="M 124 216 L 122 224 L 124 222 L 126 224 Z" fill="#FBBF24" />
           </motion.g>
         )}
@@ -671,7 +672,6 @@ export function KitsuCharacter({
         {/* Prop: Cute Fox Over-Ear Headphones + Floating Notes during listen_music */}
         {isMusic && (
           <g>
-            {/* Headband & Earcups */}
             <motion.g
               animate={{ rotate: [-2.5, 2.5, -2.5], y: [0, -1.5, 0] }}
               transition={{ duration: 0.72 / speed, repeat: Infinity, ease: 'easeInOut' }}
@@ -726,15 +726,11 @@ export function KitsuCharacter({
               y: { duration: 1.8 / speed, repeat: Infinity, ease: 'easeInOut' },
             }}
           >
-            {/* Laptop Lid */}
             <rect x="94" y="182" width="60" height="32" rx="4" fill="#1E293B" stroke="#475569" strokeWidth="2" />
             <rect x="98" y="186" width="52" height="24" rx="2" fill="#0F172A" />
-            {/* Tiny Glowing Code Lines */}
             <path d="M 103 192 L 121 192 M 103 197 L 134 197 M 103 202 L 126 202" stroke="#60A5FA" strokeWidth="2" strokeLinecap="round" />
             <path d="M 126 192 L 143 192 M 131 202 L 145 202" stroke="#42C98A" strokeWidth="2" strokeLinecap="round" />
-            {/* Mini Fox Mark */}
             <circle cx="124" cy="184" r="1.4" fill="#94A3B8" />
-            {/* Keyboard Base */}
             <path d="M 88 214 L 160 214 L 165 220 L 83 220 Z" fill="#334155" stroke="#475569" strokeWidth="1.5" strokeLinejoin="round" />
           </motion.g>
         )}
@@ -828,19 +824,19 @@ export function KitsuCharacter({
           </motion.g>
         )}
 
-        {(emotion === 'excited' || emotion === 'happy' || effectiveMicroAction === 'happy_wag' || isCelebrating || isInvited) && (
+        {(effectiveEmotion === 'excited' || effectiveEmotion === 'happy' || effectiveMicroAction === 'happy_wag' || isCelebrating || isInvited) && (
           <g fill="#FBBF24">
             <motion.path
               d="M 52 70 L 54.5 76.5 L 61 79 L 54.5 81.5 L 52 88 L 49.5 81.5 L 43 79 L 49.5 76.5 Z"
               style={{ transformOrigin: '52px 79px' }}
-              animate={{ opacity: [0.3, 1, 0.3], scale: [0.75, 1.12, 0.75] }}
-              transition={{ duration: 1.35 / speed, repeat: Infinity, ease: 'easeInOut' }}
+              animate={reducedMotion ? { opacity: 0.7 } : { opacity: [0.3, 1, 0.3], scale: [0.75, 1.12, 0.75] }}
+              transition={{ duration: 1.35 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
             />
             <motion.path
               d="M 196 60 L 198 65 L 203 67 L 198 69 L 196 74 L 194 69 L 189 67 L 194 65 Z"
               style={{ transformOrigin: '196px 67px' }}
-              animate={{ opacity: [0.25, 0.95, 0.25], scale: [0.7, 1.15, 0.7] }}
-              transition={{ duration: 1.35 / speed, delay: 0.45, repeat: Infinity, ease: 'easeInOut' }}
+              animate={reducedMotion ? { opacity: 0.7 } : { opacity: [0.25, 0.95, 0.25], scale: [0.7, 1.15, 0.7] }}
+              transition={{ duration: 1.35 / speed, delay: 0.45, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
             />
           </g>
         )}
@@ -901,40 +897,40 @@ export function KitsuCharacter({
           />
         )}
 
-        {(emotion === 'thinking' || isGameThinking) && !isReading && (
+        {(effectiveEmotion === 'thinking' || isGameThinking) && !isReading && (
           <g fill="#5BA2FF">
             <motion.circle
               cx="186"
               cy="64"
               r="3.4"
-              animate={{ opacity: [0.35, 0.95, 0.35], y: [0, -2, 0] }}
-              transition={{ duration: 1.4 / speed, repeat: Infinity, ease: 'easeInOut' }}
+              animate={reducedMotion ? { opacity: 0.8 } : { opacity: [0.35, 0.95, 0.35], y: [0, -2, 0] }}
+              transition={{ duration: 1.4 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
             />
             <motion.circle
               cx="196"
               cy="54"
               r="4.6"
-              animate={{ opacity: [0.35, 0.95, 0.35], y: [0, -2.5, 0] }}
-              transition={{ duration: 1.4 / speed, delay: 0.22, repeat: Infinity, ease: 'easeInOut' }}
+              animate={reducedMotion ? { opacity: 0.8 } : { opacity: [0.35, 0.95, 0.35], y: [0, -2.5, 0] }}
+              transition={{ duration: 1.4 / speed, delay: 0.22, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
             />
             <motion.circle
               cx="208"
               cy="42"
               r="5.8"
-              animate={{ opacity: [0.35, 1, 0.35], y: [0, -3, 0] }}
-              transition={{ duration: 1.4 / speed, delay: 0.44, repeat: Infinity, ease: 'easeInOut' }}
+              animate={reducedMotion ? { opacity: 0.85 } : { opacity: [0.35, 1, 0.35], y: [0, -3, 0] }}
+              transition={{ duration: 1.4 / speed, delay: 0.44, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
             />
           </g>
         )}
 
-        {(emotion === 'sleepy' || isNapping) && (
+        {(effectiveEmotion === 'sleepy' || isNapping) && (
           <g fill="#929DAD" fontFamily="Plus Jakarta Sans, sans-serif" fontWeight="700">
             <motion.text
               x="176"
               y="66"
               fontSize="14"
-              animate={{ y: [0, -7], opacity: [0.25, 0.95, 0.15] }}
-              transition={{ duration: 2.2 / speed, repeat: Infinity, ease: 'easeOut' }}
+              animate={reducedMotion ? { opacity: 0.7 } : { y: [0, -7], opacity: [0.25, 0.95, 0.15] }}
+              transition={{ duration: 2.2 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeOut' }}
             >
               z
             </motion.text>
@@ -942,15 +938,15 @@ export function KitsuCharacter({
               x="188"
               y="54"
               fontSize="18"
-              animate={{ y: [0, -10], opacity: [0.15, 1, 0.1] }}
-              transition={{ duration: 2.2 / speed, delay: 0.55, repeat: Infinity, ease: 'easeOut' }}
+              animate={reducedMotion ? { opacity: 0.85 } : { y: [0, -10], opacity: [0.15, 1, 0.1] }}
+              transition={{ duration: 2.2 / speed, delay: 0.55, repeat: reducedMotion ? 0 : Infinity, ease: 'easeOut' }}
             >
               Z
             </motion.text>
           </g>
         )}
 
-        {emotion === 'angry' && (
+        {effectiveEmotion === 'angry' && (
           <motion.path
             d="M 172 60 L 177 65 L 182 60 M 172 70 L 177 65 L 182 70"
             fill="none"
@@ -958,29 +954,29 @@ export function KitsuCharacter({
             strokeWidth="2.5"
             strokeLinecap="round"
             style={{ transformOrigin: '177px 65px' }}
-            animate={{ scale: [0.92, 1.16, 0.92] }}
-            transition={{ duration: 0.55 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            animate={reducedMotion ? { scale: 1 } : { scale: [0.92, 1.16, 0.92] }}
+            transition={{ duration: 0.55 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
           />
         )}
 
-        {emotion === 'surprised' && (
+        {effectiveEmotion === 'surprised' && (
           <motion.g
             fill="#FBBF24"
-            animate={{ y: [0, -5, 0] }}
-            transition={{ duration: 0.7 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            animate={reducedMotion ? { y: 0 } : { y: [0, -5, 0] }}
+            transition={{ duration: 0.7 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
           >
             <rect x="185" y="42" width="4.2" height="16" rx="2" />
             <circle cx="187.1" cy="64" r="2.5" />
           </motion.g>
         )}
 
-        {emotion === 'caring' && (
+        {effectiveEmotion === 'caring' && (
           <motion.path
             d="M 184 58 C 184 54, 190 54, 190 58 C 190 54, 196 54, 196 58 C 196 64, 190 68, 190 68 C 190 68, 184 64, 184 58 Z"
             fill="#F06D78"
             style={{ transformOrigin: '190px 61px' }}
-            animate={{ y: [0, -8, 0], scale: [0.95, 1.12, 0.95], opacity: [0.75, 1, 0.75] }}
-            transition={{ duration: 1.6 / speed, repeat: Infinity, ease: 'easeInOut' }}
+            animate={reducedMotion ? { opacity: 0.9 } : { y: [0, -8, 0], scale: [0.95, 1.12, 0.95], opacity: [0.75, 1, 0.75] }}
+            transition={{ duration: 1.6 / speed, repeat: reducedMotion ? 0 : Infinity, ease: 'easeInOut' }}
           />
         )}
 
@@ -1042,6 +1038,7 @@ export function KitsuCharacter({
             ))}
           </g>
         )}
+
         {beatActive && audioBeat && audioBeat.beatPulse > 0.35 && !isMusic && (
           <g pointerEvents="none">
             <text

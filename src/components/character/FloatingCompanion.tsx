@@ -154,6 +154,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const bubbleTimerRef = useRef<number | null>(null);
   const burstTimerRef = useRef<number | null>(null);
   const wheelSaveTimerRef = useRef<number | null>(null);
+  const pendingZoneClickTimerRef = useRef<number | null>(null);
+  const windowSittingEnabledRef = useRef((characterPrefs.window_sitting_enabled ?? 1) !== 0);
+  windowSittingEnabledRef.current = (characterPrefs.window_sitting_enabled ?? 1) !== 0;
   const trashAnimTimersRef = useRef<number[]>([]);
   const dragDepthRef = useRef(0);
   const overlayCursorTrackerRef = useRef(createCursorPlayTrackerState());
@@ -228,6 +231,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
       if (burstTimerRef.current) window.clearTimeout(burstTimerRef.current);
       if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
+      if (pendingZoneClickTimerRef.current) window.clearTimeout(pendingZoneClickTimerRef.current);
       for (const timer of trashAnimTimersRef.current) {
         window.clearTimeout(timer);
       }
@@ -598,7 +602,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           window.kitsuDesktop?.saveCompanionPosition?.(finalX, finalY);
         } else {
           const finalPos = posRef.current;
-          if ((characterPrefs.window_sitting_enabled ?? 1) !== 0) {
+          if (windowSittingEnabledRef.current) {
             setOverlayPerched(finalPos.y <= 42);
           } else {
             setOverlayPerched(false);
@@ -664,7 +668,24 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       if (wheelSaveTimerRef.current) window.clearTimeout(wheelSaveTimerRef.current);
       wheelSaveTimerRef.current = window.setTimeout(() => {
         wheelSaveTimerRef.current = null;
-        void updateCharacterPrefs({ floating_size: liveSizeRef.current });
+        if (mode === 'electron-window') {
+          const bounds = window.kitsuDesktop?.getCompanionBounds?.();
+          void updateCharacterPrefs({
+            floating_size: liveSizeRef.current,
+            ...(bounds
+              ? {
+                  floating_x: Math.round(bounds.x),
+                  floating_y: Math.round(bounds.y),
+                }
+              : {}),
+          });
+        } else {
+          void updateCharacterPrefs({
+            floating_size: liveSizeRef.current,
+            floating_x: Math.round(posRef.current.x),
+            floating_y: Math.round(posRef.current.y),
+          });
+        }
       }, 180);
     };
 
@@ -762,28 +783,43 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     notifyUserInteraction();
     if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
 
-    const now = Date.now();
-    clickTimestampsRef.current = clickTimestampsRef.current.filter((t) => now - t < 1300);
-    clickTimestampsRef.current.push(now);
-
-    if (clickTimestampsRef.current.length >= 4) {
-      clickTimestampsRef.current = [];
-      setEmotion('angry', { durationMs: 3200 });
-      showBubble('এই! এত খোঁচা দিচ্ছো কেন? মিষ্টি অভিমান হলো কিন্তু!', 3200);
-      void recordMoodInteraction('poke', { intensity: 3 });
-      return;
+    if (pendingZoneClickTimerRef.current) {
+      window.clearTimeout(pendingZoneClickTimerRef.current);
+      pendingZoneClickTimerRef.current = null;
     }
 
-    const pool = ZONE_REACTIONS[zone];
-    const picked = pool[reactionIndex % pool.length];
-    setReactionIndex((i) => i + 1);
-    setEmotion(picked.emotion, { durationMs: 3200 });
-    triggerBurst(picked.burst);
-    showBubble(picked.line);
-    void recordMoodInteraction(zone === 'cheek' ? 'praise' : 'pet', { applyEmotion: false });
+    pendingZoneClickTimerRef.current = window.setTimeout(() => {
+      pendingZoneClickTimerRef.current = null;
+      if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
+
+      const now = Date.now();
+      clickTimestampsRef.current = clickTimestampsRef.current.filter((t) => now - t < 1300);
+      clickTimestampsRef.current.push(now);
+
+      if (clickTimestampsRef.current.length >= 4) {
+        clickTimestampsRef.current = [];
+        setEmotion('angry', { durationMs: 3200 });
+        showBubble('এই! এত খোঁচা দিচ্ছো কেন? মিষ্টি অভিমান হলো কিন্তু!', 3200);
+        void recordMoodInteraction('poke', { intensity: 3 });
+        return;
+      }
+
+      const pool = ZONE_REACTIONS[zone];
+      const picked = pool[reactionIndex % pool.length];
+      setReactionIndex((i) => i + 1);
+      setEmotion(picked.emotion, { durationMs: 3200 });
+      triggerBurst(picked.burst);
+      showBubble(picked.line);
+      void recordMoodInteraction(zone === 'cheek' ? 'praise' : 'pet', { applyEmotion: false });
+    }, 210);
   };
 
   const handleDoubleClick = () => {
+    if (pendingZoneClickTimerRef.current) {
+      window.clearTimeout(pendingZoneClickTimerRef.current);
+      pendingZoneClickTimerRef.current = null;
+    }
+    clickTimestampsRef.current = [];
     if (draggingRef.current.moved || Date.now() < suppressClickUntilRef.current) return;
     if (mode === 'electron-window') {
       if (window.kitsuDesktop?.openMainChat) {
@@ -885,10 +921,31 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     if (!isDragFileOver) setIsDragFileOver(true);
   };
 
+  const hasVisibleInteractiveCard = !isDragging && hasAnyInteractiveCard;
+
+  useEffect(() => {
+    const clearDragHover = () => {
+      dragDepthRef.current = 0;
+      setIsDragFileOver(false);
+    };
+    window.addEventListener('dragend', clearDragHover);
+    window.addEventListener('blur', clearDragHover);
+    return () => {
+      window.removeEventListener('dragend', clearDragHover);
+      window.removeEventListener('blur', clearDragHover);
+    };
+  }, []);
+
   const handleContainerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
     if (!isDragFileOver) return;
     e.preventDefault();
     e.stopPropagation();
+    const related = e.relatedTarget as Node | null;
+    if (!related || !e.currentTarget.contains(related)) {
+      dragDepthRef.current = 0;
+      setIsDragFileOver(false);
+      return;
+    }
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {
       setIsDragFileOver(false);
@@ -1444,21 +1501,17 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
         )}
 
         {/* Lightweight Transient Speech Bubble */}
-        {!showingScreenCard &&
-          !showingClipboardCard &&
-          !showingTrashCard &&
-          !proactiveCheckIn &&
-          (isDragFileOver || bubbleText) && (
-            <div
-              className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
-                (isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText || '').length > 34
-                  ? 'w-[228px] whitespace-normal text-center leading-snug'
-                  : 'whitespace-nowrap'
-              } ${bubblePlacementClass}`}
-            >
-              {isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText}
-            </div>
-          )}
+        {!hasVisibleInteractiveCard && (isDragFileOver || bubbleText) && (
+          <div
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-lg border border-[#368BFF]/50 bg-[#161A22]/95 px-2.5 py-1 text-[11px] font-medium text-[#E8F0FF] shadow-lg ${
+              (isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText || '').length > 22
+                ? 'w-max max-w-[236px] whitespace-normal text-center leading-snug'
+                : 'max-w-[236px] whitespace-nowrap'
+            } ${bubblePlacementClass}`}
+          >
+            {isDragFileOver ? 'এখানে ছাড়ো—Recycle Bin-এ নেব!' : bubbleText}
+          </div>
+        )}
 
         <KitsuCharacter
           emotion={
@@ -1495,6 +1548,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           isDragging={isDragging}
           particleBurst={particleBurst}
           particleBurstKey={particleBurstKey}
+          bondLevel={companionMood?.bondLevel}
+          moodKind={companionMood?.mood}
+          aiActivityState={isScreenAssisting ? 'tool_running' : 'idle'}
           onInteractZone={handleZoneClick}
           onPetZone={handlePetZone}
           onInteractDoubleClick={handleDoubleClick}

@@ -428,6 +428,7 @@ void app.whenReady().then(async () => {
     const toggleCompanion = (forceShow?: boolean, opts?: { skipPersist?: boolean }) => {
       if (!companionWindow || companionWindow.isDestroyed()) {
         if (forceShow === false) {
+          floatingEnabledPref = false;
           broadcastVisibility(false);
           if (!opts?.skipPersist) {
             patchCharacterPrefs({ floating_enabled: 0 });
@@ -435,6 +436,7 @@ void app.whenReady().then(async () => {
           }
           return;
         }
+        floatingEnabledPref = true;
         spawnCompanionWindow();
         broadcastVisibility(true);
         if (!opts?.skipPersist) {

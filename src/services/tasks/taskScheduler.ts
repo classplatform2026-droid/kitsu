@@ -6,24 +6,55 @@ import {
   listDueScheduledTasks,
   listStickyNotes,
   listTasks,
+  recoverStuckScheduledTasks,
   updateTask,
 } from '../../../database/db.ts';
-import type { TodoTaskItem } from '../../types/kitsu.ts';
+import type { ClientTimeContext, TodoTaskItem } from '../../types/kitsu.ts';
 import { runAIChatStream } from '../ai/providerAdapter.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { tryProcessChatPcCommand } from '../pcControl/bengaliIntentRouter.ts';
 import { buildCurrentDateTimeContext } from '../quickActions/aiQuickActionBridge.ts';
 
+let lastKnownClientTime: Partial<ClientTimeContext> | null = null;
+
+export function setSchedulerClientTimeHint(clientTime?: Partial<ClientTimeContext> | null): void {
+  if (!clientTime || typeof clientTime !== 'object') return;
+  if (typeof clientTime.timeZone === 'string' && clientTime.timeZone.trim()) {
+    lastKnownClientTime = {
+      timeZone: clientTime.timeZone.trim(),
+      utcOffsetMinutes:
+        typeof clientTime.utcOffsetMinutes === 'number' && Number.isFinite(clientTime.utcOffsetMinutes)
+          ? clientTime.utcOffsetMinutes
+          : 0,
+    };
+  }
+}
+
+export function getSchedulerClientTimeHint(): Partial<ClientTimeContext> | null {
+  return lastKnownClientTime;
+}
+
 function formatDueText(dueIso?: string | null): string {
   if (!dueIso) return '';
   const d = new Date(dueIso);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
+  const tz = lastKnownClientTime?.timeZone;
+  try {
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      ...(tz ? { timeZone: tz } : {}),
+    });
+  } catch {
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
 }
 
 export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskItem | null> {
@@ -43,6 +74,17 @@ export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskIt
     if (settings.pc_control?.enabled !== false) {
       const pcResult = await tryProcessChatPcCommand(pcCandidate);
       if (pcResult) {
+        if (pcResult.requiresConfirmation) {
+          const confirmNote = pcResult.confirmPromptBangla || pcResult.bengaliResponse;
+          const updated = updateTask(taskId, {
+            ai_action_status: 'pending_confirmation',
+            ai_result: `Confirmation needed before running PC action: ${confirmNote}`,
+            executed_at: nowIso,
+          });
+          addLog('info', 'tasks', `Scheduled PC task "${task.title}" awaiting confirmation`, confirmNote);
+          return updated;
+        }
+
         const resultText = pcResult.ok
           ? `PC Action executed: ${pcResult.bengaliResponse}`
           : `PC Action note: ${pcResult.error || pcResult.bengaliResponse}`;
@@ -56,7 +98,7 @@ export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskIt
       }
     }
 
-    // 2. Otherwise use active Gemini provider to prepare/execute the requested note/task action
+    // 2. Otherwise use active AI provider to prepare/execute the requested note/task action
     const chain = getOrderedFailoverChain();
     if (chain.length > 0) {
       const candidate = chain[0];
@@ -78,7 +120,7 @@ export async function executeTaskWithKitsuAI(taskId: string): Promise<TodoTaskIt
         .map((n) => `- ${n.content.slice(0, 80)}`)
         .join('\n');
 
-      const dateTimeContext = buildCurrentDateTimeContext();
+      const dateTimeContext = buildCurrentDateTimeContext(lastKnownClientTime);
 
       const prompt = [
         `A scheduled task has triggered for the user right now.`,
@@ -150,6 +192,7 @@ export async function processDueScheduledTasks(): Promise<TodoTaskItem[]> {
   if (dueSweepRunning) return [];
   dueSweepRunning = true;
   try {
+    recoverStuckScheduledTasks();
     const due = listDueScheduledTasks(new Date().toISOString());
     if (due.length === 0) return [];
     const results: TodoTaskItem[] = [];

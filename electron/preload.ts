@@ -13,7 +13,7 @@ const ALLOWED_EMOTIONS = new Set([
   'caring',
 ]);
 
-const ALLOWED_PAGES = new Set(['dashboard', 'chats', 'tools', 'memory', 'character', 'settings']);
+const ALLOWED_PAGES = new Set(['dashboard', 'chats', 'tools', 'mcp', 'memory', 'character', 'settings']);
 
 const NUMERIC_PREF_KEYS = new Set([
   'character_size',
@@ -280,6 +280,47 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
     ipcRenderer.on('kitsu:audio-vibe-updated', listener);
     return () => {
       ipcRenderer.removeListener('kitsu:audio-vibe-updated', listener);
+    };
+  },
+  isMainWindowVisible: () => ipcRenderer.invoke('kitsu:is-main-visible') as Promise<boolean>,
+  syncConversationBusy: (busy: boolean) => {
+    ipcRenderer.send('kitsu:sync-conversation-busy', Boolean(busy));
+  },
+  onConversationBusyUpdate: (callback: (busy: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, busy: boolean) => {
+      callback(Boolean(busy));
+    };
+    ipcRenderer.on('kitsu:conversation-busy-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:conversation-busy-updated', listener);
+    };
+  },
+  syncAutonomousState: (snapshot: unknown) => {
+    if (snapshot && typeof snapshot === 'object') {
+      ipcRenderer.send('kitsu:sync-autonomous-state', snapshot);
+    }
+  },
+  onAutonomousStateUpdate: (callback: (snapshot: Record<string, unknown>) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: Record<string, unknown>) => {
+      if (snapshot && typeof snapshot === 'object') {
+        callback(snapshot);
+      }
+    };
+    ipcRenderer.on('kitsu:autonomous-state-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:autonomous-state-updated', listener);
+    };
+  },
+  syncProactiveCheckIn: (payload: unknown) => {
+    ipcRenderer.send('kitsu:sync-proactive-checkin', payload ?? null);
+  },
+  onProactiveCheckInUpdate: (callback: (payload: Record<string, unknown> | null) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown> | null) => {
+      callback(payload && typeof payload === 'object' ? payload : null);
+    };
+    ipcRenderer.on('kitsu:proactive-checkin-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:proactive-checkin-updated', listener);
     };
   },
   saveCompanionPosition: (x: number, y: number) => {

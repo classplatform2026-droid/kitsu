@@ -252,7 +252,11 @@ export function registerIpcHandlers(params: {
     const mainWin = params.getMainWindow();
     const compWin = params.getCompanionWindow();
 
-    if (typeof prefs.floating_size === 'number' && Number.isFinite(prefs.floating_size)) {
+    if (
+      typeof prefs.floating_size === 'number' &&
+      Number.isFinite(prefs.floating_size) &&
+      Math.round(prefs.floating_size) !== params.getCompanionSize()
+    ) {
       params.resizeCompanion(prefs.floating_size, { persist: false, notifySender: false });
     }
     if (typeof prefs.floating_enabled === 'number') {
@@ -302,6 +306,47 @@ export function registerIpcHandlers(params: {
     }
     if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
       compWin.webContents.send('kitsu:audio-vibe-updated', telemetry);
+    }
+  });
+
+  ipcMain.handle('kitsu:is-main-visible', () => {
+    const mainWin = params.getMainWindow();
+    return Boolean(mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized());
+  });
+
+  ipcMain.on('kitsu:sync-conversation-busy', (event, busy: boolean) => {
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+    const next = Boolean(busy);
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:conversation-busy-updated', next);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:conversation-busy-updated', next);
+    }
+  });
+
+  ipcMain.on('kitsu:sync-autonomous-state', (event, snapshot: Record<string, unknown>) => {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:autonomous-state-updated', snapshot);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:autonomous-state-updated', snapshot);
+    }
+  });
+
+  ipcMain.on('kitsu:sync-proactive-checkin', (event, payload: Record<string, unknown> | null) => {
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+    const safePayload = payload && typeof payload === 'object' ? payload : null;
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:proactive-checkin-updated', safePayload);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:proactive-checkin-updated', safePayload);
     }
   });
 
