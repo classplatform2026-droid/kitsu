@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
+import { KITSU_PALETTES, type KitsuPalette } from '../../services/companion/characterTheme';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 export type IdleMicroAction = 'none' | 'ear_perk' | 'head_curious' | 'happy_wag' | 'stretch';
@@ -11,6 +12,8 @@ interface KitsuTailProps {
   enabled: boolean;
   speed: number;
   tailGradId: string;
+  palette?: KitsuPalette;
+  tipLagDeg?: number;
   microAction?: IdleMicroAction;
   autonomousActivity?: AutonomousActivityId;
   audioBeat?: AudioBeatTelemetry | null;
@@ -27,11 +30,17 @@ interface KitsuTailProps {
 const PIVOT_X = 142;
 const PIVOT_Y = 206;
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
 export function KitsuTail({
   emotion,
   enabled,
   speed,
   tailGradId,
+  palette = KITSU_PALETTES.classic_fox,
+  tipLagDeg = 0,
   microAction = 'none',
   autonomousActivity = 'idle',
   audioBeat = null,
@@ -97,7 +106,19 @@ export function KitsuTail({
         ? [1, 1.06, 0.96, 1.04, 1]
         : [1, 1.035, 0.98, 1]);
 
-  const tailPath =
+  // Continuous seamless cubic Bezier S-curve deformation driven by secondary spring inertia
+  const bend = enabled && !reducedMotion ? clamp(tipLagDeg, -14, 14) : 0;
+  const tipDx = Number((bend * 0.78).toFixed(2));
+  const tipDy = Number((Math.abs(bend) * 0.2).toFixed(2));
+  const midDx = Number((-tipDx * 0.26).toFixed(2));
+
+  const tailPath = `M 124 212 C ${(168 + midDx * 0.6).toFixed(2)} 214, ${(224 + midDx * 0.35 + tipDx * 0.35).toFixed(2)} ${(188 + tipDy * 0.35).toFixed(2)}, ${(228 + tipDx).toFixed(2)} ${(134 + tipDy).toFixed(2)} C ${(231 + tipDx * 1.04).toFixed(2)} ${(96 + tipDy * 0.85).toFixed(2)}, ${(198 + tipDx * 0.92).toFixed(2)} ${(86 + tipDy * 0.72).toFixed(2)}, ${(178 + tipDx * 0.76).toFixed(2)} ${(108 + tipDy * 0.5).toFixed(2)} C ${(164 + midDx * 0.4 + tipDx * 0.24).toFixed(2)} ${(125 + tipDy * 0.18).toFixed(2)}, ${(158 + midDx * 0.45).toFixed(2)} 164, 126 194 Z`;
+
+  const tailShadowPath = `M 129 212 C ${(175 + midDx * 0.6).toFixed(2)} 212, ${(224 + midDx * 0.35 + tipDx * 0.35).toFixed(2)} ${(186 + tipDy * 0.35).toFixed(2)}, ${(228 + tipDx).toFixed(2)} ${(136 + tipDy).toFixed(2)} C ${(219 + tipDx * 0.48).toFixed(2)} ${(164 + tipDy * 0.28).toFixed(2)}, ${(181 + midDx * 0.5).toFixed(2)} 192, 128 198 Z`;
+
+  const tailHighlightPath = `M ${(172 + midDx * 0.3 + tipDx * 0.18).toFixed(2)} 168 C ${(186 + tipDx * 0.45).toFixed(2)} ${(154 + tipDy * 0.28).toFixed(2)}, ${(196 + tipDx * 0.68).toFixed(2)} ${(140 + tipDy * 0.45).toFixed(2)}, ${(202 + tipDx * 0.82).toFixed(2)} ${(126 + tipDy * 0.55).toFixed(2)}`;
+
+  const staticTailPath =
     'M 124 212 C 168 214, 224 188, 228 134 C 231 96, 198 86, 178 108 C 164 124, 158 164, 126 194 Z';
 
   const beatAccentStroke =
@@ -105,7 +126,7 @@ export function KitsuTail({
     (!beatActive || !audioBeat
       ? isTailPlay
         ? '#93C5FD'
-        : '#FFE4CC'
+        : palette.furHighlight
       : audioBeat.vibe === 'match'
         ? '#FBBF24'
         : audioBeat.vibe === 'cinema'
@@ -151,9 +172,12 @@ export function KitsuTail({
                     }
               }
             >
-              <g transform={`translate(${-PIVOT_X}, ${-PIVOT_Y}) scale(0.92)`} style={{ transformOrigin: `${PIVOT_X}px ${PIVOT_Y}px` }}>
+              <g
+                transform={`translate(${-PIVOT_X}, ${-PIVOT_Y}) scale(0.92)`}
+                style={{ transformOrigin: `${PIVOT_X}px ${PIVOT_Y}px` }}
+              >
                 <path
-                  d={tailPath}
+                  d={staticTailPath}
                   fill={`url(#${tailGradId})`}
                   stroke="#FDE68A"
                   strokeWidth="1.5"
@@ -189,8 +213,16 @@ export function KitsuTail({
                   }
                 : enabled
                   ? {
-                      rotate: { duration, repeat: rotateKeyframes.length > 1 ? Infinity : 0, ease: 'easeInOut' },
-                      scaleX: { duration: duration * 1.1, repeat: plushFlex.length > 1 ? Infinity : 0, ease: 'easeInOut' },
+                      rotate: {
+                        duration,
+                        repeat: rotateKeyframes.length > 1 ? Infinity : 0,
+                        ease: 'easeInOut',
+                      },
+                      scaleX: {
+                        duration: duration * 1.1,
+                        repeat: plushFlex.length > 1 ? Infinity : 0,
+                        ease: 'easeInOut',
+                      },
                     }
                   : { duration: 0.25 }
           }
@@ -204,17 +236,17 @@ export function KitsuTail({
 
             <g clipPath={`url(#${clipId})`}>
               <path d={tailPath} fill={`url(#${tailGradId})`} />
+              <path d={tailShadowPath} fill={palette.furShadow} opacity="0.28" />
+              <g
+                transform={`translate(${(tipDx * 0.88).toFixed(2)}, ${(tipDy * 0.72).toFixed(2)}) rotate(${(bend * 0.45).toFixed(2)} 202 114)`}
+              >
+                <path
+                  d="M 174 122 L 188 128 L 194 118 L 204 128 L 214 122 L 222 132 L 236 124 L 234 78 L 170 84 Z"
+                  fill={palette.tailTip}
+                />
+              </g>
               <path
-                d="M 130 212 C 176 212, 225 186, 228 136 C 220 164, 182 192, 128 198 Z"
-                fill="#C85B24"
-                opacity="0.28"
-              />
-              <path
-                d="M 176 122 L 188 128 L 194 118 L 204 128 L 214 122 L 222 132 L 234 124 L 232 82 L 172 88 Z"
-                fill="#FFF8EE"
-              />
-              <path
-                d="M 172 168 C 186 154, 196 140, 202 126"
+                d={tailHighlightPath}
                 fill="none"
                 stroke={beatAccentStroke}
                 strokeWidth="3"
@@ -226,7 +258,7 @@ export function KitsuTail({
             <path
               d={tailPath}
               fill="none"
-              stroke="#B5501E"
+              stroke={palette.outline}
               strokeWidth="2.4"
               strokeLinejoin="round"
             />

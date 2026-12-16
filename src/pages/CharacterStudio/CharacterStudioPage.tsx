@@ -24,8 +24,12 @@ import {
   stepAmbientContextVibe,
   type AudioBeatTelemetry,
 } from '../../services/companion/audioBeatEngine';
+import {
+  KITSU_ACCESSORIES,
+  KITSU_PALETTES,
+} from '../../services/companion/characterTheme';
 import { useKitsu } from '../../store/KitsuContext';
-import type { KitsuEmotion } from '../../types/kitsu';
+import type { KitsuEmotion, KitsuFurVariant } from '../../types/kitsu';
 
 const EMOTIONS: Array<{ id: KitsuEmotion; label: string }> = [
   { id: 'neutral', label: 'Neutral' },
@@ -207,6 +211,8 @@ export function CharacterStudioPage() {
       character_size: 1.0,
       floating_size: 180,
       animation_speed: 1.0,
+      fur_variant: 'classic_fox',
+      accessory: 'none',
       idle_breathing: 1,
       gentle_floating: 1,
       blinking: 1,
@@ -373,6 +379,64 @@ export function CharacterStudioPage() {
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Coat & Accessories */}
+        <section className="p-5 space-y-4">
+          <div className="space-y-2.5">
+            <h2 className="text-xs font-semibold text-[#E8F0FF]">Fur Coat &amp; Scarf Style</h2>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(Object.keys(KITSU_PALETTES) as KitsuFurVariant[]).map((variantKey) => {
+                const palette = KITSU_PALETTES[variantKey];
+                const active = (characterPrefs.fur_variant ?? 'classic_fox') === variantKey;
+                return (
+                  <button
+                    key={variantKey}
+                    type="button"
+                    onClick={() => void updateCharacterPrefs({ fur_variant: variantKey })}
+                    className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                        : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                    title={palette.subtitle}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-white/25 shrink-0"
+                      style={{
+                        background: `linear-gradient(135deg, ${palette.swatchHex} 55%, ${palette.scarfStops[0]} 55%)`,
+                      }}
+                    />
+                    <span className="truncate">{palette.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2.5 border-t border-[#2C3340]/70 pt-3">
+            <h2 className="text-xs font-semibold text-[#E8F0FF]">Accessories</h2>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {KITSU_ACCESSORIES.map((item) => {
+                const active = (characterPrefs.accessory ?? 'none') === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => void updateCharacterPrefs({ accessory: item.id })}
+                    className={`rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap truncate ${
+                      active
+                        ? 'border-[#368BFF] bg-[#223552] text-[#E8F0FF]'
+                        : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                    title={item.hint}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>

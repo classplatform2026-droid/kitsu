@@ -1134,7 +1134,7 @@ export async function startServer(options?: {
 
   app.patch('/api/character', (req, res) => {
     const raw = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const sanitized: Record<string, number> = {};
+    const sanitized: Record<string, number | string> = {};
     const toggleKeys = [
       'idle_breathing',
       'gentle_floating',
@@ -1169,6 +1169,18 @@ export async function startServer(options?: {
     }
     if (typeof raw.floating_y === 'number' && Number.isFinite(raw.floating_y)) {
       sanitized.floating_y = Math.max(-4000, Math.min(8000, Math.round(raw.floating_y)));
+    }
+    if (
+      typeof raw.fur_variant === 'string' &&
+      ['classic_fox', 'arctic_fox', 'sakura_fox', 'midnight_kitsune'].includes(raw.fur_variant)
+    ) {
+      sanitized.fur_variant = raw.fur_variant;
+    }
+    if (
+      typeof raw.accessory === 'string' &&
+      ['none', 'round_glasses', 'coding_visor', 'sakura_clip', 'cozy_beret'].includes(raw.accessory)
+    ) {
+      sanitized.accessory = raw.accessory;
     }
 
     const preferences = updateCharacterPreferences(sanitized);

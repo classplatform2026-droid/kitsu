@@ -419,6 +419,15 @@ export interface TokenUsageSummary {
   }>;
 }
 
+export type KitsuFurVariant = 'classic_fox' | 'arctic_fox' | 'sakura_fox' | 'midnight_kitsune';
+
+export type KitsuAccessoryId =
+  | 'none'
+  | 'round_glasses'
+  | 'coding_visor'
+  | 'sakura_clip'
+  | 'cozy_beret';
+
 export interface CharacterPreferences {
   id: number;
   character_size: number;
@@ -436,6 +445,8 @@ export interface CharacterPreferences {
   window_sitting_enabled: number;
   cursor_play_enabled: number;
   audio_vibe_sync_enabled: number;
+  fur_variant?: KitsuFurVariant;
+  accessory?: KitsuAccessoryId;
   updated_at: string;
 }
 

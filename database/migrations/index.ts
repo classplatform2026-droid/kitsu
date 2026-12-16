@@ -904,4 +904,18 @@ export const migrations: Migration[] = [
       `);
     },
   },
+  {
+    version: 15,
+    name: 'character_look_variants_and_accessories',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(character_preferences)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      if (!colNames.has('fur_variant')) {
+        db.exec("ALTER TABLE character_preferences ADD COLUMN fur_variant TEXT NOT NULL DEFAULT 'classic_fox';");
+      }
+      if (!colNames.has('accessory')) {
+        db.exec("ALTER TABLE character_preferences ADD COLUMN accessory TEXT NOT NULL DEFAULT 'none';");
+      }
+    },
+  },
 ];

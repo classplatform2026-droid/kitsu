@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
+import { KITSU_PALETTES, type KitsuPalette } from '../../services/companion/characterTheme';
 import type { GameReactionState } from '../../services/games/gameTypes';
 import type { KitsuEmotion } from '../../types/kitsu';
 import type { IdleMicroAction } from './KitsuTail';
@@ -10,6 +11,7 @@ interface KitsuPawsProps {
   emotion: KitsuEmotion;
   speed: number;
   furGradId: string;
+  palette?: KitsuPalette;
   microAction?: IdleMicroAction;
   autonomousActivity?: AutonomousActivityId;
   gameReaction?: GameReactionState;
@@ -30,6 +32,7 @@ export function KitsuPaws({
   emotion,
   speed,
   furGradId,
+  palette = KITSU_PALETTES.classic_fox,
   microAction = 'none',
   autonomousActivity = 'idle',
   gameReaction = 'idle',
@@ -217,12 +220,12 @@ export function KitsuPaws({
                 <path
                   d="M 97 221 C 94 233, 94 244, 100 248 C 107 250, 112 241, 111 224 Z"
                   fill={`url(#${furGradId})`}
-                  stroke="#B5501E"
+                  stroke={palette.outline}
                   strokeWidth="2.1"
                   strokeLinejoin="round"
                 />
-                <ellipse cx="101.5" cy="247" rx="7.5" ry="6" fill="#FFF8EE" stroke="#B5501E" strokeWidth="1.9" />
-                <ellipse cx="101.5" cy="247.5" rx="3" ry="2.2" fill="#F8A5A5" opacity="0.7" />
+                <ellipse cx="101.5" cy="247" rx="7.5" ry="6" fill={palette.muzzleCream} stroke={palette.outline} strokeWidth="1.9" />
+                <ellipse cx="101.5" cy="247.5" rx="3" ry="2.2" fill={palette.pawPad} opacity="0.72" />
               </g>
             </motion.g>
           </g>
@@ -245,12 +248,12 @@ export function KitsuPaws({
                 <path
                   d="M 137 224 C 136 241, 141 250, 148 248 C 154 244, 154 233, 151 221 Z"
                   fill={`url(#${furGradId})`}
-                  stroke="#B5501E"
+                  stroke={palette.outline}
                   strokeWidth="2.1"
                   strokeLinejoin="round"
                 />
-                <ellipse cx="146.5" cy="247" rx="7.5" ry="6" fill="#FFF8EE" stroke="#B5501E" strokeWidth="1.9" />
-                <ellipse cx="146.5" cy="247.5" rx="3" ry="2.2" fill="#F8A5A5" opacity="0.7" />
+                <ellipse cx="146.5" cy="247" rx="7.5" ry="6" fill={palette.muzzleCream} stroke={palette.outline} strokeWidth="1.9" />
+                <ellipse cx="146.5" cy="247.5" rx="3" ry="2.2" fill={palette.pawPad} opacity="0.72" />
               </g>
             </motion.g>
           </g>
@@ -269,8 +272,9 @@ export function KitsuPaws({
                 : { duration: 0.25 }
             }
           >
-            <ellipse cx="101" cy="230" rx="13" ry="8.5" fill="#FFF8EE" stroke="#B5501E" strokeWidth="2.2" />
-            <path d="M 96 229 L 96 235 M 101 230 L 101 236 M 106 229 L 106 235" stroke="#B5501E" strokeWidth="1.3" strokeLinecap="round" />
+            <ellipse cx="101" cy="230" rx="13" ry="8.5" fill={palette.muzzleCream} stroke={palette.outline} strokeWidth="2.2" />
+            <ellipse cx="101" cy="227" rx="8" ry="2.5" fill={palette.furHighlight} opacity="0.3" />
+            <path d="M 96 229 L 96 235 M 101 230 L 101 236 M 106 229 L 106 235" stroke={palette.outline} strokeWidth="1.3" strokeLinecap="round" />
           </motion.g>
 
           <motion.g
@@ -285,8 +289,9 @@ export function KitsuPaws({
                 : { duration: 0.25 }
             }
           >
-            <ellipse cx="147" cy="230" rx="13" ry="8.5" fill="#FFF8EE" stroke="#B5501E" strokeWidth="2.2" />
-            <path d="M 142 229 L 142 235 M 147 230 L 147 236 M 152 229 L 152 235" stroke="#B5501E" strokeWidth="1.3" strokeLinecap="round" />
+            <ellipse cx="147" cy="230" rx="13" ry="8.5" fill={palette.muzzleCream} stroke={palette.outline} strokeWidth="2.2" />
+            <ellipse cx="147" cy="227" rx="8" ry="2.5" fill={palette.furHighlight} opacity="0.3" />
+            <path d="M 142 229 L 142 235 M 147 230 L 147 236 M 152 229 L 152 235" stroke={palette.outline} strokeWidth="1.3" strokeLinecap="round" />
           </motion.g>
         </g>
       )}
@@ -306,12 +311,12 @@ export function KitsuPaws({
             <path
               d="M 96 165 C 102 165, 105 171, 103 182 C 100 198, 92 208, 84 204 C 75 198, 79 178, 90 168 C 92 166, 94 165, 96 165 Z"
               fill={`url(#${furGradId})`}
-              stroke="#B5501E"
+              stroke={palette.outline}
               strokeWidth="2.2"
               strokeLinejoin="round"
             />
-            <ellipse cx="87.5" cy="199.5" rx="6.8" ry="6" fill="#FFF8EE" />
-            <ellipse cx="87.5" cy="200.5" rx="2.7" ry="2" fill="#F8A5A5" opacity="0.55" />
+            <ellipse cx="87.5" cy="199.5" rx="6.8" ry="6" fill={palette.muzzleCream} />
+            <ellipse cx="87.5" cy="200.5" rx="2.7" ry="2" fill={palette.pawPad} opacity="0.62" />
           </g>
         </motion.g>
       </g>
@@ -331,12 +336,12 @@ export function KitsuPaws({
             <path
               d="M 152 165 C 146 165, 143 171, 145 182 C 148 198, 156 208, 164 204 C 173 198, 169 178, 158 168 C 156 166, 154 165, 152 165 Z"
               fill={`url(#${furGradId})`}
-              stroke="#B5501E"
+              stroke={palette.outline}
               strokeWidth="2.2"
               strokeLinejoin="round"
             />
-            <ellipse cx="160.5" cy="199.5" rx="6.8" ry="6" fill="#FFF8EE" />
-            <ellipse cx="160.5" cy="200.5" rx="2.7" ry="2" fill="#F8A5A5" opacity="0.55" />
+            <ellipse cx="160.5" cy="199.5" rx="6.8" ry="6" fill={palette.muzzleCream} />
+            <ellipse cx="160.5" cy="200.5" rx="2.7" ry="2" fill={palette.pawPad} opacity="0.62" />
           </g>
         </motion.g>
       </g>

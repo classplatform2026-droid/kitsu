@@ -44,6 +44,9 @@ export interface ResolvedEmotionRig {
   body: {
     floatY: number[];
     floatDuration: number;
+    weightShiftX: number[];
+    leanAngles: number[];
+    weightShiftDuration: number;
     squashX: number | number[];
     squashY: number | number[];
     squashDuration: number;
@@ -259,16 +262,16 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
     isMusic ||
     isGaming;
 
-  // --- Body Choreography & Squash/Stretch ---
+  // --- Body Choreography, Anticipation & Squash/Stretch ---
   let floatY: number[] = [0];
   if (reducedMotion || isDragging) {
     floatY = [0];
   } else if (phase === 'enter' && effectiveEmotion === 'surprised') {
-    floatY = [0, -13 * intensity, 1.5, 0];
+    floatY = [0, 3.2 * intensity, -13 * intensity, 1.5, 0];
   } else if (phase === 'enter' && (effectiveEmotion === 'excited' || effectiveEmotion === 'happy')) {
-    floatY = [0, -12 * intensity, 1, -6 * intensity, 0];
+    floatY = [0, 2.8 * intensity, -12 * intensity, 1, -6 * intensity, 0];
   } else if (isCelebrating) {
-    floatY = [0, -14, 0, -9, 0];
+    floatY = [0, 2.4, -14, 0, -9, 0];
   } else if (isTeasing) {
     floatY = [0, -6, 0];
   } else if (isGameLosing || effectiveEmotion === 'sad') {
@@ -342,6 +345,30 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
   const squashDuration = microAction === 'stretch' ? 2.1 / speed : floatDuration;
   const shadowScaleX = isDragging ? [0.78] : floatY.length > 1 ? [1, 0.89, 1] : [1];
   const isBodySquished = effectiveEmotion === 'sleepy' || effectiveEmotion === 'shy' || effectiveEmotion === 'sad';
+
+  const weightShiftX: number[] =
+    reducedMotion || isDragging || !idleBreathing || isNapping
+      ? [0]
+      : isWalking
+        ? [-2.5, 2.5, -2.5]
+        : isMusic || isCelebrating
+          ? [-3, 3, -3]
+          : [-1.4, 1.4, -1.4];
+
+  const leanAngles: number[] =
+    reducedMotion || isDragging || !headTilting || isNapping
+      ? [0]
+      : isWalking
+        ? [-2.2, 2.2, -2.2]
+        : isMusic || isCelebrating
+          ? [-2.6, 2.6, -2.6]
+          : [-0.9, 0.9, -0.9];
+
+  const weightShiftDuration = isWalking
+    ? 0.54 / speed
+    : isMusic || isCelebrating
+      ? 1.15 / speed
+      : 5.2 / speed;
 
   const auraColor =
     aiActivityState === 'awaiting_approval'
@@ -520,8 +547,9 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
           ? 'wink_left'
           : 'open';
 
+  const curiosityDilation = isHovered || isCursorCurious || isListening ? 0.06 : 0;
   const pupilScale =
-    effectiveEmotion === 'surprised'
+    (effectiveEmotion === 'surprised'
       ? phase === 'enter'
         ? 0.64
         : 0.72
@@ -529,7 +557,7 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
         ? 1.1
         : effectiveEmotion === 'caring'
           ? 1.08
-          : 1.0;
+          : 1.0) + curiosityDilation;
 
   const eyelidDroop =
     effectiveEmotion === 'sleepy'
@@ -691,6 +719,9 @@ export function resolveEmotionAnimationRig(input: EmotionAnimationInput): Resolv
     body: {
       floatY,
       floatDuration,
+      weightShiftX,
+      leanAngles,
+      weightShiftDuration,
       squashX,
       squashY,
       squashDuration,

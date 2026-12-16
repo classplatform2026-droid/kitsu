@@ -7,6 +7,7 @@ interface KitsuBellProps {
   bellGradId: string;
   jingleAngles?: number[];
   duration?: number;
+  springLagDeg?: number;
   bellImpulseActive?: boolean;
   bellImpulseKey?: number;
   reducedMotion?: boolean;
@@ -20,6 +21,7 @@ export function KitsuBell({
   bellGradId,
   jingleAngles,
   duration,
+  springLagDeg = 0,
   bellImpulseActive = false,
   bellImpulseKey = 0,
   reducedMotion = false,
@@ -33,9 +35,10 @@ export function KitsuBell({
         ? [-11, 13, -9, 7, 0]
         : [-2, 2, -2]);
   const dur = duration ?? (jingle ? 0.52 / Math.max(0.3, speed) : 3.2 / Math.max(0.3, speed));
+  const lagRot = reducedMotion ? 0 : springLagDeg;
 
   return (
-    <g transform={`translate(${BELL_PIVOT.x}, ${BELL_PIVOT.y})`}>
+    <g transform={`translate(${BELL_PIVOT.x}, ${BELL_PIVOT.y}) rotate(${lagRot})`}>
       {bellImpulseActive && !reducedMotion && (
         <g key={bellImpulseKey} pointerEvents="none">
           <motion.path

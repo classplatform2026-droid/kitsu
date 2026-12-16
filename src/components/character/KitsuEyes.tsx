@@ -1,10 +1,12 @@
 import { useId } from 'react';
 import { motion } from 'motion/react';
+import { KITSU_PALETTES, type KitsuPalette } from '../../services/companion/characterTheme';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 interface KitsuEyesProps {
   emotion: KitsuEmotion;
   isBlinking: boolean;
+  blinkSquash?: number;
   gazeOffset?: { x: number; y: number };
   eyeMode?: 'open' | 'happy_arc' | 'sleepy_closed' | 'wink_left';
   pupilScale?: number;
@@ -14,6 +16,7 @@ interface KitsuEyesProps {
   excitedSparkle?: boolean;
   tearShimmer?: boolean;
   caringWarmth?: boolean;
+  palette?: KitsuPalette;
   reducedMotion?: boolean;
 }
 
@@ -59,6 +62,7 @@ function ClosedEyeArc({ cx, isLeft, happy }: { cx: number; isLeft: boolean; happ
 export function KitsuEyes({
   emotion,
   isBlinking,
+  blinkSquash = 0,
   gazeOffset,
   eyeMode,
   pupilScale: propPupilScale,
@@ -68,13 +72,14 @@ export function KitsuEyes({
   excitedSparkle,
   tearShimmer,
   caringWarmth,
+  palette = KITSU_PALETTES.classic_fox,
   reducedMotion = false,
 }: KitsuEyesProps) {
   const uid = useId();
-  const irisGradId = `${uid}-amber-iris`;
+  const irisGradId = `${uid}-iris-grad`;
 
   const resolvedMode =
-    isBlinking
+    isBlinking || blinkSquash >= 0.9
       ? 'sleepy_closed'
       : eyeMode ??
         (emotion === 'sleepy'
@@ -131,21 +136,23 @@ export function KitsuEyes({
     propPupilScale ?? (emotion === 'surprised' ? 0.72 : emotion === 'excited' ? 1.08 : 1.0);
   const baseLookX = propBaseLookX ?? (emotion === 'thinking' ? 2.8 : emotion === 'shy' ? -2 : 0);
   const baseLookY = propBaseLookY ?? (emotion === 'thinking' ? -2 : emotion === 'sad' ? 1.5 : 0);
-  const lookOffsetX = Math.max(-3.6, Math.min(3.6, baseLookX + (gazeOffset?.x ?? 0)));
-  const lookOffsetY = Math.max(-3.0, Math.min(3.0, baseLookY + (gazeOffset?.y ?? 0)));
+  const lookOffsetX = Math.max(-3.8, Math.min(3.8, baseLookX + (gazeOffset?.x ?? 0)));
+  const lookOffsetY = Math.max(-3.1, Math.min(3.1, baseLookY + (gazeOffset?.y ?? 0)));
 
   const showExcitedSparkle = excitedSparkle ?? emotion === 'excited';
   const showTearShimmer = tearShimmer ?? emotion === 'sad';
-  const lidDropY = Math.round(eyelidDroop * 6.5);
+  const effectiveDroop = Math.min(0.92, eyelidDroop + blinkSquash * 0.75);
+  const lidDropY = Math.round(effectiveDroop * 14);
+  const eyeScaleY = blinkSquash > 0 ? Math.max(0.32, 1 - blinkSquash * 0.65) : 1;
 
   return (
     <g>
       <defs>
         <linearGradient id={irisGradId} x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#7C2D12" />
-          <stop offset="35%" stopColor="#D97706" />
-          <stop offset="75%" stopColor="#F59E0B" />
-          <stop offset="100%" stopColor="#FDE68A" />
+          <stop offset="0%" stopColor={palette.irisStops[0]} />
+          <stop offset="35%" stopColor={palette.irisStops[1]} />
+          <stop offset="75%" stopColor={palette.irisStops[2]} />
+          <stop offset="100%" stopColor={palette.irisStops[3]} />
         </linearGradient>
       </defs>
 
@@ -158,7 +165,10 @@ export function KitsuEyes({
         }
 
         return (
-          <g key={cx}>
+          <g
+            key={cx}
+            transform={`translate(${cx}, 112) scale(1, ${eyeScaleY.toFixed(3)}) translate(${-cx}, -112)`}
+          >
             <defs>
               <clipPath id={clipId}>
                 <ellipse cx={cx} cy={112} rx="12.5" ry="14" />
@@ -168,12 +178,15 @@ export function KitsuEyes({
             <ellipse cx={cx} cy={112} rx="12.5" ry="14" fill="#FFFDF9" />
 
             <g clipPath={`url(#${clipId})`}>
+              {/* Soft sclera upper ambient shadow */}
+              <path
+                d={`M ${cx - 13} 97 L ${cx + 13} 97 L ${cx + 13} 105 Q ${cx} 101 ${cx - 13} 105 Z`}
+                fill="#E2E8F0"
+                opacity="0.45"
+              />
+
               <motion.g
-                animate={
-                  reducedMotion
-                    ? { x: lookOffsetX, y: lookOffsetY, scale: pupilScale }
-                    : { x: lookOffsetX, y: lookOffsetY, scale: pupilScale }
-                }
+                animate={{ x: lookOffsetX, y: lookOffsetY, scale: pupilScale }}
                 transition={
                   reducedMotion
                     ? { duration: 0 }
@@ -189,13 +202,18 @@ export function KitsuEyes({
                   fill={`url(#${irisGradId})`}
                 />
 
+                {/* Upper iris shadow depth + luminous bottom crescent */}
                 <path
-                  d={`M ${cx - 6} 118 Q ${cx} 123 ${cx + 6} 118`}
+                  d={`M ${cx - 10} 104 Q ${cx} 100 ${cx + 10} 104 L ${cx + 10} 108 Q ${cx} 105 ${cx - 10} 108 Z`}
+                  fill="rgba(0,0,0,0.22)"
+                />
+                <path
+                  d={`M ${cx - 6.5} 118 Q ${cx} 123.5 ${cx + 6.5} 118`}
                   fill="none"
-                  stroke="#FEF3C7"
-                  strokeWidth="2.2"
+                  stroke={palette.irisRimGlow}
+                  strokeWidth="2.4"
                   strokeLinecap="round"
-                  opacity="0.85"
+                  opacity="0.9"
                 />
 
                 <ellipse
@@ -203,7 +221,7 @@ export function KitsuEyes({
                   cy={112.5}
                   rx="4.8"
                   ry="5.8"
-                  fill="#24130B"
+                  fill="#1C100B"
                 />
 
                 <motion.ellipse
@@ -217,15 +235,16 @@ export function KitsuEyes({
                   transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
                 />
                 <circle cx={cx + 3.8} cy={117} r="1.7" fill="#FFFBEB" />
+                <circle cx={cx + 4.4} cy={106.2} r="1.0" fill="#FFFFFF" opacity="0.72" />
               </motion.g>
 
-              {/* Soft upper eyelid shadow + expression lid droop */}
+              {/* Soft upper eyelid shadow + eased blink/droop curtain */}
               <motion.path
-                d={`M ${cx - 14} 95 L ${cx + 14} 95 L ${cx + 14} 104 Q ${cx} 101 ${cx - 14} 104 Z`}
-                fill="#E5D5C5"
-                opacity="0.72"
+                d={`M ${cx - 14} 84 L ${cx + 14} 84 L ${cx + 14} 103 Q ${cx} 100 ${cx - 14} 103 Z`}
+                fill={palette.muzzleShadow}
+                opacity="0.82"
                 animate={{ y: lidDropY }}
-                transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
+                transition={reducedMotion ? { duration: 0 } : { duration: 0.14, ease: 'easeOut' }}
               />
 
               {showExcitedSparkle && (
@@ -271,7 +290,7 @@ export function KitsuEyes({
               strokeWidth="3.2"
               strokeLinecap="round"
               animate={{ y: lidDropY * 0.45 }}
-              transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
+              transition={reducedMotion ? { duration: 0 } : { duration: 0.14, ease: 'easeOut' }}
             />
             <motion.path
               d={isLeft ? `M ${cx - 13} 105 L ${cx - 16.5} 102` : `M ${cx + 13} 105 L ${cx + 16.5} 102`}
@@ -280,7 +299,7 @@ export function KitsuEyes({
               strokeWidth="2.1"
               strokeLinecap="round"
               animate={{ y: lidDropY * 0.45 }}
-              transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
+              transition={reducedMotion ? { duration: 0 } : { duration: 0.14, ease: 'easeOut' }}
             />
           </g>
         );

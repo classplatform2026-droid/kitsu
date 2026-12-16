@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { motion } from 'motion/react';
+import { resolveKitsuPalette } from '../../services/companion/characterTheme';
+import { compute25DHeadParallax } from '../../services/companion/naturalMotionPhysics';
 import type { AutonomousActivityId } from '../../services/activity/autonomousActivityScheduler';
 import type { AudioBeatTelemetry } from '../../services/companion/audioBeatEngine';
 import type { AiActivityVisualState } from '../../services/companion/emotionAnimationEngine';
@@ -16,6 +18,7 @@ import { KitsuHead } from './KitsuHead';
 import { KitsuEyes } from './KitsuEyes';
 import { KitsuEyebrows } from './KitsuEyebrows';
 import { KitsuMouth } from './KitsuMouth';
+import { KitsuAccessories } from './KitsuAccessories';
 
 export type KitsuPetZone = 'head' | 'cheek' | 'paws';
 export type KitsuParticleBurst = 'none' | 'hearts' | 'sparkles' | 'notes';
@@ -224,7 +227,15 @@ export function KitsuCharacter({
                       ? 'ear_perk'
                       : idleAction;
 
-  const { rig, isBlinking, bellImpulseKey, reducedMotion } = useEmotionChoreography({
+  const {
+    rig,
+    isBlinking,
+    blinkSquash,
+    bellImpulseKey,
+    reducedMotion,
+    saccadeOffset,
+    secondaryPhysics,
+  } = useEmotionChoreography({
     emotion,
     preferences,
     intensity: emotionIntensity,
@@ -247,6 +258,9 @@ export function KitsuCharacter({
     aiActivityState,
     particleBurstKey,
   });
+
+  const palette = resolveKitsuPalette(preferences.fur_variant);
+  const accessory = preferences.accessory ?? 'none';
 
   const speed = rig.speed;
   const effectiveEmotion = rig.effectiveEmotion;
@@ -273,12 +287,24 @@ export function KitsuCharacter({
   const hasPointerGaze =
     gazeOffset && (Math.abs(gazeOffset.x) > 0.05 || Math.abs(gazeOffset.y) > 0.05);
   const resolvedGaze = hasPointerGaze ? gazeOffset : activityGaze;
+  const eyeGaze = {
+    x: Number((resolvedGaze.x + saccadeOffset.x).toFixed(2)),
+    y: Number((resolvedGaze.y + saccadeOffset.y).toFixed(2)),
+  };
 
   const gazeTilt = resolvedGaze ? resolvedGaze.x * 1.15 : 0;
   const cursorExtraTilt = preferences.head_tilting ? curiosityTilt * 0.7 : 0;
   const speakingTilt = isSpeaking ? ((mouthLevel ?? 0.35) - 0.25) * 4.5 : 0;
   const beatHeadTilt = beatActive && preferences.head_tilting && audioBeat ? audioBeat.headBobDeg : 0;
   const headTilt = rig.head.baseTilt + gazeTilt + cursorExtraTilt + speakingTilt + beatHeadTilt;
+
+  const parallax = compute25DHeadParallax({
+    gazeX: eyeGaze.x,
+    gazeY: eyeGaze.y,
+    headTiltDeg: headTilt,
+    enabled: Boolean(preferences.head_tilting),
+    reducedMotion,
+  });
 
   const facingSign = isWalking && activityFacing === -1 ? -1 : 1;
   const cursorClass = /\bcursor-/.test(className) ? '' : 'cursor-pointer';
@@ -349,18 +375,18 @@ export function KitsuCharacter({
       >
         <defs>
           <linearGradient id={furGradId} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#FFA564" />
-            <stop offset="65%" stopColor="#F58642" />
-            <stop offset="100%" stopColor="#DE6A2A" />
+            <stop offset="0%" stopColor={palette.furStops[0]} />
+            <stop offset="65%" stopColor={palette.furStops[1]} />
+            <stop offset="100%" stopColor={palette.furStops[2]} />
           </linearGradient>
           <linearGradient id={tailGradId} x1="0%" y1="100%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#DE6A2A" />
-            <stop offset="65%" stopColor="#FFA564" />
-            <stop offset="100%" stopColor="#FFF8EE" />
+            <stop offset="0%" stopColor={palette.furStops[2]} />
+            <stop offset="65%" stopColor={palette.furStops[0]} />
+            <stop offset="100%" stopColor={palette.tailTip} />
           </linearGradient>
           <linearGradient id={scarfGradId} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#EF4E56" />
-            <stop offset="100%" stopColor="#B92B33" />
+            <stop offset="0%" stopColor={palette.scarfStops[0]} />
+            <stop offset="100%" stopColor={palette.scarfStops[1]} />
           </linearGradient>
           <radialGradient id={bellGradId} cx="35%" cy="30%" r="70%">
             <stop offset="0%" stopColor="#FEF08A" />
@@ -400,40 +426,69 @@ export function KitsuCharacter({
         <g transform={`translate(${HIP_PIVOT.x}, ${HIP_PIVOT.y})`}>
           <motion.g
             style={{ transformOrigin: '0px 0px' }}
-            animate={{ scaleX: rig.body.squashX, scaleY: rig.body.squashY }}
+            animate={{
+              scaleX: rig.body.squashX,
+              scaleY: rig.body.squashY,
+              x: reducedMotion ? 0 : rig.body.weightShiftX,
+              rotate: reducedMotion ? 0 : rig.body.leanAngles,
+            }}
             transition={
               reducedMotion
                 ? { duration: 0 }
                 : beatActive
                   ? { duration: 0.09, ease: 'easeOut' }
                   : {
-                      duration: rig.body.squashDuration,
-                      repeat:
-                        Array.isArray(rig.body.squashX) && rig.body.squashX.length > 1
-                          ? Infinity
-                          : 0,
-                      ease: 'easeInOut',
+                      scaleX: {
+                        duration: rig.body.squashDuration,
+                        repeat:
+                          Array.isArray(rig.body.squashX) && rig.body.squashX.length > 1
+                            ? Infinity
+                            : 0,
+                        ease: 'easeInOut',
+                      },
+                      scaleY: {
+                        duration: rig.body.squashDuration,
+                        repeat:
+                          Array.isArray(rig.body.squashY) && rig.body.squashY.length > 1
+                            ? Infinity
+                            : 0,
+                        ease: 'easeInOut',
+                      },
+                      x: {
+                        duration: rig.body.weightShiftDuration,
+                        repeat: rig.body.weightShiftX.length > 1 ? Infinity : 0,
+                        ease: 'easeInOut',
+                      },
+                      rotate: {
+                        duration: rig.body.weightShiftDuration,
+                        repeat: rig.body.leanAngles.length > 1 ? Infinity : 0,
+                        ease: 'easeInOut',
+                      },
                     }
             }
           >
             <g transform={`translate(${-HIP_PIVOT.x}, ${-HIP_PIVOT.y})`}>
-              <KitsuTail
-                emotion={effectiveEmotion}
-                enabled={Boolean(preferences.tail_wagging)}
-                speed={speed}
-                tailGradId={tailGradId}
-                microAction={effectiveMicroAction}
-                autonomousActivity={autonomousActivity}
-                audioBeat={beatActive ? audioBeat : null}
-                rigAngles={rig.tail.angles}
-                rigDuration={rig.tail.duration}
-                rigPlushFlex={rig.tail.plushFlex}
-                spiritTailCount={rig.tail.spiritTailCount}
-                spiritTailOpacity={rig.tail.spiritTailOpacity}
-                accentStroke={rig.tail.accentStroke}
-                accentOpacity={rig.tail.accentOpacity}
-                reducedMotion={reducedMotion}
-              />
+              <g transform={`translate(${parallax.tailCounterX}, 0)`}>
+                <KitsuTail
+                  emotion={effectiveEmotion}
+                  enabled={Boolean(preferences.tail_wagging)}
+                  speed={speed}
+                  tailGradId={tailGradId}
+                  palette={palette}
+                  tipLagDeg={secondaryPhysics.tailTipLagDeg}
+                  microAction={effectiveMicroAction}
+                  autonomousActivity={autonomousActivity}
+                  audioBeat={beatActive ? audioBeat : null}
+                  rigAngles={rig.tail.angles}
+                  rigDuration={rig.tail.duration}
+                  rigPlushFlex={rig.tail.plushFlex}
+                  spiritTailCount={rig.tail.spiritTailCount}
+                  spiritTailOpacity={rig.tail.spiritTailOpacity}
+                  accentStroke={rig.tail.accentStroke}
+                  accentOpacity={rig.tail.accentOpacity}
+                  reducedMotion={reducedMotion}
+                />
+              </g>
 
               <g transform={`translate(${HIP_PIVOT.x}, ${HIP_PIVOT.y})`}>
                 <motion.g
@@ -449,6 +504,7 @@ export function KitsuCharacter({
                     <KitsuBody
                       emotion={effectiveEmotion}
                       furGradId={furGradId}
+                      palette={palette}
                       squishY={rig.body.squishY}
                       squishScaleY={rig.body.squishScaleY}
                       auraColor={rig.body.auraColor}
@@ -459,6 +515,7 @@ export function KitsuCharacter({
                       emotion={effectiveEmotion}
                       speed={speed}
                       furGradId={furGradId}
+                      palette={palette}
                       microAction={effectiveMicroAction}
                       autonomousActivity={autonomousActivity}
                       gameReaction={gameReaction}
@@ -473,8 +530,10 @@ export function KitsuCharacter({
                       emotion={effectiveEmotion}
                       speed={speed}
                       scarfGradId={scarfGradId}
+                      palette={palette}
                       swayAngles={rig.scarfAndBell.scarfSwayAngles}
                       duration={rig.scarfAndBell.scarfDuration}
+                      springLagDeg={secondaryPhysics.scarfLagDeg}
                       reducedMotion={reducedMotion}
                     />
                     <KitsuBell
@@ -483,6 +542,7 @@ export function KitsuCharacter({
                       bellGradId={bellGradId}
                       jingleAngles={rig.scarfAndBell.bellJingleAngles}
                       duration={rig.scarfAndBell.bellDuration}
+                      springLagDeg={secondaryPhysics.bellLagDeg}
                       bellImpulseActive={rig.scarfAndBell.bellImpulseActive}
                       bellImpulseKey={bellImpulseKey}
                       reducedMotion={reducedMotion}
@@ -524,62 +584,92 @@ export function KitsuCharacter({
                   }}
                 >
                   <g transform={`translate(${-NECK_PIVOT.x}, ${-NECK_PIVOT.y})`}>
-                    <KitsuEars
-                      emotion={effectiveEmotion}
-                      enabled={Boolean(preferences.ear_movement)}
-                      speed={speed}
-                      furGradId={furGradId}
-                      microAction={effectiveMicroAction}
-                      isListening={isListening || isCursorCurious}
-                      isInterrupted={isInterrupted}
-                      audioBeat={beatActive ? audioBeat : null}
-                      leftAngles={rig.ears.leftAngles}
-                      rightAngles={rig.ears.rightAngles}
-                      duration={rig.ears.duration}
-                      asymmetricalPerk={rig.ears.asymmetricalPerk}
-                      reducedMotion={reducedMotion}
-                    />
-                    <KitsuHead
-                      emotion={effectiveEmotion}
-                      furGradId={furGradId}
-                      blushOpacity={rig.head.blushOpacity}
-                      blushScale={rig.head.blushScale}
-                      shyLinesOpacity={rig.head.shyLinesOpacity}
-                      angryTintOpacity={rig.head.angryTintOpacity}
-                      rimGlowColor={rig.head.rimGlowColor}
-                      rimGlowOpacity={rig.head.rimGlowOpacity}
-                      reducedMotion={reducedMotion}
-                    />
-                    <KitsuEyes
-                      emotion={effectiveEmotion}
-                      isBlinking={isBlinking}
-                      gazeOffset={resolvedGaze}
-                      eyeMode={rig.eyes.mode}
-                      pupilScale={rig.eyes.pupilScale}
-                      eyelidDroop={rig.eyes.eyelidDroop}
-                      baseLookX={rig.eyes.baseLookX}
-                      baseLookY={rig.eyes.baseLookY}
-                      excitedSparkle={rig.eyes.excitedSparkle}
-                      tearShimmer={rig.eyes.tearShimmer}
-                      caringWarmth={rig.eyes.caringWarmth}
-                      reducedMotion={reducedMotion}
-                    />
-                    <KitsuEyebrows
-                      emotion={effectiveEmotion}
-                      leftPath={rig.eyebrows.leftPath}
-                      rightPath={rig.eyebrows.rightPath}
-                      liftY={rig.eyebrows.liftY}
-                      reducedMotion={reducedMotion}
-                    />
-                    <KitsuMouth
-                      emotion={effectiveEmotion}
-                      isSpeaking={isSpeaking}
-                      mouthLevel={mouthLevel}
-                      isYawning={isYawning}
-                      isCatchingFile={dragTrashState === 'hovering'}
-                      isEatingSnack={dragTrashState === 'eating'}
-                      reducedMotion={reducedMotion}
-                    />
+                    {/* Back depth layer: Ears counter-shift slightly with 2.5D head parallax */}
+                    <g transform={`translate(${parallax.earsX}, ${parallax.earsY})`}>
+                      <KitsuEars
+                        emotion={effectiveEmotion}
+                        enabled={Boolean(preferences.ear_movement)}
+                        speed={speed}
+                        furGradId={furGradId}
+                        palette={palette}
+                        tipLagDeg={secondaryPhysics.earTipLagDeg}
+                        microAction={effectiveMicroAction}
+                        isListening={isListening || isCursorCurious}
+                        isInterrupted={isInterrupted}
+                        audioBeat={beatActive ? audioBeat : null}
+                        leftAngles={rig.ears.leftAngles}
+                        rightAngles={rig.ears.rightAngles}
+                        duration={rig.ears.duration}
+                        asymmetricalPerk={rig.ears.asymmetricalPerk}
+                        reducedMotion={reducedMotion}
+                      />
+                    </g>
+
+                    {/* Mid depth layer: Head silhouette, crown highlight & head accessories */}
+                    <g transform={`translate(${parallax.headX}, ${parallax.headY})`}>
+                      <KitsuHead
+                        emotion={effectiveEmotion}
+                        furGradId={furGradId}
+                        palette={palette}
+                        accessory={accessory}
+                        blushOpacity={rig.head.blushOpacity}
+                        blushScale={rig.head.blushScale}
+                        shyLinesOpacity={rig.head.shyLinesOpacity}
+                        angryTintOpacity={rig.head.angryTintOpacity}
+                        rimGlowColor={rig.head.rimGlowColor}
+                        rimGlowOpacity={rig.head.rimGlowOpacity}
+                        faceParallax={{
+                          x: parallax.faceX - parallax.headX,
+                          y: parallax.faceY - parallax.headY,
+                          scaleX: parallax.faceScaleX,
+                        }}
+                        reducedMotion={reducedMotion}
+                      />
+                    </g>
+
+                    {/* Front depth layer: Inner face (eyes, brows, nose/mouth, face eyewear) */}
+                    <g
+                      transform={`translate(${124 + parallax.faceX}, ${116 + parallax.faceY}) scale(${parallax.faceScaleX}, 1) translate(-124, -116)`}
+                    >
+                      <KitsuEyes
+                        emotion={effectiveEmotion}
+                        isBlinking={isBlinking}
+                        blinkSquash={blinkSquash}
+                        gazeOffset={eyeGaze}
+                        eyeMode={rig.eyes.mode}
+                        pupilScale={rig.eyes.pupilScale}
+                        eyelidDroop={rig.eyes.eyelidDroop}
+                        baseLookX={rig.eyes.baseLookX}
+                        baseLookY={rig.eyes.baseLookY}
+                        excitedSparkle={rig.eyes.excitedSparkle}
+                        tearShimmer={rig.eyes.tearShimmer}
+                        caringWarmth={rig.eyes.caringWarmth}
+                        palette={palette}
+                        reducedMotion={reducedMotion}
+                      />
+                      <KitsuEyebrows
+                        emotion={effectiveEmotion}
+                        leftPath={rig.eyebrows.leftPath}
+                        rightPath={rig.eyebrows.rightPath}
+                        liftY={rig.eyebrows.liftY}
+                        palette={palette}
+                        reducedMotion={reducedMotion}
+                      />
+                      <KitsuMouth
+                        emotion={effectiveEmotion}
+                        isSpeaking={isSpeaking}
+                        mouthLevel={mouthLevel}
+                        isYawning={isYawning}
+                        isCatchingFile={dragTrashState === 'hovering'}
+                        isEatingSnack={dragTrashState === 'eating'}
+                        reducedMotion={reducedMotion}
+                      />
+                      <KitsuAccessories
+                        accessory={accessory}
+                        layer="face"
+                        reducedMotion={reducedMotion}
+                      />
+                    </g>
                   </g>
                 </motion.g>
               </g>

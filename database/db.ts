@@ -1488,6 +1488,8 @@ export function getCharacterPreferences(): CharacterPreferences {
     window_sitting_enabled: row.window_sitting_enabled ?? 1,
     cursor_play_enabled: row.cursor_play_enabled ?? 1,
     audio_vibe_sync_enabled: row.audio_vibe_sync_enabled ?? 1,
+    fur_variant: row.fur_variant ?? 'classic_fox',
+    accessory: row.accessory ?? 'none',
   };
 }
 
@@ -1501,7 +1503,8 @@ export function updateCharacterPreferences(updates: Partial<CharacterPreferences
         idle_breathing = ?, gentle_floating = ?, blinking = ?,
         tail_wagging = ?, ear_movement = ?, head_tilting = ?,
         floating_enabled = ?, floating_x = ?, floating_y = ?,
-        window_sitting_enabled = ?, cursor_play_enabled = ?, audio_vibe_sync_enabled = ?, updated_at = ?
+        window_sitting_enabled = ?, cursor_play_enabled = ?, audio_vibe_sync_enabled = ?,
+        fur_variant = ?, accessory = ?, updated_at = ?
     WHERE id = 1
   `).run(
     updates.character_size ?? curr.character_size,
@@ -1519,6 +1522,8 @@ export function updateCharacterPreferences(updates: Partial<CharacterPreferences
     updates.window_sitting_enabled ?? curr.window_sitting_enabled ?? 1,
     updates.cursor_play_enabled ?? curr.cursor_play_enabled ?? 1,
     updates.audio_vibe_sync_enabled ?? curr.audio_vibe_sync_enabled ?? 1,
+    updates.fur_variant ?? curr.fur_variant ?? 'classic_fox',
+    updates.accessory ?? curr.accessory ?? 'none',
     now
   );
   return getCharacterPreferences();

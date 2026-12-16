@@ -1,4 +1,5 @@
 import { motion } from 'motion/react';
+import { resolveSpeakViseme } from '../../services/companion/naturalMotionPhysics';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 interface KitsuMouthProps {
@@ -23,18 +24,18 @@ export function KitsuMouth({
   reducedMotion = false,
 }: KitsuMouthProps) {
   const hasLiveAudio = typeof mouthLevel === 'number' && mouthLevel > 0.015;
-  const openY = hasLiveAudio ? 0.45 + Math.min(1, mouthLevel) * 1.08 : undefined;
-  const openX = hasLiveAudio ? 1.06 - Math.min(1, mouthLevel) * 0.16 : undefined;
+  const viseme = resolveSpeakViseme(Boolean(isSpeaking), mouthLevel, Date.now());
   const happyMouthTint =
     emotion === 'sad' || emotion === 'angry' ? '#9F1239' : '#7F1D1D';
 
   return (
     <g>
+      {/* Cute nose with soft highlight */}
       <path
         d="M 120.5 123.5 C 122.5 122, 125.5 122, 127.5 123.5 C 127.5 126, 125 128, 124 128 C 123 128, 120.5 126, 120.5 123.5 Z"
         fill="#2E1A12"
       />
-      <circle cx="122.8" cy="123.8" r="0.9" fill="#FFF8EE" opacity="0.8" />
+      <circle cx="122.8" cy="123.8" r="0.95" fill="#FFF8EE" opacity="0.85" />
 
       {isEatingSnack ? (
         <g transform={`translate(${MOUTH_CENTER.x}, ${MOUTH_CENTER.y})`}>
@@ -66,23 +67,27 @@ export function KitsuMouth({
               reducedMotion
                 ? { scaleY: 0.72, scaleX: 1 }
                 : hasLiveAudio
-                  ? { scaleY: openY, scaleX: openX }
+                  ? { scaleY: viseme.scaleY, scaleX: viseme.scaleX }
                   : {
-                      scaleY: [0.55, 1.18, 0.72, 1.25, 0.6],
-                      scaleX: [1.05, 0.94, 1.02, 0.92, 1.05],
+                      scaleY: [0.45, 1.15, 0.76, 0.52, 1.22, 0.48],
+                      scaleX: [1.08, 0.92, 0.78, 1.16, 0.94, 1.08],
                     }
             }
             transition={
               reducedMotion
                 ? { duration: 0 }
                 : hasLiveAudio
-                  ? { duration: 0.06, ease: 'linear' }
-                  : { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
+                  ? { duration: 0.075, ease: 'easeOut' }
+                  : { duration: 0.62, repeat: Infinity, ease: 'easeInOut' }
             }
           >
             <g transform={`translate(${-MOUTH_CENTER.x}, ${-MOUTH_CENTER.y})`}>
-              <ellipse cx="124" cy="136.5" rx="5.8" ry="4.8" fill={happyMouthTint} stroke="#2E1A12" strokeWidth="1.8" />
-              <path d="M 120.5 138.5 Q 124 136 127.5 138.5 Q 124 141 120.5 138.5 Z" fill="#F06D78" />
+              <ellipse cx="124" cy="136.5" rx="5.9" ry="4.9" fill={happyMouthTint} stroke="#2E1A12" strokeWidth="1.8" />
+              <path d="M 120.3 138.6 Q 124 135.8 127.7 138.6 Q 124 141.2 120.3 138.6 Z" fill="#F06D78" />
+              {/* Subtle upper tooth / lip glint on wide vowels */}
+              {viseme.shape === 'ee' && (
+                <path d="M 121 133.5 Q 124 134.4 127 133.5" stroke="#FFFDF9" strokeWidth="1.2" strokeLinecap="round" opacity="0.8" />
+              )}
             </g>
           </motion.g>
         </g>

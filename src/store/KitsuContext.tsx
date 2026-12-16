@@ -220,6 +220,8 @@ const DEFAULT_CHARACTER_PREFS: CharacterPreferences = {
   window_sitting_enabled: 1,
   cursor_play_enabled: 1,
   audio_vibe_sync_enabled: 1,
+  fur_variant: 'classic_fox',
+  accessory: 'none',
   updated_at: '',
 };
 

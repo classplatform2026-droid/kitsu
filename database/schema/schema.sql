@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS character_preferences (
   window_sitting_enabled INTEGER NOT NULL DEFAULT 1,
   cursor_play_enabled INTEGER NOT NULL DEFAULT 1,
   audio_vibe_sync_enabled INTEGER NOT NULL DEFAULT 1,
+  fur_variant TEXT NOT NULL DEFAULT 'classic_fox',
+  accessory TEXT NOT NULL DEFAULT 'none',
   updated_at TEXT NOT NULL
 );
 

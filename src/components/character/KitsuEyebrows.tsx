@@ -1,4 +1,5 @@
 import { motion } from 'motion/react';
+import { KITSU_PALETTES, type KitsuPalette } from '../../services/companion/characterTheme';
 import type { KitsuEmotion } from '../../types/kitsu';
 
 interface KitsuEyebrowsProps {
@@ -6,6 +7,7 @@ interface KitsuEyebrowsProps {
   leftPath?: string;
   rightPath?: string;
   liftY?: number;
+  palette?: KitsuPalette;
   reducedMotion?: boolean;
 }
 
@@ -27,6 +29,7 @@ export function KitsuEyebrows({
   leftPath,
   rightPath,
   liftY = 0,
+  palette = KITSU_PALETTES.classic_fox,
   reducedMotion = false,
 }: KitsuEyebrowsProps) {
   const fallback = FALLBACK_PATHS[emotion] ?? FALLBACK_PATHS.neutral;
@@ -47,7 +50,7 @@ export function KitsuEyebrows({
         animate={{ d: leftD }}
         transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
         fill="none"
-        stroke="#853512"
+        stroke={palette.browStroke}
         strokeWidth="2.5"
         strokeLinecap="round"
       />
@@ -56,7 +59,7 @@ export function KitsuEyebrows({
         animate={{ d: rightD }}
         transition={reducedMotion ? { duration: 0 } : { duration: 0.22, ease: 'easeOut' }}
         fill="none"
-        stroke="#853512"
+        stroke={palette.browStroke}
         strokeWidth="2.5"
         strokeLinecap="round"
       />
