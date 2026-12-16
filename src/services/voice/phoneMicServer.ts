@@ -162,7 +162,7 @@ export function registerPhoneMicRoutes(app: Express): void {
     };
     sessions.set(sessionId, session);
 
-    const port = Number(process.env.PORT) || 3000;
+    const port = Number(process.env.KITSU_LAN_PORT) || Number(process.env.PORT) || 3000;
     const lanHosts = getLanIpv4Addresses();
     const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
 
@@ -179,6 +179,28 @@ export function registerPhoneMicRoutes(app: Express): void {
       requestProtocol: req.protocol,
     });
   });
+
+  // Terminate pairing session from PC
+  app.delete('/api/phone-mic/sessions/:id', (req: Request, res: Response) => {
+    const session = sessions.get(req.params.id);
+    if (!session) {
+      res.json({ ok: true });
+      return;
+    }
+    const pcSecret = parseBearerOrHeaderToken(req, 'x-pc-secret');
+    if (!constantTimeMatch(pcSecret, session.pcSecretHash)) {
+      res.status(401).json({ error: 'Unauthorized session termination request.' });
+      return;
+    }
+    destroySession(session.id, 'Disconnected by PC');
+    res.json({ ok: true });
+  });
+
+  registerPhoneMicPhoneRoutes(app);
+}
+
+export function registerPhoneMicPhoneRoutes(app: Express): void {
+  ensureSweepTimer();
 
   // Validate a phone QR pairing token before requesting mic permission on phone
   app.get('/api/phone-mic/sessions/:id/validate', (req: Request, res: Response) => {
@@ -239,24 +261,9 @@ export function registerPhoneMicRoutes(app: Express): void {
       expiresAt: session.pairExpiresAt,
     });
   });
-
-  // Terminate pairing session from PC
-  app.delete('/api/phone-mic/sessions/:id', (req: Request, res: Response) => {
-    const session = sessions.get(req.params.id);
-    if (!session) {
-      res.json({ ok: true });
-      return;
-    }
-    const pcSecret = parseBearerOrHeaderToken(req, 'x-pc-secret');
-    if (!constantTimeMatch(pcSecret, session.pcSecretHash)) {
-      res.status(401).json({ error: 'Unauthorized session termination request.' });
-      return;
-    }
-    destroySession(session.id, 'Disconnected by PC');
-    res.json({ ok: true });
-  });
 }
 
+// Legacy compatibility wrapper keeping termination endpoint on main PC app
 export function attachPhoneMicWebSocket(httpServer: http.Server): void {
   ensureSweepTimer();
   const wss = new WebSocketServer({

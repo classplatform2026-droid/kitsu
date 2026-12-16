@@ -1566,6 +1566,7 @@ export function getSettings(): AppSettings {
     screen_hotkey_enabled: map.get('screen_hotkey_enabled') !== 'false',
     vault_auto_scan_enabled: map.get('vault_auto_scan_enabled') !== 'false',
     vault_ai_tagging_enabled: map.get('vault_ai_tagging_enabled') !== 'false',
+    mobile_remote_auto_start: map.get('mobile_remote_auto_start') === 'true',
     voice: {
       voiceEngine: 'kitsu_custom',
       kitsuPersona: 'kitsune_sweet',
@@ -1638,6 +1639,9 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
   }
   if (typeof updates.vault_ai_tagging_enabled === 'boolean') {
     upsert.run('vault_ai_tagging_enabled', String(updates.vault_ai_tagging_enabled), now);
+  }
+  if (typeof updates.mobile_remote_auto_start === 'boolean') {
+    upsert.run('mobile_remote_auto_start', String(updates.mobile_remote_auto_start), now);
   }
   if (updates.voice) {
     upsert.run('voice', JSON.stringify(updates.voice), now);

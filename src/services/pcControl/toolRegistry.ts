@@ -63,6 +63,7 @@ import {
   getRamUsageStats,
   getSystemSnapshot,
   listTopProcesses,
+  sendWindowsMediaKey,
 } from './systemController.ts';
 import type { PcToolContext, PcToolDefinition } from './types.ts';
 
@@ -1856,6 +1857,44 @@ const TOOLS: PcToolDefinition[] = [
         resultSummary: `System power ${p.action}`,
         bengaliResponse: `ঠিক আছে, সিস্টেম ${p.action} শুরু করেছি।`,
         emotion: 'caring',
+      };
+    },
+  },
+  {
+    name: 'MEDIA_KEY',
+    intent: 'MEDIA_KEY',
+    description: 'Send Windows hardware media playback key (play_pause, next, prev)',
+    riskLevel: 'low',
+    validate: (p) => {
+      const action = String(p.action || 'play_pause').toLowerCase();
+      if (!['play_pause', 'next', 'prev'].includes(action)) {
+        return { valid: false, normalized: {}, errorBangla: 'মিডিয়া অ্যাকশনটি সঠিক নয়।' };
+      }
+      return { valid: true, normalized: { action } };
+    },
+    execute: async (p) => {
+      const action = p.action as 'play_pause' | 'next' | 'prev';
+      const res = await sendWindowsMediaKey(action);
+      if (!res.ok) {
+        return {
+          ok: false,
+          resultSummary: `Media key ${action} unavailable`,
+          bengaliResponse: res.error || 'মিডিয়া কন্ট্রোল কাজ করেনি।',
+          emotion: 'sad',
+          error: res.error,
+        };
+      }
+      const msg =
+        action === 'play_pause'
+          ? 'মিডিয়া Play/Pause টগল করেছি।'
+          : action === 'next'
+            ? 'পরের ট্র্যাকে চলে গেছি।'
+            : 'আগের ট্র্যাকে ফিরে গেছি।';
+      return {
+        ok: true,
+        resultSummary: `Media key ${action}`,
+        bengaliResponse: msg,
+        emotion: 'happy',
       };
     },
   },

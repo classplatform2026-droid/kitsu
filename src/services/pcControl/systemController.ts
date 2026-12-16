@@ -417,3 +417,44 @@ export async function executeSystemPowerAction(
   }
   return { ok: false, error: 'Unsupported power action.' };
 }
+
+export async function sendWindowsMediaKey(
+  action: 'play_pause' | 'next' | 'prev'
+): Promise<{ ok: boolean; error?: string }> {
+  if (isEmergencyStopped()) {
+    return { ok: false, error: 'Emergency stop is active.' };
+  }
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      error: 'মিডিয়া কন্ট্রোল (Play/Pause/Next/Prev) Windows 10/11 ডেস্কটপ মোডে কাজ করে।',
+    };
+  }
+
+  const vkMap: Record<'play_pause' | 'next' | 'prev', number> = {
+    play_pause: 0xb3, // VK_MEDIA_PLAY_PAUSE
+    next: 0xb0, // VK_MEDIA_NEXT_TRACK
+    prev: 0xb1, // VK_MEDIA_PREV_TRACK
+  };
+  const vk = vkMap[action];
+  const script = `
+Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public class KitsuMediaKey {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, int dwFlags, int dwExtraInfo);
+}
+"@
+[KitsuMediaKey]::keybd_event(${vk}, 0, 0, 0)
+Start-Sleep -Milliseconds 30
+[KitsuMediaKey]::keybd_event(${vk}, 0, 2, 0)
+`;
+  try {
+    await runFixedPowerShell(script, 8000);
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Media key dispatch failed.',
+    };
+  }
+}

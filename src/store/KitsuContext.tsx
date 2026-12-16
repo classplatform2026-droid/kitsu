@@ -2323,6 +2323,47 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     };
   }, [checkDueTasksNow, isCompanionWindow]);
 
+  // Live sync from paired Wi-Fi Mobile Remote -> PC timers, tasks, sticky notes, emotion
+  const mobileEventSeqRef = useRef(0);
+  useEffect(() => {
+    if (isCompanionWindow) return;
+    let active = true;
+
+    const pollRemoteEvents = async () => {
+      try {
+        const res = await api.pollMobileRemoteEvents(mobileEventSeqRef.current);
+        if (!active || !res?.ok) return;
+        if (typeof res.latestSeq === 'number' && res.latestSeq > mobileEventSeqRef.current) {
+          mobileEventSeqRef.current = res.latestSeq;
+        }
+        for (const ev of res.events || []) {
+          if (ev.quickAction) {
+            applyQuickActionCommandRef.current(ev.quickAction);
+          }
+          if (Array.isArray(ev.tasks)) {
+            setTasks(ev.tasks);
+          }
+          if (Array.isArray(ev.notes)) {
+            setStickyNotes(ev.notes);
+          }
+          if (ev.emotion) {
+            setEmotion(ev.emotion, { durationMs: 4200 });
+          }
+        }
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollRemoteEvents();
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isCompanionWindow, setEmotion]);
+
   const setEmotionRef = useRef(setEmotion);
   const refreshConversationsRef = useRef(refreshConversations);
   const refreshUsageRef = useRef(refreshUsage);

@@ -32,6 +32,8 @@ import type {
   MemoryPermission,
   MemorySummary,
   MemoryTopic,
+  MobileRemoteDesktopEvent,
+  MobileRemotePcSessionInfo,
   PcActionRecord,
   PcAppEntry,
   PcControlCommandResponse,
@@ -1161,6 +1163,34 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(params || {}),
     }),
+
+  getMobileRemoteSession: () =>
+    requestJson<MobileRemotePcSessionInfo>('/api/mobile-remote/pc/session'),
+
+  toggleMobileRemoteLan: (enabled: boolean) =>
+    requestJson<MobileRemotePcSessionInfo & { error?: string }>('/api/mobile-remote/pc/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  updateMobileRemoteConfig: (params: { rotateQr?: boolean; newSessionId?: boolean; requirePin?: boolean }) =>
+    requestJson<MobileRemotePcSessionInfo>('/api/mobile-remote/pc/config', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  revokeMobileRemoteDevices: (params: { deviceId?: string; revokeAll?: boolean }) =>
+    requestJson<MobileRemotePcSessionInfo>('/api/mobile-remote/pc/revoke', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  pollMobileRemoteEvents: (since: number) =>
+    requestJson<{
+      ok: boolean;
+      latestSeq: number;
+      events: MobileRemoteDesktopEvent[];
+    }>(`/api/mobile-remote/pc/events?since=${encodeURIComponent(String(since))}`),
 };
 
 export interface StreamChatCallbacks {

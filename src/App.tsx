@@ -11,6 +11,7 @@ import { ChatsHubPage } from './pages/Chats/ChatsHubPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
 import { McpHubPage } from './pages/Mcp/McpHubPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
+import { MobileRemotePage } from './pages/MobileRemote/MobileRemotePage';
 import { PhoneMicPage } from './pages/PhoneMic/PhoneMicPage';
 import { SettingsHubPage } from './pages/Settings/SettingsHubPage';
 import { ToolsHubPage } from './pages/Tools/ToolsHubPage';
@@ -62,6 +63,11 @@ export default function App() {
     return new URLSearchParams(window.location.search).has('phone-mic');
   });
 
+  const [isMobileRemoteRoute] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).has('mobile-remote');
+  });
+
   const [isCompanionRoute, setIsCompanionRoute] = useState(
     () => typeof window !== 'undefined' && window.location.hash === '#companion'
   );
@@ -93,6 +99,10 @@ export default function App() {
 
   if (isPhoneMicRoute) {
     return <PhoneMicPage />;
+  }
+
+  if (isMobileRemoteRoute) {
+    return <MobileRemotePage />;
   }
 
   return (

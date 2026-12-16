@@ -23,6 +23,8 @@ export function SettingsPage() {
     lastOfflineSyncedAt,
     conversations,
     memories,
+    setPage,
+    setToolsTab,
   } = useKitsu();
 
   const [systemPrompt, setSystemPrompt] = useState(settings.system_prompt);
@@ -344,7 +346,29 @@ export function SettingsPage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-[#2C3340]">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 pt-2 border-t border-[#2C3340]">
+          <button
+            type="button"
+            onClick={() => {
+              setToolsTab('mobile_remote');
+              setPage('tools');
+            }}
+            className="flex items-center justify-between gap-2 rounded-lg border border-[#368BFF]/40 bg-[#161A22] px-4 py-3 text-xs cursor-pointer hover:bg-[#223552]/50"
+          >
+            <span className="inline-flex items-center gap-2 text-[#E8F0FF]">
+              <Smartphone className="h-3.5 w-3.5 text-[#5BA2FF]" />
+              <span>Wi-Fi Mobile Remote</span>
+            </span>
+            <span
+              className={
+                settings.mobile_remote_auto_start
+                  ? 'text-[#42C98A] font-medium'
+                  : 'text-[#5BA2FF] font-medium'
+              }
+            >
+              {settings.mobile_remote_auto_start ? 'Auto On · Open' : 'Open QR'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() =>

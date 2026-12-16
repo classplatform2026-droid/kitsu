@@ -1,8 +1,9 @@
-import { CalendarClock, CheckSquare, Gamepad2, Images, Monitor } from 'lucide-react';
+import { CalendarClock, CheckSquare, Gamepad2, Images, Monitor, Smartphone } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import { GamesPage } from '../Games/GamesPage';
 import { PcControlPage } from '../PcControl/PcControlPage';
 import { ScreenshotVaultPage } from '../Vault/ScreenshotVaultPage';
+import { MobileRemotePanel } from './MobileRemotePanel';
 import { SchedulesPanel } from './SchedulesPanel';
 import { TodoListPanel } from './TodoListPanel';
 
@@ -57,6 +58,21 @@ export function ToolsHubPage() {
           >
             <Monitor className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
             <span>PC Control</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'mobile_remote'}
+            onClick={() => setToolsTab('mobile_remote')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'mobile_remote'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Mobile Remote</span>
           </button>
 
           <button
@@ -126,6 +142,7 @@ export function ToolsHubPage() {
 
       {toolsTab === 'games' && <GamesPage />}
       {toolsTab === 'pc_control' && <PcControlPage />}
+      {toolsTab === 'mobile_remote' && <MobileRemotePanel />}
       {toolsTab === 'vault' && <ScreenshotVaultPage />}
       {toolsTab === 'todo' && <TodoListPanel />}
       {toolsTab === 'schedules' && <SchedulesPanel />}

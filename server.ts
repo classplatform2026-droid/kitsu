@@ -151,6 +151,7 @@ import {
   attachPhoneMicWebSocket,
   registerPhoneMicRoutes,
 } from './src/services/voice/phoneMicServer.ts';
+import { mobileRemoteManager } from './src/services/mobileRemote/mobileRemoteServer.ts';
 import {
   buildCurrentDateTimeContext,
   buildQuickActionsPromptInstructions,
@@ -2456,6 +2457,12 @@ export async function startServer(options?: {
     }
   });
 
+  mobileRemoteManager.configure({
+    embeddedMode: Boolean(options?.embedded),
+    distDir: resolveDistDir(),
+  });
+  mobileRemoteManager.mountPcRoutes(app);
+
   registerPhoneMicRoutes(app);
   registerMcpRoutes(app);
   registerScheduleRoutes(app);
@@ -2536,6 +2543,11 @@ export async function startServer(options?: {
 
   process.env.PORT = String(actualPort);
   console.log(`Kitsu server listening on http://${host}:${actualPort}`);
+
+  if (options?.embedded && getSettings().mobile_remote_auto_start === true) {
+    void mobileRemoteManager.setLanEnabled(true).catch(() => {});
+  }
+
   const warmUpTimer =
     process.env.KITSU_SKIP_TTS_WARMUP === '1'
       ? null
@@ -2575,6 +2587,7 @@ export async function startServer(options?: {
     if (warmUpTimer) clearTimeout(warmUpTimer);
     clearTimeout(initialVaultTimer);
     clearInterval(vaultScanInterval);
+    await mobileRemoteManager.stopEmbeddedLanServer().catch(() => {});
     await shutdownAllMcpClients().catch(() => {});
     await new Promise<void>((resolve) => {
       httpServer.close(() => {

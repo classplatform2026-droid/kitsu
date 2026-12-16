@@ -20,7 +20,13 @@ export type NavPage =
   | 'settings';
 
 export type ChatsHubTab = 'chat' | 'history';
-export type ToolsHubTab = 'games' | 'pc_control' | 'todo' | 'vault' | 'schedules';
+export type ToolsHubTab =
+  | 'games'
+  | 'pc_control'
+  | 'mobile_remote'
+  | 'todo'
+  | 'vault'
+  | 'schedules';
 export type CharacterHubTab = 'look' | 'voice';
 export type SettingsHubTab = 'general' | 'api';
 
@@ -504,6 +510,7 @@ export interface AppSettings {
   screen_hotkey_enabled?: boolean;
   vault_auto_scan_enabled?: boolean;
   vault_ai_tagging_enabled?: boolean;
+  mobile_remote_auto_start?: boolean;
   voice: VoiceSettingsState;
   approved_folders: string[];
   pc_control?: PcControlSettings;
@@ -1201,4 +1208,93 @@ export interface ScheduleTickAlert {
   conversationId: string | null;
   confirmationPayload: ScheduleConfirmationPayload | null;
   executedAt: string;
+}
+
+export interface MobileRemoteDeviceInfo {
+  deviceId: string;
+  deviceLabel: string;
+  remoteIp: string;
+  connectedAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileRemoteCommandLogItem {
+  id: string;
+  deviceLabel: string;
+  commandText: string;
+  kind: 'pc' | 'quick' | 'ai' | 'screen';
+  replyText: string;
+  ok: boolean;
+  createdAt: string;
+}
+
+export interface MobileRemotePcSessionInfo {
+  ok: boolean;
+  embeddedMode: boolean;
+  lanEnabled: boolean;
+  lanRunning: boolean;
+  lanPort: number | null;
+  lanError: string | null;
+  sessionId: string;
+  pin: string;
+  requirePin: boolean;
+  pairExpiresAt: number;
+  lanHosts: string[];
+  pairingUrls: string[];
+  primaryPairingUrl: string;
+  connectedDevices: MobileRemoteDeviceInfo[];
+  recentCommands: MobileRemoteCommandLogItem[];
+  emergencyStopped: boolean;
+}
+
+export interface MobileRemoteStatePayload {
+  ok: boolean;
+  hostname: string;
+  platform: string;
+  deviceLabel: string;
+  emotion: KitsuEmotion;
+  activeWindow: {
+    title: string | null;
+    processName: string | null;
+  };
+  system: {
+    ramUsagePct: number;
+    ramUsedGb: number;
+    ramTotalGb: number;
+    batteryPct: number | null;
+    batteryCharging: boolean | null;
+    volumePct: number | null;
+    volumeMuted: boolean;
+    emergencyStopped: boolean;
+  };
+  tasks: TodoTaskItem[];
+  notes: StickyNoteItem[];
+  recentCommands: MobileRemoteCommandLogItem[];
+}
+
+export interface MobileRemoteCommandResult {
+  ok: boolean;
+  kind: 'pc' | 'quick' | 'ai' | 'screen';
+  replyText: string;
+  emotion: KitsuEmotion;
+  requiresConfirmation?: boolean;
+  confirmationId?: string;
+  confirmPromptBangla?: string;
+  quickAction?: QuickActionCommandResult;
+  tasks?: TodoTaskItem[];
+  notes?: StickyNoteItem[];
+  volumePct?: number | null;
+  volumeMuted?: boolean;
+  error?: string;
+}
+
+export interface MobileRemoteDesktopEvent {
+  seq: number;
+  type: 'quick_action' | 'tasks_changed' | 'notes_changed' | 'emotion_ping' | 'pc_action';
+  createdAt: string;
+  emotion?: KitsuEmotion;
+  replyText?: string;
+  quickAction?: QuickActionCommandResult;
+  tasks?: TodoTaskItem[];
+  notes?: StickyNoteItem[];
 }

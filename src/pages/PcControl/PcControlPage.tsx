@@ -24,6 +24,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Volume2,
@@ -131,6 +132,7 @@ export function PcControlPage() {
     updateAppSettings,
     speakMessage,
     stopVoicePlayback,
+    setToolsTab,
   } = useKitsu();
 
   const [activeTab, setActiveTab] = useState<PcTab>('system');
@@ -651,6 +653,14 @@ export function PcControlPage() {
                 className="rounded-lg border border-[#343B48] bg-[#222630] px-3 py-1.5 text-xs text-[#929DAD] hover:text-[#E8F0FF] cursor-pointer"
               >
                 Rotate Token
+              </button>
+              <button
+                type="button"
+                onClick={() => setToolsTab('mobile_remote')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#2c4469] cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5 text-[#5BA2FF]" />
+                <span>Mobile Remote (Wi-Fi)</span>
               </button>
             </div>
           )}
