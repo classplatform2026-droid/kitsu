@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Keyboard, RotateCcw, Sparkles, X } from 'lucide-react';
 import type { CursorCommandAction } from '../../services/pcControl/cursorCommandService';
-import type { CursorInspectionResult, CursorUndoRecord } from '../../services/pcControl/cursorHelperBridge';
+import type {
+  CursorInspectionResult,
+  CursorUndoRecord,
+} from '../../services/pcControl/cursorHelperBridge';
+
+export interface CursorHudPrefill {
+  draftText?: string;
+  prompt?: string;
+  targetWindowTitle?: string;
+}
 
 export function CursorHudOverlay({
   open,
   onClose,
+  embedded = false,
+  prefill = null,
+  onUndoVisibleChange,
 }: {
   open: boolean;
   onClose: () => void;
+  embedded?: boolean;
+  prefill?: CursorHudPrefill | null;
+  onUndoVisibleChange?: (visible: boolean) => void;
 }) {
   const [prompt, setPrompt] = useState('');
   const [action, setAction] = useState<CursorCommandAction>('compose');
@@ -18,7 +33,7 @@ export function CursorHudOverlay({
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const inspectNow = useCallback(async () => {
+  const inspectNow = useCallback(async (preservePrefill: boolean) => {
     try {
       const res = await fetch('/api/pc/cursor/inspect');
       const data = (await res.json()) as {
@@ -27,7 +42,7 @@ export function CursorHudOverlay({
       };
       if (data.ok && data.inspection) {
         setInspection(data.inspection);
-        if (data.inspection.selectedText) {
+        if (!preservePrefill && data.inspection.selectedText) {
           setPrompt(data.inspection.selectedText);
           setAction('rewrite');
         }
@@ -40,9 +55,23 @@ export function CursorHudOverlay({
   useEffect(() => {
     if (!open) return;
     setNotice(null);
-    setDraft('');
-    void inspectNow();
-  }, [open, inspectNow]);
+    const hasPrefill = Boolean(prefill?.draftText || prefill?.prompt);
+    if (prefill?.draftText) {
+      setDraft(prefill.draftText);
+      setPrompt(prefill.prompt || prefill.draftText);
+    } else if (prefill?.prompt) {
+      setPrompt(prefill.prompt);
+      setDraft('');
+    } else {
+      setDraft('');
+    }
+    void inspectNow(hasPrefill);
+  }, [open, prefill, inspectNow]);
+
+  useEffect(() => {
+    if (!onUndoVisibleChange) return;
+    onUndoVisibleChange(Boolean(lastUndo && !lastUndo.undone));
+  }, [lastUndo, onUndoVisibleChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -70,10 +99,15 @@ export function CursorHudOverlay({
           selectedText:
             act === 'compose' || act === 'dictate' ? undefined : prompt.trim(),
           targetProcessName: inspection?.processName || undefined,
-          targetWindowTitle: inspection?.windowTitle || undefined,
+          targetWindowTitle:
+            inspection?.windowTitle || prefill?.targetWindowTitle || undefined,
         }),
       });
-      const data = (await res.json()) as { ok: boolean; draftText?: string; errorBangla?: string };
+      const data = (await res.json()) as {
+        ok: boolean;
+        draftText?: string;
+        errorBangla?: string;
+      };
       if (data.ok && data.draftText) {
         setDraft(data.draftText);
       } else {
@@ -97,7 +131,8 @@ export function CursorHudOverlay({
           text: textToType,
           targetHwnd: inspection?.hwnd || undefined,
           targetPid: inspection?.pid || undefined,
-          targetWindowTitle: inspection?.windowTitle || undefined,
+          targetWindowTitle:
+            inspection?.windowTitle || prefill?.targetWindowTitle || undefined,
           targetProcessName: inspection?.processName || undefined,
         }),
       });
@@ -115,7 +150,9 @@ export function CursorHudOverlay({
         window.setTimeout(() => setLastUndo(null), 6500);
       } else if (data.nonDesktop) {
         void navigator.clipboard.writeText(textToType);
-        setNotice('প্রিভিউ মোডে সরাসরি টাইপ হয় না — ড্রাফটটি Clipboard-এ কপি করা হয়েছে!');
+        setNotice(
+          'প্রিভিউ মোডে সরাসরি টাইপ হয় না — ড্রাফটটি Clipboard-এ কপি করা হয়েছে!'
+        );
       } else {
         setNotice(data.errorBangla || 'টাইপ করা যায়নি।');
       }
@@ -134,10 +171,21 @@ export function CursorHudOverlay({
     setLastUndo(null);
   };
 
+  const targetTitleLabel = inspection?.windowTitle || prefill?.targetWindowTitle || '';
+
   return (
-    <div className="fixed bottom-5 right-5 z-[90] flex flex-col items-end gap-2">
+    <div
+      data-kitsu-interactive-bubble="true"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={
+        embedded
+          ? 'absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-[92] flex flex-col items-center gap-2'
+          : 'fixed bottom-5 right-5 z-[90] flex flex-col items-end gap-2'
+      }
+    >
       {!open && lastUndo && !lastUndo.undone && (
-        <div className="flex items-center gap-2 rounded-lg border border-[#343B48] bg-[#161A22] px-3 py-2 text-xs text-[#E8F0FF]">
+        <div className="flex items-center gap-2 rounded-lg border border-[#343B48] bg-[#161A22] px-3 py-2 text-xs text-[#E8F0FF] shadow-lg whitespace-nowrap">
           <span>কার্সারে লেখা বসানো হয়েছে</span>
           <button
             type="button"
@@ -151,20 +199,24 @@ export function CursorHudOverlay({
       )}
 
       {open && (
-        <div className="w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#368BFF]/50 bg-[#161A22] p-3 space-y-2.5 text-[#E8F0FF]">
+        <div
+          className={`${
+            embedded ? 'w-[316px]' : 'w-[360px]'
+          } max-w-[calc(100vw-1rem)] rounded-xl border border-[#368BFF]/55 bg-[#161A22]/98 p-3 space-y-2.5 text-[#E8F0FF] shadow-2xl`}
+        >
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-semibold">
+            <span className="font-semibold truncate">
               Kitsu Cursor Bar
-              {inspection?.windowTitle && (
+              {targetTitleLabel && (
                 <span className="ml-1.5 font-normal text-[#8F9BAD]">
-                  · {inspection.windowTitle.slice(0, 22)}
+                  · {targetTitleLabel.slice(0, 20)}
                 </span>
               )}
             </span>
             <button
               type="button"
               onClick={onClose}
-              className="rounded p-1 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer"
+              className="rounded p-1 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
               aria-label="Close cursor HUD"
             >
               <X className="h-3.5 w-3.5" />
@@ -216,7 +268,7 @@ export function CursorHudOverlay({
           />
 
           {draft && (
-            <div className="max-h-28 overflow-y-auto rounded-lg border border-[#2C3340] bg-[#111318] p-2 text-xs leading-relaxed text-[#E8F0FF] whitespace-pre-wrap">
+            <div className="max-h-24 overflow-y-auto rounded-lg border border-[#2C3340] bg-[#111318] p-2 text-xs leading-relaxed text-[#E8F0FF] whitespace-pre-wrap">
               {draft}
             </div>
           )}

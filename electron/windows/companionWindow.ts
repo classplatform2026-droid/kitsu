@@ -18,9 +18,9 @@ export function getCompanionWindowDimensions(
   height: number;
 } {
   const safeSize = clampCompanionSize(characterSize);
-  // Extra width & top headroom prevent clipping ears, tail, sparkles, proactive bubbles, and interactive cards
-  const width = expanded ? Math.max(316, safeSize + 120) : Math.max(264, safeSize + 92);
-  const height = expanded ? Math.max(440, safeSize + 264) : Math.max(264, safeSize + 160);
+  // Extra width & top headroom prevent clipping ears, tail, sparkles, proactive bubbles, cursor bar, and interactive cards
+  const width = expanded ? Math.max(352, safeSize + 144) : Math.max(264, safeSize + 92);
+  const height = expanded ? Math.max(468, safeSize + 276) : Math.max(264, safeSize + 160);
   return { size: safeSize, width, height };
 }
 

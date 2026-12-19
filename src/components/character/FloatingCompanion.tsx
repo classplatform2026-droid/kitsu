@@ -15,6 +15,8 @@ import {
   type KitsuPetZone,
 } from './KitsuCharacter';
 import type { DeskTrashAnimState } from './KitsuPaws';
+import { CursorHudOverlay, type CursorHudPrefill } from '../cursor/CursorHudOverlay';
+import { GlobalPcConfirmModal } from '../pc/GlobalPcConfirmModal';
 import { useKitsu } from '../../store/KitsuContext';
 import {
   createCursorPlayTrackerState,
@@ -121,6 +123,7 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
     kitsuLore,
     recordMoodInteraction,
     audioBeatState,
+    pendingPcConfirmation,
   } = useKitsu();
 
   const initialSize = clampSize(characterPrefs.floating_size || 180);
@@ -149,6 +152,9 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const [dragTrashState, setDragTrashState] = useState<DeskTrashAnimState>('none');
   const [pendingTrashDrop, setPendingTrashDrop] = useState<PendingTrashDropState | null>(null);
   const [isRecyclingTrash, setIsRecyclingTrash] = useState(false);
+  const [cursorHudOpen, setCursorHudOpen] = useState(false);
+  const [cursorHudPrefill, setCursorHudPrefill] = useState<CursorHudPrefill | null>(null);
+  const [cursorUndoVisible, setCursorUndoVisible] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const posRef = useRef(pos);
@@ -346,6 +352,25 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       }
     });
   }, [mode, notifyUserInteraction, recordMoodInteraction, setEmotion, showBubble, triggerBurst, triggerFloatingScreenHelp]);
+
+  // Listen to global cursor hotkey (Alt+Space) inside the Electron companion window
+  useEffect(() => {
+    if (mode !== 'electron-window') return;
+    const onOpenHud = (ev: Event) => {
+      const detail = (ev as CustomEvent<CursorHudPrefill | undefined>)?.detail;
+      setCursorHudPrefill(detail && typeof detail === 'object' ? detail : null);
+      setCursorHudOpen(true);
+    };
+    window.addEventListener('kitsu:open-cursor-hud', onOpenHud);
+    const unsub = window.kitsuDesktop?.onGlobalCursorHotkey?.(() => {
+      setCursorHudPrefill(null);
+      setCursorHudOpen(true);
+    });
+    return () => {
+      window.removeEventListener('kitsu:open-cursor-hud', onOpenHud);
+      unsub?.();
+    };
+  }, [mode]);
 
   // Sync position from persisted prefs when floating_x / floating_y change externally (overlay mode only)
   useEffect(() => {
@@ -877,11 +902,30 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
   const hasScreenCard = Boolean(showAssistCard && (isScreenAssisting || activeScreenCard));
   const hasClipboardCard = Boolean(isClipboardAssisting || clipboardPrompt || clipboardAssistResult);
 
-  const showingScreenCard = (activeCardKind === 'screen' && hasScreenCard) || (!hasClipboardCard && hasScreenCard);
-  const showingClipboardCard = !showingScreenCard && hasClipboardCard;
-  const showingTrashCard = !showingScreenCard && !showingClipboardCard && Boolean(pendingTrashDrop);
+  const showingConfirmCard =
+    mode === 'electron-window' &&
+    Boolean(pendingPcConfirmation?.requiresConfirmation && pendingPcConfirmation?.confirmationId);
+  const showingCursorCard =
+    mode === 'electron-window' && (cursorHudOpen || cursorUndoVisible);
+  const showingScreenCard =
+    !showingConfirmCard &&
+    !showingCursorCard &&
+    ((activeCardKind === 'screen' && hasScreenCard) || (!hasClipboardCard && hasScreenCard));
+  const showingClipboardCard =
+    !showingConfirmCard && !showingCursorCard && !showingScreenCard && hasClipboardCard;
+  const showingTrashCard =
+    !showingConfirmCard &&
+    !showingCursorCard &&
+    !showingScreenCard &&
+    !showingClipboardCard &&
+    Boolean(pendingTrashDrop);
   const hasAnyInteractiveCard =
-    showingScreenCard || showingClipboardCard || showingTrashCard || Boolean(proactiveCheckIn);
+    showingConfirmCard ||
+    showingCursorCard ||
+    showingScreenCard ||
+    showingClipboardCard ||
+    showingTrashCard ||
+    Boolean(proactiveCheckIn);
 
   useEffect(() => {
     if (mode !== 'electron-window') return;
@@ -1464,8 +1508,33 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
           </div>
         )}
 
+        {/* Global Permission Approval Card (Electron Companion Window) */}
+        {mode === 'electron-window' && !isDragging && (
+          <GlobalPcConfirmModal
+            variant="companion"
+            onOpenCursorBar={(detail) => {
+              setCursorHudPrefill(detail);
+              setCursorHudOpen(true);
+            }}
+          />
+        )}
+
+        {/* Global Cursor Command HUD (Electron Companion Window) */}
+        {mode === 'electron-window' && !showingConfirmCard && !isDragging && (
+          <CursorHudOverlay
+            embedded
+            open={cursorHudOpen}
+            prefill={cursorHudPrefill}
+            onUndoVisibleChange={setCursorUndoVisible}
+            onClose={() => {
+              setCursorHudOpen(false);
+              setCursorHudPrefill(null);
+            }}
+          />
+        )}
+
         {/* Interactive Proactive Check-In Bubble */}
-        {!showingScreenCard && !showingClipboardCard && !showingTrashCard && proactiveCheckIn && !isDragging && (
+        {!showingConfirmCard && !showingCursorCard && !showingScreenCard && !showingClipboardCard && !showingTrashCard && proactiveCheckIn && !isDragging && (
           <div
             data-kitsu-interactive-bubble="true"
             onPointerDown={(e) => e.stopPropagation()}

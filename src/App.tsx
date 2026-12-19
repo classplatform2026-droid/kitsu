@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { ScheduleAlertCenter } from './components/assist/ScheduleAlertCenter';
 import { SmartAssistOverlay } from './components/assist/SmartAssistOverlay';
 import { FloatingCompanion } from './components/character/FloatingCompanion';
-import { CursorHudOverlay } from './components/cursor/CursorHudOverlay';
+import { CursorHudOverlay, type CursorHudPrefill } from './components/cursor/CursorHudOverlay';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
+import { GlobalPcConfirmModal } from './components/pc/GlobalPcConfirmModal';
 import { OfflineBanner } from './components/pwa/OfflineBanner';
 import { PhoneMicModal } from './components/voice/PhoneMicModal';
 import { CharacterHubPage } from './pages/Character/CharacterHubPage';
@@ -22,13 +23,19 @@ function MainShell() {
   const { page, isLoading, floatingOverlayOpen } = useKitsu();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [cursorHudOpen, setCursorHudOpen] = useState(false);
+  const [cursorHudPrefill, setCursorHudPrefill] = useState<CursorHudPrefill | null>(null);
   const isElectronDesktop =
     typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron);
 
   useEffect(() => {
-    const onOpenHud = () => setCursorHudOpen(true);
+    const onOpenHud = (ev: Event) => {
+      const detail = (ev as CustomEvent<CursorHudPrefill | undefined>)?.detail;
+      setCursorHudPrefill(detail && typeof detail === 'object' ? detail : null);
+      setCursorHudOpen(true);
+    };
     window.addEventListener('kitsu:open-cursor-hud', onOpenHud);
     const unsub = window.kitsuDesktop?.onGlobalCursorHotkey?.(() => {
+      setCursorHudPrefill(null);
       setCursorHudOpen(true);
     });
     return () => {
@@ -65,7 +72,15 @@ function MainShell() {
 
       <ScheduleAlertCenter />
       <SmartAssistOverlay />
-      <CursorHudOverlay open={cursorHudOpen} onClose={() => setCursorHudOpen(false)} />
+      <GlobalPcConfirmModal variant="modal" />
+      <CursorHudOverlay
+        open={cursorHudOpen}
+        prefill={cursorHudPrefill}
+        onClose={() => {
+          setCursorHudOpen(false);
+          setCursorHudPrefill(null);
+        }}
+      />
       <PhoneMicModal />
       {!isElectronDesktop && floatingOverlayOpen && <FloatingCompanion mode="overlay" />}
     </div>

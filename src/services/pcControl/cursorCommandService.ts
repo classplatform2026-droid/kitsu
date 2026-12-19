@@ -323,12 +323,15 @@ export function polishSpokenTranscript(
   const stripFillers = options?.stripFillers !== false;
   if (stripFillers) {
     // Strip leading/mid-sentence English hesitation fillers safely
-    s = s.replace(/\b(?:u+m+|u+h+|er+m?|ah+|hmm+|you know|i mean)\b[,\s]*/gi, ' ');
+    s = s.replace(/\b(?:u+m+|u+h+|er+m?|ah+|hmm+|you know|i mean)\b(?:[.,…\s]*)/gi, ' ');
     // Strip common Bengali hesitation fillers when standalone tokens
-    s = s.replace(/(^|[\s,])(?:উম+|আহ+|হুম+|ইয়ে|ইয়ে|মানে\s+মানে|এটা\s+এটা)(?=$|[\s,।?!])/g, '$1');
+    s = s.replace(/(^|[\s,])(?:উম+|আহ+|হুম+|ইয়ে|ইয়ে|মানে\s+মানে|এটা\s+এটা)(?=$|[\s,।?!.…])/g, '$1');
     // Remove accidental immediate duplicate words (e.g., "আমি আমি" -> "আমি")
     s = s.replace(/\b([a-zA-Z]+)\s+\1\b/gi, '$1');
     s = s.replace(/([\u0980-\u09FF]{2,})\s+\1(?=\s|$|[।,?!])/g, '$1');
+    // Strip leading leftover ellipses and conversational opener fillers
+    s = s.replace(/^[.,…\s]+/, '');
+    s = s.replace(/^(?:actually|basically|like|well|so)[,.\s…]+/i, '');
   }
 
   // Normalize spaces & punctuation spacing
@@ -336,7 +339,7 @@ export function polishSpokenTranscript(
     .replace(/[ \t]+/g, ' ')
     .replace(/\s+([,।.?!;:])/g, '$1')
     .replace(/([,।?!;:])(?=\S)/g, '$1 ')
-    .replace(/^[,\s]+/, '')
+    .replace(/^[,.\s…]+/, '')
     .trim();
 
   if (!s) return '';

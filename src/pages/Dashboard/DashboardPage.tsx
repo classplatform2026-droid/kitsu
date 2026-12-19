@@ -245,12 +245,20 @@ export function DashboardPage() {
     if (!cleaned.includes('Attached file (') && settings.pc_control?.enabled !== false) {
       try {
         const pc = await api.tryPcCommand(cleaned, 'chat');
-        if (pc && pc.handled && !pc.requiresConfirmation) {
+        if (pc && pc.handled) {
           notifyPcAction(pc);
-          setTemporaryManualReaction(pc.bengaliResponse, 5500);
-          setEmotion(pc.emotion || 'happy', { durationMs: 4200 });
-          if (shouldSpeak && pc.bengaliResponse) {
-            void speakMessage(pc.bengaliResponse, pc.emotion || 'happy');
+          setTemporaryManualReaction(
+            pc.confirmPromptBangla || pc.bengaliResponse,
+            pc.requiresConfirmation ? 9000 : 5500
+          );
+          setEmotion(pc.emotion || (pc.requiresConfirmation ? 'surprised' : 'happy'), {
+            durationMs: 4200,
+          });
+          if (shouldSpeak && (pc.confirmPromptBangla || pc.bengaliResponse)) {
+            void speakMessage(
+              pc.confirmPromptBangla || pc.bengaliResponse,
+              pc.emotion || 'happy'
+            );
           }
           return;
         }

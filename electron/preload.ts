@@ -349,6 +349,18 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
       ipcRenderer.removeListener('kitsu:proactive-checkin-updated', listener);
     };
   },
+  syncPcAction: (payload: unknown) => {
+    ipcRenderer.send('kitsu:sync-pc-action', payload && typeof payload === 'object' ? payload : null);
+  },
+  onPcActionUpdate: (callback: (payload: Record<string, unknown> | null) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown> | null) => {
+      callback(payload && typeof payload === 'object' ? payload : null);
+    };
+    ipcRenderer.on('kitsu:pc-action-updated', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:pc-action-updated', listener);
+    };
+  },
   saveCompanionPosition: (x: number, y: number) => {
     if (Number.isFinite(x) && Number.isFinite(y)) {
       ipcRenderer.send('kitsu:save-companion-pos', { x: Math.round(x), y: Math.round(y) });

@@ -137,6 +137,8 @@ export function PcControlPage() {
     setPage,
     setSettingsTab,
     setToolsTab,
+    notifyPcAction,
+    pendingPcConfirmation,
   } = useKitsu();
 
   const [activeTab, setActiveTab] = useState<PcTab>('system');
@@ -356,6 +358,7 @@ export function PcControlPage() {
       setLastResult(res);
       setKitsuReply(res.bengaliResponse);
       setEmotion(res.emotion || (res.ok ? 'happy' : 'sad'), { durationMs: 4200 });
+      notifyPcAction(res);
 
       if (res.requiresConfirmation && res.confirmationId) {
         setPendingConfirm(res);
@@ -429,8 +432,22 @@ export function PcControlPage() {
 
       await refreshStatusAndHistory();
     },
-    [refreshStatusAndHistory, setEmotion, settings.voice.autoSpeakReplies, speakMessage]
+    [notifyPcAction, refreshStatusAndHistory, setEmotion, settings.voice.autoSpeakReplies, speakMessage]
   );
+
+  useEffect(() => {
+    setPendingConfirm((prev) => {
+      if (!prev?.confirmationId) return prev;
+      if (
+        !pendingPcConfirmation ||
+        pendingPcConfirmation.confirmationId !== prev.confirmationId ||
+        !pendingPcConfirmation.requiresConfirmation
+      ) {
+        return null;
+      }
+      return prev;
+    });
+  }, [pendingPcConfirmation]);
 
   const executeVoiceOrTextCommand = useCallback(
     async (text: string, source: 'voice' | 'ui' = 'voice') => {
@@ -498,9 +515,10 @@ export function PcControlPage() {
     if (!pendingConfirm?.confirmationId) return;
     unlockAudioContext();
     setBusy(true);
+    const confirmationId = pendingConfirm.confirmationId;
     try {
-      const res = await api.confirmPcAction(pendingConfirm.confirmationId, approved);
-      await applyCommandResponse(res, true);
+      const res = await api.confirmPcAction(confirmationId, approved);
+      await applyCommandResponse({ ...res, confirmationId, requiresConfirmation: false }, true);
     } catch (err) {
       setVoiceError(err instanceof Error ? err.message : 'Confirmation failed.');
       setPendingConfirm(null);

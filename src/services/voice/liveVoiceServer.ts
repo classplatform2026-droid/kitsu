@@ -303,7 +303,12 @@ export interface LiveVoiceSocketHooks {
     bengaliResponse: string;
     emotion: KitsuEmotion;
     toolName?: string;
+    intent?: string;
+    riskLevel?: string;
     requiresConfirmation?: boolean;
+    confirmationId?: string;
+    confirmPromptBangla?: string;
+    data?: Record<string, unknown>;
   }) => void;
   onTurnComplete?: (info: {
     userText: string;
@@ -556,7 +561,12 @@ export function bindLiveVoiceSocket(
                             bengaliResponse: pcRes.bengaliResponse,
                             emotion: pcRes.emotion,
                             toolName: pcRes.toolName,
+                            intent: pcRes.intent,
+                            riskLevel: pcRes.riskLevel,
                             requiresConfirmation: pcRes.requiresConfirmation,
+                            confirmationId: pcRes.confirmationId,
+                            confirmPromptBangla: pcRes.confirmPromptBangla,
+                            data: pcRes.data,
                           });
                           functionResponses.push({
                             id: call.id,
@@ -691,7 +701,12 @@ export function bindLiveVoiceSocket(
                         bengaliResponse: pcAction.bengaliResponse,
                         emotion: pcAction.emotion,
                         toolName: pcAction.toolName,
+                        intent: pcAction.intent,
+                        riskLevel: pcAction.riskLevel,
                         requiresConfirmation: pcAction.requiresConfirmation,
+                        confirmationId: pcAction.confirmationId,
+                        confirmPromptBangla: pcAction.confirmPromptBangla,
+                        data: pcAction.data,
                       });
                     }
                     sendJson({

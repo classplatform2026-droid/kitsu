@@ -89,6 +89,7 @@ export function ChatPage() {
     notifyUserInteraction,
     setUserConversationBusy,
     applyQuickActionCommand,
+    lastPcAction,
     notifyPcAction,
     isScreenAssisting,
     runScreenAssist,
@@ -629,6 +630,7 @@ export function ChatPage() {
     setConfirmingMsgId(messageId);
     try {
       const result = await api.confirmPcAction(confirmationId, approved);
+      notifyPcAction({ ...result, confirmationId, requiresConfirmation: false });
       setPcActionsByMsgId((prev) => ({
         ...prev,
         [messageId]: { ...result, requiresConfirmation: false },
@@ -643,6 +645,24 @@ export function ChatPage() {
       setConfirmingMsgId(null);
     }
   };
+
+  useEffect(() => {
+    if (!lastPcAction?.confirmationId || lastPcAction.requiresConfirmation) return;
+    setPcActionsByMsgId((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [msgId, action] of Object.entries(prev)) {
+        if (
+          action.requiresConfirmation &&
+          action.confirmationId === lastPcAction.confirmationId
+        ) {
+          next[msgId] = { ...lastPcAction, requiresConfirmation: false };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [lastPcAction]);
 
   const handleResolveMcpConfirmation = async (
     messageId: string,

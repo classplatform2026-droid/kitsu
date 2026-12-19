@@ -59,8 +59,9 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
   const [confirmBusy, setConfirmBusy] = useState(false);
 
   const renderLivePcActionCard = () => {
-    if (!isLiveVoiceActive || !lastPcAction) return null;
+    if (!lastPcAction) return null;
     const needsConfirm = Boolean(lastPcAction.requiresConfirmation && lastPcAction.confirmationId);
+    if (!isLiveVoiceActive && !needsConfirm) return null;
     const rawUrl =
       typeof lastPcAction.data?.url === 'string'
         ? lastPcAction.data.url
@@ -73,11 +74,12 @@ export function LiveVoicePanel({ compact = false }: LiveVoicePanelProps) {
     if (!needsConfirm && !safeUrl && !savedFilename) return null;
 
     const handleConfirm = async (approved: boolean) => {
-      if (!lastPcAction.confirmationId || confirmBusy) return;
+      const confirmationId = lastPcAction.confirmationId;
+      if (!confirmationId || confirmBusy) return;
       setConfirmBusy(true);
       try {
-        const res = await api.confirmPcAction(lastPcAction.confirmationId, approved);
-        notifyPcAction({ ...res, requiresConfirmation: false });
+        const res = await api.confirmPcAction(confirmationId, approved);
+        notifyPcAction({ ...res, confirmationId, requiresConfirmation: false });
       } finally {
         setConfirmBusy(false);
       }

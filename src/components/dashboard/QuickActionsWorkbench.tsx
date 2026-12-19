@@ -258,8 +258,11 @@ export function QuickActionsWorkbench({
     if (lastPcAction.requiresConfirmation && lastPcAction.confirmationId) {
       setPendingLockConfirmId(lastPcAction.confirmationId);
       setActiveTool('pc');
-    } else if (lastPcAction.ok && activeTool === 'pc') {
-      void refreshPcStatus();
+    } else {
+      setPendingLockConfirmId(null);
+      if (lastPcAction.ok && activeTool === 'pc') {
+        void refreshPcStatus();
+      }
     }
     setPcFeedback({
       ok: lastPcAction.ok,
@@ -701,6 +704,7 @@ export function QuickActionsWorkbench({
     setPcBusyAction('lock');
     try {
       const res = await api.confirmPcAction(confirmationId, approved);
+      notifyPcAction({ ...res, confirmationId, requiresConfirmation: false });
       setPcFeedback({
         ok: res.ok,
         text: approved

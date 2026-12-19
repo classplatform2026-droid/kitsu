@@ -372,6 +372,18 @@ export function registerIpcHandlers(params: {
     }
   });
 
+  ipcMain.on('kitsu:sync-pc-action', (event, payload: Record<string, unknown> | null) => {
+    const mainWin = params.getMainWindow();
+    const compWin = params.getCompanionWindow();
+    const safePayload = payload && typeof payload === 'object' ? payload : null;
+    if (mainWin && !mainWin.isDestroyed() && mainWin.webContents.id !== event.sender.id) {
+      mainWin.webContents.send('kitsu:pc-action-updated', safePayload);
+    }
+    if (compWin && !compWin.isDestroyed() && compWin.webContents.id !== event.sender.id) {
+      compWin.webContents.send('kitsu:pc-action-updated', safePayload);
+    }
+  });
+
   ipcMain.on('kitsu:save-companion-pos', (_event, pos: { x: number; y: number }) => {
     if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
       params.saveCompanionPosition(pos.x, pos.y);

@@ -40,7 +40,7 @@ describe('Bond, Mood Memory & Kitsu Personal Lore', () => {
 
     assert.equal(snap.isSulky, true);
     assert.equal(snap.mood, 'sulky');
-    assert.equal(snap.recommendedEmotion, 'angry');
+    assert.equal(snap.recommendedEmotion, 'sad');
     assert.ok(snap.neglectHours >= 25);
     assert.ok(snap.reunionGreetingBangla && snap.reunionGreetingBangla.includes('অভিমান') || snap.reunionGreetingBangla?.includes('হুহ'));
 
@@ -121,7 +121,7 @@ describe('Bond, Mood Memory & Kitsu Personal Lore', () => {
         detectedAt: new Date().toISOString(),
       },
     });
-    assert.ok(promptBlock.includes('KITSU PERSONALITY, BOND & MOOD MEMORY'));
+    assert.ok(promptBlock.includes('KITSU PERSONALITY, BOND & NATURAL EMOTIONAL STATE'));
     assert.ok(promptBlock.includes('Kesariya'));
     assert.ok(promptBlock.length < 900);
   });

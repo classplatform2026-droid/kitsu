@@ -159,6 +159,8 @@ interface KitsuElectronBridge {
   onAutonomousStateUpdate?: (cb: (snapshot: AutonomousActivitySnapshot) => void) => () => void;
   syncProactiveCheckIn?: (payload: ProactiveCheckInPayload | null) => void;
   onProactiveCheckInUpdate?: (cb: (payload: ProactiveCheckInPayload | null) => void) => () => void;
+  syncPcAction?: (payload: PcControlCommandResponse | null) => void;
+  onPcActionUpdate?: (cb: (payload: PcControlCommandResponse | null) => void) => () => void;
   saveCompanionPosition?: (x: number, y: number) => void;
   openExternalUrl?: (url: string) => void;
   setStartWithWindows?: (enabled: boolean) => void;
@@ -342,7 +344,11 @@ interface KitsuContextValue {
   applyQuickActionCommand: (cmd: QuickActionCommandResult) => string;
   lastPcAction: PcControlCommandResponse | null;
   lastPcActionAt: number;
+  pendingPcConfirmation: PcControlCommandResponse | null;
+  isConfirmingPcAction: boolean;
   notifyPcAction: (pc?: PcControlCommandResponse) => void;
+  resolvePendingPcConfirmation: (approved: boolean) => Promise<PcControlCommandResponse | null>;
+  dismissPendingPcConfirmation: () => void;
   timerState: CountdownTimerState;
   selectTimerPreset: (mode: TimerPresetMode, durationSeconds: number, label: string) => void;
   startTimer: () => void;
@@ -651,6 +657,8 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   });
   const [lastPcAction, setLastPcAction] = useState<PcControlCommandResponse | null>(null);
   const [lastPcActionAt, setLastPcActionAt] = useState(0);
+  const [pendingPcConfirmation, setPendingPcConfirmation] = useState<PcControlCommandResponse | null>(null);
+  const [isConfirmingPcAction, setIsConfirmingPcAction] = useState(false);
   const [emotion, setEmotionState] = useState<KitsuEmotion>('happy');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isSynthesizingVoice, setIsSynthesizingVoice] = useState(false);
@@ -1197,6 +1205,30 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
             proactiveAutoDismissTimer.current = window.setTimeout(() => {
               setProactiveCheckIn(null);
             }, 32000);
+          }
+        })
+      );
+    }
+
+    if (bridge.onPcActionUpdate) {
+      cleanups.push(
+        bridge.onPcActionUpdate((payload) => {
+          if (!payload) {
+            setPendingPcConfirmation(null);
+            return;
+          }
+          setLastPcAction(payload);
+          setLastPcActionAt(Date.now());
+          if (payload.requiresConfirmation && payload.confirmationId) {
+            setPendingPcConfirmation(payload);
+          } else {
+            setPendingPcConfirmation((prev) => {
+              if (!prev) return null;
+              if (!payload.confirmationId || prev.confirmationId === payload.confirmationId) {
+                return null;
+              }
+              return prev;
+            });
           }
         })
       );
@@ -1949,9 +1981,64 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const notifyPcAction = useCallback((pc?: PcControlCommandResponse) => {
     if (pc) {
       setLastPcAction(pc);
+      if (pc.requiresConfirmation && pc.confirmationId) {
+        setPendingPcConfirmation(pc);
+      } else {
+        setPendingPcConfirmation((prev) => {
+          if (!prev) return null;
+          if (!pc.confirmationId || prev.confirmationId === pc.confirmationId) {
+            return null;
+          }
+          return prev;
+        });
+      }
+      window.kitsuDesktop?.syncPcAction?.(pc);
     }
     setLastPcActionAt(Date.now());
   }, []);
+
+  const dismissPendingPcConfirmation = useCallback(() => {
+    setPendingPcConfirmation(null);
+    window.kitsuDesktop?.syncPcAction?.(null);
+  }, []);
+
+  const resolvePendingPcConfirmation = useCallback(
+    async (approved: boolean): Promise<PcControlCommandResponse | null> => {
+      const target = pendingPcConfirmation;
+      if (!target?.confirmationId || isConfirmingPcAction) return null;
+      setIsConfirmingPcAction(true);
+      try {
+        const res = await api.confirmPcAction(target.confirmationId, approved);
+        const resolved: PcControlCommandResponse = {
+          ...res,
+          confirmationId: target.confirmationId,
+          requiresConfirmation: false,
+        };
+        notifyPcAction(resolved);
+        setEmotionState(resolved.emotion || (approved ? 'happy' : 'neutral'));
+        return resolved;
+      } catch (err) {
+        const failed: PcControlCommandResponse = {
+          ok: false,
+          status: 'failed',
+          toolName: target.toolName,
+          intent: target.intent,
+          riskLevel: target.riskLevel,
+          confirmationId: target.confirmationId,
+          requiresConfirmation: false,
+          bengaliResponse:
+            err instanceof Error ? err.message : 'অনুমোদন প্রক্রিয়া সম্পন্ন হয়নি।',
+          emotion: 'sad',
+          error: err instanceof Error ? err.message : 'Confirmation failed',
+        };
+        notifyPcAction(failed);
+        return failed;
+      } finally {
+        setIsConfirmingPcAction(false);
+      }
+    },
+    [pendingPcConfirmation, isConfirmingPcAction, notifyPcAction]
+  );
 
   const applyQuickActionCommand = useCallback(
     (cmd: QuickActionCommandResult): string => {
@@ -3709,7 +3796,11 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         applyQuickActionCommand,
         lastPcAction,
         lastPcActionAt,
+        pendingPcConfirmation,
+        isConfirmingPcAction,
         notifyPcAction,
+        resolvePendingPcConfirmation,
+        dismissPendingPcConfirmation,
         timerState,
         selectTimerPreset,
         startTimer,

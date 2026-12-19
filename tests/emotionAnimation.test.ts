@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveEmotionAnimationRig } from '../src/services/companion/emotionAnimationEngine';
-import { resolveKitsuPalette } from '../src/services/companion/characterTheme';
+import { resolveEmotionAnimationRig } from '../src/services/companion/emotionAnimationEngine.ts';
+import { resolveKitsuPalette } from '../src/services/companion/characterTheme.ts';
 import {
   compute25DHeadParallax,
   resolveSpeakViseme,
   sampleOrganicBreathWave,
   stepHarmonicSpring,
-} from '../src/services/companion/naturalMotionPhysics';
-import type { KitsuEmotion } from '../src/types/kitsu';
+} from '../src/services/companion/naturalMotionPhysics.ts';
+import type { KitsuEmotion } from '../src/types/kitsu.ts';
 
 const ALL_EMOTIONS: KitsuEmotion[] = [
   'neutral',
