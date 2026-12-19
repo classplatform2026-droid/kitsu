@@ -120,7 +120,11 @@ export type QuickActionCommandKind =
   | 'note_list'
   | 'floating_toggle'
   | 'pc_tab_open'
-  | 'schedule_add';
+  | 'schedule_add'
+  | 'app_navigate'
+  | 'app_system'
+  | 'app_setting'
+  | 'character_pref';
 
 export interface ClientWorkbenchSnapshot {
   timer?: {
@@ -176,7 +180,11 @@ export interface AiQuickActionPayload {
     | 'floating_toggle'
     | 'tab_switch'
     | 'pc_tab_open'
-    | 'schedule_add';
+    | 'schedule_add'
+    | 'app_navigate'
+    | 'app_system'
+    | 'app_setting'
+    | 'character_pref';
   title?: string;
   note?: string;
   due_at?: string | null;
@@ -201,6 +209,12 @@ export interface AiQuickActionPayload {
   scheduleDaysOfWeek?: number[];
   scheduleActionType?: ScheduleActionType;
   schedulePrompt?: string;
+  targetPage?: NavPage;
+  targetSubTab?: string;
+  systemAction?: string;
+  settingKey?: string;
+  settingValue?: boolean | string | number;
+  prefillText?: string;
 }
 
 export interface QuickActionCommandResult {
@@ -220,6 +234,12 @@ export interface QuickActionCommandResult {
     note?: StickyNoteItem;
     notes?: StickyNoteItem[];
     schedule?: ScheduledAutomation;
+    targetPage?: NavPage;
+    targetSubTab?: string;
+    systemAction?: string;
+    settingKey?: string;
+    settingValue?: boolean | string | number;
+    prefillText?: string;
   };
 }
 

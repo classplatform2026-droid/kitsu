@@ -82,6 +82,7 @@ export function DashboardPage() {
     toggleTask,
     deleteTask,
     clearCompletedTasks,
+    executeAppAutomation,
     notifyPcAction,
     floatingOverlayOpen,
     setFloatingOverlayOpen,
@@ -240,6 +241,15 @@ export function DashboardPage() {
     const shouldSpeak = settings.voice.autoSpeakReplies !== false && settings.voice.ttsEnabled;
     if (shouldSpeak) {
       unlockAudioContext();
+    }
+
+    if (!cleaned.includes('Attached file (')) {
+      const appRes = await executeAppAutomation(cleaned, { speak: shouldSpeak });
+      if (appRes?.handled) {
+        setTemporaryManualReaction(appRes.replyText, 4800);
+        setEmotion(appRes.emotion || 'happy', { durationMs: 3600 });
+        return;
+      }
     }
 
     if (!cleaned.includes('Attached file (') && settings.pc_control?.enabled !== false) {

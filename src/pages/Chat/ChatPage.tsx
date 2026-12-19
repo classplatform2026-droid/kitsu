@@ -89,6 +89,7 @@ export function ChatPage() {
     notifyUserInteraction,
     setUserConversationBusy,
     applyQuickActionCommand,
+    executeAppAutomation,
     lastPcAction,
     notifyPcAction,
     isScreenAssisting,
@@ -251,6 +252,13 @@ export function ChatPage() {
     const text = (overrideText ?? input).trim();
     if (!text || isStreaming) return;
     notifyUserInteraction();
+    if (!text.includes('Attached file (')) {
+      const appRes = await executeAppAutomation(text, { speak: autoSpeakRef.current });
+      if (appRes?.handled) {
+        if (!overrideText) setInput('');
+        return;
+      }
+    }
     if (!isOnline) {
       setErrorMsg(
         'Offline Mode: Sending AI messages requires an internet connection. Cached conversations remain readable.'

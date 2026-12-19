@@ -2,6 +2,7 @@ import { Menu, Mic, MicOff, PhoneOff, Plus } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import type { NavPage } from '../../types/kitsu';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { GlobalVoiceCommandButton } from '../voice/GlobalVoiceCommandButton';
 
 interface TopBarProps {
   onOpenMobileNav?: () => void;
@@ -87,6 +88,7 @@ export function TopBar({ onOpenMobileNav }: TopBarProps) {
           </div>
         )}
 
+        <GlobalVoiceCommandButton />
         <PWAInstallButton compact />
 
         <button

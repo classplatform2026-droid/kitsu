@@ -21,6 +21,10 @@ import {
 } from '../services/games/gameMemoryStore';
 import { RANDOM_GAME_INVITATIONS } from '../services/games/miniGameLogic';
 import { parseVoiceGameCommand } from '../services/games/voiceGameCommandParser';
+import {
+  parseAppAutomationCommand,
+  type AppAutomationCommand,
+} from '../services/quickActions/appAutomationRouter';
 import type {
   GameInvitation,
   GameMemoryStore,
@@ -342,6 +346,12 @@ interface KitsuContextValue {
   activeQuickActionTab: QuickActionToolId;
   setActiveQuickActionTab: (tab: QuickActionToolId) => void;
   applyQuickActionCommand: (cmd: QuickActionCommandResult) => string;
+  executeAppAutomation: (
+    text: string,
+    options?: { speak?: boolean }
+  ) => Promise<{ handled: boolean; replyText: string; emotion: KitsuEmotion } | null>;
+  appVoiceNotice: string | null;
+  clearAppVoiceNotice: () => void;
   lastPcAction: PcControlCommandResponse | null;
   lastPcActionAt: number;
   pendingPcConfirmation: PcControlCommandResponse | null;
@@ -659,6 +669,19 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const [lastPcActionAt, setLastPcActionAt] = useState(0);
   const [pendingPcConfirmation, setPendingPcConfirmation] = useState<PcControlCommandResponse | null>(null);
   const [isConfirmingPcAction, setIsConfirmingPcAction] = useState(false);
+  const [appVoiceNotice, setAppVoiceNotice] = useState<string | null>(null);
+  const appVoiceNoticeTimerRef = useRef<number | null>(null);
+  const startLiveConvRef = useRef<(() => Promise<void>) | null>(null);
+  const endLiveConvRef = useRef<(() => void) | null>(null);
+  const toggleLiveMuteRef = useRef<(() => void) | null>(null);
+  const appScreenAssistRef = useRef<((req: ScreenAssistRequest) => Promise<ScreenAssistResponse>) | null>(null);
+  const pendingPcConfirmRef = useRef<PcControlCommandResponse | null>(null);
+  pendingPcConfirmRef.current = pendingPcConfirmation;
+  const isMicMutedRef = useRef(false);
+  const isLiveVoiceActiveRef = useRef(false);
+  const executeAppAutomationRef = useRef<
+    ((text: string, options?: { speak?: boolean }) => Promise<{ handled: boolean; replyText: string; emotion: KitsuEmotion } | null>) | null
+  >(null);
   const [emotion, setEmotionState] = useState<KitsuEmotion>('happy');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isSynthesizingVoice, setIsSynthesizingVoice] = useState(false);
@@ -2182,6 +2205,82 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           }
           void refreshSchedules();
           break;
+        case 'app_navigate':
+          if (cmd.payload?.targetPage) {
+            applyParsedAppAutomationRef.current?.({
+              kind: 'app_navigate',
+              targetPage: cmd.payload.targetPage,
+              targetSubTab: cmd.payload.targetSubTab as
+                | ChatsHubTab
+                | ToolsHubTab
+                | CharacterHubTab
+                | SettingsHubTab
+                | QuickActionToolId
+                | undefined,
+              prefillText: cmd.payload.prefillText,
+              replyText: cmd.replyText,
+              emotion: cmd.emotion || 'happy',
+            });
+          }
+          break;
+        case 'app_system':
+          if (cmd.payload?.systemAction) {
+            applyParsedAppAutomationRef.current?.({
+              kind: 'app_system',
+              systemAction: cmd.payload.systemAction as AppAutomationCommand extends {
+                kind: 'app_system';
+                systemAction: infer S;
+              }
+                ? S
+                : never,
+              prefillText: cmd.payload.prefillText,
+              replyText: cmd.replyText,
+              emotion: cmd.emotion || 'happy',
+            });
+          }
+          break;
+        case 'app_setting':
+          if (cmd.payload?.settingKey && cmd.payload.settingValue !== undefined) {
+            const rawVal = cmd.payload.settingValue;
+            const parsedVal =
+              rawVal === 'true' ? true : rawVal === 'false' ? false : rawVal;
+            applyParsedAppAutomationRef.current?.({
+              kind: 'app_setting',
+              settingKey: cmd.payload.settingKey as Extract<
+                AppAutomationCommand,
+                { kind: 'app_setting' }
+              >['settingKey'],
+              settingValue: parsedVal as boolean | string,
+              replyText: cmd.replyText,
+              emotion: cmd.emotion || 'happy',
+            });
+          }
+          break;
+        case 'character_pref':
+          if (cmd.payload?.settingKey && cmd.payload.settingValue !== undefined) {
+            const rawVal = cmd.payload.settingValue;
+            const numVal =
+              typeof rawVal === 'number'
+                ? rawVal
+                : rawVal === 'true'
+                  ? 1
+                  : rawVal === 'false'
+                    ? 0
+                    : Number(rawVal);
+            if (Number.isFinite(numVal)) {
+              applyParsedAppAutomationRef.current?.({
+                kind: 'character_pref',
+                settingKey: cmd.payload.settingKey as Extract<
+                  AppAutomationCommand,
+                  { kind: 'character_pref' }
+                >['settingKey'],
+                settingValue: numVal,
+                replyText: cmd.replyText,
+                emotion: cmd.emotion || 'happy',
+              });
+            }
+          }
+          break;
       }
       return cmd.replyText;
     },
@@ -2199,6 +2298,212 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       setFloatingOverlayOpen,
     ]
   );
+
+  const clearAppVoiceNotice = useCallback(() => {
+    if (appVoiceNoticeTimerRef.current) {
+      window.clearTimeout(appVoiceNoticeTimerRef.current);
+      appVoiceNoticeTimerRef.current = null;
+    }
+    setAppVoiceNotice(null);
+  }, []);
+
+  const showAppVoiceNotice = useCallback((msg: string, ms = 4200) => {
+    if (appVoiceNoticeTimerRef.current) {
+      window.clearTimeout(appVoiceNoticeTimerRef.current);
+    }
+    setAppVoiceNotice(msg);
+    appVoiceNoticeTimerRef.current = window.setTimeout(() => {
+      setAppVoiceNotice(null);
+      appVoiceNoticeTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  const applyParsedAppAutomation = useCallback(
+    (cmd: AppAutomationCommand): string => {
+      setEmotion(cmd.emotion || 'happy', { durationMs: 3600 });
+      let finalReply = cmd.replyText;
+
+      if (cmd.kind === 'app_navigate') {
+        const sub = cmd.targetSubTab;
+        if (cmd.targetPage === 'dashboard') {
+          if (sub && ['tasks', 'timer', 'stopwatch', 'notes', 'pc'].includes(sub)) {
+            setActiveQuickActionTab(sub as QuickActionToolId);
+          }
+          setPage('dashboard');
+        } else if (cmd.targetPage === 'chats') {
+          if (sub === 'history' || sub === 'chat') setChatsTab(sub);
+          setPage('chats');
+        } else if (cmd.targetPage === 'tools') {
+          if (
+            sub &&
+            [
+              'agent',
+              'doc_brain',
+              'games',
+              'pc_control',
+              'mobile_remote',
+              'todo',
+              'vault',
+              'schedules',
+            ].includes(sub)
+          ) {
+            setToolsTab(sub as ToolsHubTab);
+          }
+          setPage('tools');
+        } else if (cmd.targetPage === 'character') {
+          if (sub === 'look' || sub === 'voice') setCharacterTab(sub);
+          setPage('character');
+        } else if (cmd.targetPage === 'settings') {
+          if (sub === 'general' || sub === 'api') setSettingsTab(sub);
+          setPage('settings');
+        } else {
+          setPage(cmd.targetPage);
+        }
+      } else if (cmd.kind === 'app_system') {
+        switch (cmd.systemAction) {
+          case 'chat_new':
+            void createNewChat();
+            break;
+          case 'cursor_hud_open':
+            window.dispatchEvent(
+              new CustomEvent('kitsu:open-cursor-hud', {
+                detail: cmd.prefillText ? { prompt: cmd.prefillText } : undefined,
+              })
+            );
+            break;
+          case 'cursor_hud_close':
+            window.dispatchEvent(new Event('kitsu:close-cursor-hud'));
+            break;
+          case 'phone_mic_open':
+            setPhoneMicModalOpen(true);
+            break;
+          case 'phone_mic_close':
+            setPhoneMicModalOpen(false);
+            break;
+          case 'floating_show':
+            if (window.kitsuDesktop?.isElectron) window.kitsuDesktop.toggleCompanion?.(true);
+            else setFloatingOverlayOpen(true);
+            break;
+          case 'floating_hide':
+            if (window.kitsuDesktop?.isElectron) window.kitsuDesktop.toggleCompanion?.(false);
+            else setFloatingOverlayOpen(false);
+            break;
+          case 'floating_toggle':
+            if (window.kitsuDesktop?.isElectron) window.kitsuDesktop.toggleCompanion?.();
+            else setFloatingOverlayOpen(!floatingOverlayOpen);
+            break;
+          case 'screen_help_run':
+            void appScreenAssistRef.current?.({ mode: 'explain' });
+            break;
+          case 'voice_stop':
+            stopVoicePlayback();
+            break;
+          case 'voice_mute':
+            if (isLiveVoiceActiveRef.current && !isMicMutedRef.current) {
+              toggleLiveMuteRef.current?.();
+            }
+            break;
+          case 'voice_unmute':
+            if (isLiveVoiceActiveRef.current && isMicMutedRef.current) {
+              toggleLiveMuteRef.current?.();
+            }
+            break;
+          case 'live_voice_start':
+            void startLiveConvRef.current?.();
+            break;
+          case 'live_voice_end':
+            endLiveConvRef.current?.();
+            break;
+          case 'confirm_approve':
+            void resolvePendingPcConfirmation(true);
+            break;
+          case 'confirm_cancel':
+            void resolvePendingPcConfirmation(false);
+            break;
+          case 'workspace_refresh':
+            void refreshAll();
+            break;
+          case 'app_status':
+            finalReply = `আমি এখন "${pageRef.current}" পেজে আছি। লাইভ ভয়েস ${
+              isLiveVoiceActiveRef.current ? 'চালু' : 'বন্ধ'
+            }, মেমোরি ${settingsRef.current.memory_enabled ? 'চালু' : 'বন্ধ'}।`;
+            break;
+        }
+      } else if (cmd.kind === 'app_setting') {
+        const cur = settingsRef.current;
+        if (cmd.settingKey === 'pc_control.enabled') {
+          void updateAppSettings({
+            pc_control: {
+              enabled: Boolean(cmd.settingValue),
+              wakeWordEnabled: cur.pc_control?.wakeWordEnabled ?? false,
+              wakeWord: cur.pc_control?.wakeWord ?? 'kitsu',
+              allowScreenVisionUpload: cur.pc_control?.allowScreenVisionUpload ?? false,
+              logRetentionDays: cur.pc_control?.logRetentionDays ?? 30,
+            },
+          });
+        } else if (cmd.settingKey === 'voice.autoSpeakReplies') {
+          void updateAppSettings({
+            voice: { ...cur.voice, autoSpeakReplies: Boolean(cmd.settingValue) },
+          });
+        } else if (cmd.settingKey === 'voice.ttsEnabled') {
+          void updateAppSettings({
+            voice: { ...cur.voice, ttsEnabled: Boolean(cmd.settingValue) },
+          });
+        } else if (cmd.settingKey === 'language') {
+          const langVal =
+            cmd.settingValue === 'bn' || cmd.settingValue === 'en' ? cmd.settingValue : 'auto';
+          void updateAppSettings({ language: langVal });
+        } else {
+          void updateAppSettings({
+            [cmd.settingKey]: Boolean(cmd.settingValue),
+          } as Partial<AppSettings>);
+        }
+      } else if (cmd.kind === 'character_pref') {
+        void updateCharacterPrefs({
+          [cmd.settingKey]: cmd.settingValue,
+        } as Partial<CharacterPreferences>);
+      }
+
+      showAppVoiceNotice(finalReply);
+      return finalReply;
+    },
+    [
+      createNewChat,
+      floatingOverlayOpen,
+      refreshAll,
+      resolvePendingPcConfirmation,
+      setEmotion,
+      setFloatingOverlayOpen,
+      showAppVoiceNotice,
+      stopVoicePlayback,
+      updateAppSettings,
+      updateCharacterPrefs,
+    ]
+  );
+
+  const applyParsedAppAutomationRef = useRef<((cmd: AppAutomationCommand) => string) | null>(null);
+  applyParsedAppAutomationRef.current = applyParsedAppAutomation;
+
+  const executeAppAutomation = useCallback(
+    async (
+      text: string,
+      options?: { speak?: boolean }
+    ): Promise<{ handled: boolean; replyText: string; emotion: KitsuEmotion } | null> => {
+      const hasPendingConfirm = Boolean(
+        pendingPcConfirmRef.current?.requiresConfirmation &&
+          pendingPcConfirmRef.current?.confirmationId
+      );
+      const parsed = parseAppAutomationCommand(text, { hasPendingConfirm });
+      if (!parsed) return null;
+      const replyText = applyParsedAppAutomation(parsed);
+      if (options?.speak && settingsRef.current.voice.ttsEnabled && replyText) {
+        void speakMessage(replyText, parsed.emotion);
+      }
+      return { handled: true, replyText, emotion: parsed.emotion };
+    },
+    [applyParsedAppAutomation, speakMessage]
+  );
+  executeAppAutomationRef.current = executeAppAutomation;
 
   // Automatic scheduled due-task & recurring automation executor
   const tasksRef = useRef(tasks);
@@ -2588,6 +2893,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
               };
             }
           }
+          // 2.5. Full App Page, Tab, Overlay & Setting Voice Automation (zero LLM calls)
+          if (executeAppAutomationRef.current) {
+            const appRes = await executeAppAutomationRef.current(transcript);
+            if (appRes?.handled) {
+              return appRes;
+            }
+          }
           // 3. PC Control voice commands (chatMode=true so normal conversation passes through cleanly)
           if (settingsRef.current.pc_control?.enabled !== false) {
             try {
@@ -2782,6 +3094,11 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   }, [isCompanionWindow, localLiveVoiceActive, liveVoiceState, isMicMuted]);
 
   const isLiveVoiceActive = isCompanionWindow ? syncedLiveVoiceActive : localLiveVoiceActive;
+  isMicMutedRef.current = isMicMuted;
+  isLiveVoiceActiveRef.current = isLiveVoiceActive;
+  startLiveConvRef.current = startLiveConversation;
+  endLiveConvRef.current = endLiveConversation;
+  toggleLiveMuteRef.current = toggleLiveMute;
 
   const lastVoiceSyncAtRef = useRef(0);
   const prevVoiceFlagRef = useRef<{ speaking: boolean; live: boolean }>({
@@ -3513,6 +3830,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const runScreenAssistRef = useRef(runScreenAssist);
   runScreenAssistRef.current = runScreenAssist;
+  appScreenAssistRef.current = runScreenAssist;
 
   const triggerScreenHotkeyAction = useCallback(() => {
     if (window.kitsuDesktop?.isElectron && window.kitsuDesktop.triggerScreenHotkey) {
@@ -3794,6 +4112,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         activeQuickActionTab,
         setActiveQuickActionTab,
         applyQuickActionCommand,
+        executeAppAutomation,
+        appVoiceNotice,
+        clearAppVoiceNotice,
         lastPcAction,
         lastPcActionAt,
         pendingPcConfirmation,

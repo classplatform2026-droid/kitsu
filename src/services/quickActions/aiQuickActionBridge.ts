@@ -277,7 +277,12 @@ export function buildQuickActionsPromptInstructions(): string {
      - {"type":"floating_toggle","floatingVisible":true}
      - {"type":"tab_switch","toolTab":"tasks|timer|stopwatch|notes|pc"}
      - {"type":"pc_tab_open"}
-  6) Recurring Scheduled Automations (use ONLY when the user wants a repeating daily/weekly/interval/startup automation or daily briefing):
+  6) Full App Page & System Automation:
+     - {"type":"app_navigate","targetPage":"dashboard|chats|tools|mcp|memory|character|settings","targetSubTab":"optional: chat|history|agent|doc_brain|games|pc_control|mobile_remote|vault|todo|schedules|look|voice|general|api|tasks|timer|stopwatch|notes"}
+     - {"type":"app_system","systemAction":"chat_new|cursor_hud_open|cursor_hud_close|phone_mic_open|phone_mic_close|floating_show|floating_hide|floating_toggle|screen_help_run|voice_stop|voice_mute|voice_unmute|live_voice_start|live_voice_end|confirm_approve|confirm_cancel|workspace_refresh|app_status"}
+     - {"type":"app_setting","settingKey":"memory_enabled|auto_failover|smart_clipboard_enabled|screen_hotkey_enabled|vault_auto_scan_enabled|pc_control.enabled|voice.autoSpeakReplies|voice.ttsEnabled|language","settingValue":true}
+     - {"type":"character_pref","settingKey":"audio_vibe_sync_enabled|window_sitting_enabled|cursor_play_enabled|floating_size","settingValue":1}
+  7) Recurring Scheduled Automations (use ONLY when the user wants a repeating daily/weekly/interval/startup automation or daily briefing):
      - {"type":"schedule_add","title":"Automation name","scheduleActionType":"morning_briefing|ai_prompt|pc_command|mcp_workflow|wellbeing_reminder|vault_scan","scheduleFrequency":"daily|weekly|interval|startup|once","scheduleTimeOfDay":"08:00","scheduleIntervalMinutes":60,"scheduleDaysOfWeek":[0,1,2,3,4,5,6],"schedulePrompt":"Instruction or reminder text"}
 - Keep action tags hidden at the very end; never explain or mention [[action:...]] syntax in your visible reply.`;
 }
@@ -829,6 +834,94 @@ export async function executeAiQuickAction(
           `শিডিউল অটোমেশন তৈরি করেছি: "${schedule.name}" (${schedule.frequency})।`,
         emotion,
         payload: { schedule },
+      };
+    }
+
+    case 'app_navigate': {
+      const validPages = new Set([
+        'dashboard',
+        'chats',
+        'tools',
+        'mcp',
+        'memory',
+        'character',
+        'settings',
+      ]);
+      const targetPage =
+        typeof action.targetPage === 'string' && validPages.has(action.targetPage)
+          ? (action.targetPage as AiQuickActionPayload['targetPage'])
+          : null;
+      if (!targetPage) return null;
+      const targetSubTab =
+        typeof action.targetSubTab === 'string' && action.targetSubTab.trim()
+          ? action.targetSubTab.trim()
+          : undefined;
+      return {
+        handled: true,
+        kind: 'app_navigate',
+        toolTab: 'tasks',
+        replyText:
+          defaultReplyText ||
+          `${targetPage}${targetSubTab ? ` → ${targetSubTab}` : ''} খুলে দিয়েছি!`,
+        emotion,
+        payload: {
+          targetPage,
+          targetSubTab,
+          prefillText:
+            typeof action.prefillText === 'string' ? action.prefillText : undefined,
+        },
+      };
+    }
+
+    case 'app_system': {
+      const systemAction =
+        typeof action.systemAction === 'string' ? action.systemAction.trim() : '';
+      if (!systemAction) return null;
+      return {
+        handled: true,
+        kind: 'app_system',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || 'কাজটা করে দিয়েছি!',
+        emotion,
+        payload: {
+          systemAction,
+          prefillText:
+            typeof action.prefillText === 'string' ? action.prefillText : undefined,
+        },
+      };
+    }
+
+    case 'app_setting': {
+      const settingKey =
+        typeof action.settingKey === 'string' ? action.settingKey.trim() : '';
+      if (!settingKey || action.settingValue === undefined) return null;
+      return {
+        handled: true,
+        kind: 'app_setting',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || 'সেটিংস আপডেট করে দিয়েছি!',
+        emotion,
+        payload: {
+          settingKey,
+          settingValue: action.settingValue,
+        },
+      };
+    }
+
+    case 'character_pref': {
+      const settingKey =
+        typeof action.settingKey === 'string' ? action.settingKey.trim() : '';
+      if (!settingKey || action.settingValue === undefined) return null;
+      return {
+        handled: true,
+        kind: 'character_pref',
+        toolTab: 'tasks',
+        replyText: defaultReplyText || 'ক্যারেক্টার সেটিংস আপডেট করে দিয়েছি!',
+        emotion,
+        payload: {
+          settingKey,
+          settingValue: action.settingValue,
+        },
       };
     }
 

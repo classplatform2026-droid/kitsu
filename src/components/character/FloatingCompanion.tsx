@@ -361,13 +361,19 @@ export function FloatingCompanion({ mode }: FloatingCompanionProps) {
       setCursorHudPrefill(detail && typeof detail === 'object' ? detail : null);
       setCursorHudOpen(true);
     };
+    const onCloseHud = () => {
+      setCursorHudOpen(false);
+      setCursorHudPrefill(null);
+    };
     window.addEventListener('kitsu:open-cursor-hud', onOpenHud);
+    window.addEventListener('kitsu:close-cursor-hud', onCloseHud);
     const unsub = window.kitsuDesktop?.onGlobalCursorHotkey?.(() => {
       setCursorHudPrefill(null);
       setCursorHudOpen(true);
     });
     return () => {
       window.removeEventListener('kitsu:open-cursor-hud', onOpenHud);
+      window.removeEventListener('kitsu:close-cursor-hud', onCloseHud);
       unsub?.();
     };
   }, [mode]);
