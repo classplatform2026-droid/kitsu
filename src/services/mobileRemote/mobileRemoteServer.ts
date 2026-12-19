@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   addLog,
   addMessage,
@@ -39,6 +41,8 @@ import {
   getActiveWindowInfo,
 } from '../pcControl/screenController.ts';
 import { isEmergencyStopped } from '../pcControl/securityEngine.ts';
+import { generateCursorActionDraft, polishSpokenTranscript } from '../pcControl/cursorCommandService.ts';
+import { inspectActiveCursor, performHybridCursorType } from '../pcControl/cursorHelperBridge.ts';
 import {
   controlSystemVolume,
   getBatteryInfo,
@@ -50,10 +54,18 @@ import {
 } from '../pcControl/toolRegistry.ts';
 import { runAiGuidedQuickAction } from '../quickActions/aiQuickActionBridge.ts';
 import { tryProcessQuickActionCommand } from '../quickActions/quickActionCommandRouter.ts';
+import { synthesizeKitsuVoice } from '../voice/kitsuVoiceServer.ts';
+import {
+  bindLiveVoiceSocket,
+  transcribeSpeechAudio,
+  type BoundLiveVoiceSocket,
+  type LiveVoiceClientControlMessage,
+} from '../voice/liveVoiceServer.ts';
 import {
   attachPhoneMicWebSocket,
   registerPhoneMicPhoneRoutes,
 } from '../voice/phoneMicServer.ts';
+import { getOrCreateLanTlsCert } from './lanTlsCert.ts';
 
 const PAIR_TTL_MS = 10 * 60 * 1000; // 10 min per generated QR
 const DEVICE_SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8h paired session cap
@@ -63,6 +75,8 @@ const MAX_DESKTOP_EVENTS = 80;
 const RATE_WINDOW_MS = 5 * 60 * 1000;
 const MAX_PAIR_FAILURES = 8;
 const PREFERRED_LAN_PORT = 3399;
+const PREFERRED_LAN_HTTPS_PORT = 3443;
+const WS_AUTH_TIMEOUT_MS = 6000;
 
 interface PairedDeviceRecord {
   deviceId: string;
@@ -83,6 +97,7 @@ interface BridgeConfig {
   embeddedMode: boolean;
   distDir: string;
   preferLanPort?: number;
+  preferLanHttpsPort?: number;
 }
 
 const VIRTUAL_IFACE_REGEX = /vethernet|wsl|docker|virtualbox|vmware|hyper-v|vbox|loopback|tailscale|zerotier|hamachi|tun|tap/i;
@@ -173,10 +188,13 @@ export class MobileRemoteManager {
   private embeddedMode = false;
   private distDir = '';
   private preferLanPort = PREFERRED_LAN_PORT;
+  private preferLanHttpsPort = PREFERRED_LAN_HTTPS_PORT;
 
   private lanEnabled = false;
   private lanServer: http.Server | null = null;
   private lanPort: number | null = null;
+  private lanHttpsServer: https.Server | null = null;
+  private lanHttpsPort: number | null = null;
   private lanError: string | null = null;
 
   private sessionId = crypto.randomUUID();
@@ -192,12 +210,20 @@ export class MobileRemoteManager {
   private desktopEvents: MobileRemoteDesktopEvent[] = [];
   private eventSeq = 0;
   private mobileConversationId: string | null = null;
+  private desktopLiveVoice: { active: boolean; state: string; muted: boolean } = {
+    active: false,
+    state: 'off',
+    muted: false,
+  };
 
   public configure(cfg: BridgeConfig): void {
     this.embeddedMode = cfg.embeddedMode;
     this.distDir = cfg.distDir;
     if (typeof cfg.preferLanPort === 'number' && cfg.preferLanPort > 0) {
       this.preferLanPort = cfg.preferLanPort;
+    }
+    if (typeof cfg.preferLanHttpsPort === 'number' && cfg.preferLanHttpsPort > 0) {
+      this.preferLanHttpsPort = cfg.preferLanHttpsPort;
     }
     if (!this.embeddedMode) {
       // Standalone server already binds 0.0.0.0 on process.env.PORT
@@ -210,6 +236,13 @@ export class MobileRemoteManager {
       return this.lanServer && this.lanPort ? this.lanPort : null;
     }
     return Number(process.env.PORT) || 3000;
+  }
+
+  public getActiveLanHttpsPort(): number | null {
+    if (this.embeddedMode) {
+      return this.lanHttpsServer && this.lanHttpsPort ? this.lanHttpsPort : null;
+    }
+    return null;
   }
 
   public rotatePairingSession(options?: { newSessionId?: boolean; requirePin?: boolean }): void {
@@ -297,48 +330,92 @@ export class MobileRemoteManager {
 
     const server = http.createServer(lanApp);
     attachPhoneMicWebSocket(server);
+    this.attachMobileRemoteLiveWebSocket(server);
 
-    const boundPort = await new Promise<number>((resolve, reject) => {
-      const tryListen = (portToTry: number, allowFallback: boolean) => {
-        const onError = (err: NodeJS.ErrnoException) => {
-          server.removeListener('listening', onListening);
-          if (allowFallback && err.code === 'EADDRINUSE' && portToTry !== 0) {
-            tryListen(0, false);
-            return;
-          }
-          reject(err);
+    const listenServer = (srv: http.Server | https.Server, preferredPort: number) =>
+      new Promise<number>((resolve, reject) => {
+        const tryListen = (portToTry: number, allowFallback: boolean) => {
+          const onError = (err: NodeJS.ErrnoException) => {
+            srv.removeListener('listening', onListening);
+            if (allowFallback && err.code === 'EADDRINUSE' && portToTry !== 0) {
+              tryListen(0, false);
+              return;
+            }
+            reject(err);
+          };
+          const onListening = () => {
+            srv.removeListener('error', onError);
+            const addr = srv.address();
+            resolve(typeof addr === 'object' && addr ? addr.port : portToTry);
+          };
+          srv.once('error', onError);
+          srv.once('listening', onListening);
+          srv.listen(portToTry, '0.0.0.0');
         };
-        const onListening = () => {
-          server.removeListener('error', onError);
-          const addr = server.address();
-          resolve(typeof addr === 'object' && addr ? addr.port : portToTry);
-        };
-        server.once('error', onError);
-        server.once('listening', onListening);
-        server.listen(portToTry, '0.0.0.0');
-      };
-      tryListen(this.preferLanPort, true);
-    });
+        tryListen(preferredPort, true);
+      });
+
+    const boundPort = await listenServer(server, this.preferLanPort);
 
     this.lanServer = server;
     this.lanPort = boundPort;
     process.env.KITSU_LAN_PORT = String(boundPort);
-    addLog('info', 'mobile-remote', `Wi-Fi Mobile Remote bridge listening on 0.0.0.0:${boundPort}`);
+    addLog('info', 'mobile-remote', `Wi-Fi Mobile Remote HTTP bridge listening on 0.0.0.0:${boundPort}`);
+
+    // Start companion HTTPS bridge so mobile browsers get Secure Context (getUserMedia phone mic) on LAN
+    try {
+      const tlsBundle = getOrCreateLanTlsCert(getLanIpv4Addresses());
+      const httpsServer = https.createServer(
+        { key: tlsBundle.keyPem, cert: tlsBundle.certPem },
+        lanApp
+      );
+      attachPhoneMicWebSocket(httpsServer as unknown as http.Server);
+      this.attachMobileRemoteLiveWebSocket(httpsServer);
+      const boundHttpsPort = await listenServer(httpsServer, this.preferLanHttpsPort);
+      this.lanHttpsServer = httpsServer;
+      this.lanHttpsPort = boundHttpsPort;
+      process.env.KITSU_LAN_HTTPS_PORT = String(boundHttpsPort);
+      addLog(
+        'info',
+        'mobile-remote',
+        `Wi-Fi Mobile Remote HTTPS (Phone Mic) bridge listening on 0.0.0.0:${boundHttpsPort}`
+      );
+    } catch (tlsErr) {
+      this.lanHttpsServer = null;
+      this.lanHttpsPort = null;
+      addLog(
+        'warn',
+        'mobile-remote',
+        `HTTPS LAN bridge could not start (HTTP still active): ${
+          tlsErr instanceof Error ? tlsErr.message : String(tlsErr)
+        }`
+      );
+    }
+
     return boundPort;
   }
 
   public async stopEmbeddedLanServer(): Promise<void> {
     delete process.env.KITSU_LAN_PORT;
+    delete process.env.KITSU_LAN_HTTPS_PORT;
     this.lanPort = null;
-    const server = this.lanServer;
+    this.lanHttpsPort = null;
+
+    const closeOne = async (srv: http.Server | https.Server | null) => {
+      if (!srv) return;
+      await new Promise<void>((resolve) => {
+        srv.close(() => resolve());
+        if (typeof srv.closeAllConnections === 'function') {
+          srv.closeAllConnections();
+        }
+      });
+    };
+
+    const httpSrv = this.lanServer;
+    const httpsSrv = this.lanHttpsServer;
     this.lanServer = null;
-    if (!server) return;
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      if (typeof server.closeAllConnections === 'function') {
-        server.closeAllConnections();
-      }
-    });
+    this.lanHttpsServer = null;
+    await Promise.all([closeOne(httpSrv), closeOne(httpsSrv)]);
   }
 
   public revokeAllDevices(): number {
@@ -381,11 +458,10 @@ export class MobileRemoteManager {
     return Boolean(bucket && bucket.count >= MAX_PAIR_FAILURES);
   }
 
-  private authenticateBearer(req: Request): PairedDeviceRecord | null {
+  public authenticateBearerToken(rawToken: string): PairedDeviceRecord | null {
     if (!this.lanEnabled) return null;
     this.pruneExpired();
-    const auth = req.header('authorization') || '';
-    const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const token = rawToken.trim();
     if (!token) return null;
 
     for (const dev of this.devices.values()) {
@@ -395,6 +471,143 @@ export class MobileRemoteManager {
       }
     }
     return null;
+  }
+
+  private authenticateBearer(req: Request): PairedDeviceRecord | null {
+    const auth = req.header('authorization') || '';
+    const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    return this.authenticateBearerToken(token);
+  }
+
+  public attachMobileRemoteLiveWebSocket(server: http.Server | https.Server): void {
+    const wss = new WebSocketServer({ noServer: true });
+
+    server.prependListener('upgrade', (req, socket, head) => {
+      const reqUrl = req.url || '/';
+      let pathname = reqUrl;
+      try {
+        pathname = new URL(reqUrl, 'http://127.0.0.1').pathname;
+      } catch {
+        // keep raw path
+      }
+      if (pathname !== '/ws/mobile-remote-live') {
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    });
+
+    wss.on('connection', (clientWs: WebSocket) => {
+      let authenticatedDevice: PairedDeviceRecord | null = null;
+      let boundLive: BoundLiveVoiceSocket | null = null;
+
+      const sendRaw = (payload: Record<string, unknown>) => {
+        if (clientWs.readyState !== WebSocket.OPEN) return;
+        clientWs.send(JSON.stringify(payload));
+      };
+
+      const authTimer = setTimeout(() => {
+        if (!authenticatedDevice) {
+          sendRaw({ type: 'auth_error', error: 'Authentication timeout.' });
+          clientWs.close(4401, 'Auth timeout');
+        }
+      }, WS_AUTH_TIMEOUT_MS);
+
+      clientWs.on('message', (raw) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (!authenticatedDevice) {
+          if (msg.type !== 'auth' || typeof msg.token !== 'string') {
+            clearTimeout(authTimer);
+            sendRaw({ type: 'auth_error', error: 'First frame must authenticate with Bearer token.' });
+            clientWs.close(4401, 'Unauthorized');
+            return;
+          }
+          const device = this.authenticateBearerToken(msg.token);
+          if (!device) {
+            clearTimeout(authTimer);
+            sendRaw({ type: 'auth_error', error: 'Invalid or expired Mobile Remote session.' });
+            clientWs.close(4401, 'Unauthorized');
+            return;
+          }
+          clearTimeout(authTimer);
+          authenticatedDevice = device;
+
+          boundLive = bindLiveVoiceSocket(clientWs, {
+            onStateChange: (state) => {
+              device.lastSeenAt = Date.now();
+              if (state === 'listening' || state === 'speaking' || state === 'thinking') {
+                this.pushDesktopEvent({
+                  type: 'emotion_ping',
+                  emotion: state === 'speaking' ? 'happy' : state === 'thinking' ? 'thinking' : 'excited',
+                });
+              }
+            },
+            onQuickAction: (quickAction) => {
+              const tasks = quickAction.payload?.tasks ?? listTasks();
+              const notes = quickAction.payload?.notes ?? listStickyNotes();
+              this.pushDesktopEvent({
+                type: 'quick_action',
+                emotion: quickAction.emotion,
+                replyText: quickAction.replyText,
+                quickAction,
+                tasks,
+                notes,
+              });
+            },
+            onPcAction: (pcAction) => {
+              this.pushDesktopEvent({
+                type: 'pc_action',
+                emotion: pcAction.emotion,
+                replyText: pcAction.bengaliResponse,
+              });
+            },
+            onTurnComplete: ({ userText, assistantText, emotion }) => {
+              device.lastSeenAt = Date.now();
+              if (userText || assistantText) {
+                this.recordCommandLog({
+                  deviceLabel: `${device.deviceLabel} (Mic)`,
+                  commandText: userText || 'Phone Voice Turn',
+                  kind: 'ai',
+                  replyText: assistantText || 'Voice reply sent.',
+                  ok: true,
+                });
+                this.pushDesktopEvent({
+                  type: 'emotion_ping',
+                  emotion,
+                  replyText: assistantText || undefined,
+                });
+              }
+            },
+          });
+
+          sendRaw({
+            type: 'auth_ok',
+            deviceId: device.deviceId,
+            deviceLabel: device.deviceLabel,
+          });
+          return;
+        }
+
+        if (boundLive) {
+          boundLive.handleMessage(msg as unknown as LiveVoiceClientControlMessage);
+        }
+      });
+
+      clientWs.on('close', () => {
+        clearTimeout(authTimer);
+        if (boundLive) {
+          boundLive.close();
+          boundLive = null;
+        }
+      });
+    });
   }
 
   private pushDesktopEvent(
@@ -428,6 +641,7 @@ export class MobileRemoteManager {
     this.pruneExpired();
     const lanHosts = getLanIpv4Addresses();
     const activePort = this.getActiveLanPort();
+    const activeHttpsPort = this.getActiveLanHttpsPort();
     const lanRunning = this.embeddedMode ? Boolean(this.lanServer && activePort) : this.lanEnabled;
 
     if (Date.now() > this.pairExpiresAt) {
@@ -447,7 +661,14 @@ export class MobileRemoteManager {
         ? lanHosts.map((ip) => buildPairUrl(`http://${ip}:${activePort}`))
         : [];
 
-    const fallbackOrigin = req ? `${req.protocol}://${req.get('host') || `127.0.0.1:${activePort || 3000}`}` : `http://127.0.0.1:${activePort || 3000}`;
+    const httpsPairingUrls =
+      activeHttpsPort && lanHosts.length > 0
+        ? lanHosts.map((ip) => buildPairUrl(`https://${ip}:${activeHttpsPort}`))
+        : [];
+
+    const fallbackOrigin = req
+      ? `${req.protocol}://${req.get('host') || `127.0.0.1:${activePort || 3000}`}`
+      : `http://127.0.0.1:${activePort || 3000}`;
 
     const connectedDevices: MobileRemoteDeviceInfo[] = Array.from(this.devices.values()).map((d) => ({
       deviceId: d.deviceId,
@@ -463,6 +684,7 @@ export class MobileRemoteManager {
       lanEnabled: this.lanEnabled,
       lanRunning,
       lanPort: activePort,
+      lanHttpsPort: activeHttpsPort,
       lanError: this.lanError,
       sessionId: this.sessionId,
       pin: this.pin,
@@ -470,7 +692,9 @@ export class MobileRemoteManager {
       pairExpiresAt: this.pairExpiresAt,
       lanHosts,
       pairingUrls,
+      httpsPairingUrls,
       primaryPairingUrl: pairingUrls[0] || buildPairUrl(fallbackOrigin),
+      primaryHttpsPairingUrl: httpsPairingUrls[0] || null,
       connectedDevices,
       recentCommands: [...this.commandLogs],
       emergencyStopped: isEmergencyStopped(),
@@ -802,6 +1026,77 @@ export class MobileRemoteManager {
           emotion: 'happy',
           notes,
         };
+      } else if (
+        actionType === 'live_voice_toggle' ||
+        actionType === 'live_voice_start' ||
+        actionType === 'live_voice_stop'
+      ) {
+        const nextActive =
+          actionType === 'live_voice_start'
+            ? true
+            : actionType === 'live_voice_stop'
+              ? false
+              : !this.desktopLiveVoice.active;
+        const liveAction: 'toggle' | 'start' | 'stop' =
+          actionType === 'live_voice_start'
+            ? 'start'
+            : actionType === 'live_voice_stop'
+              ? 'stop'
+              : 'toggle';
+
+        this.desktopLiveVoice = {
+          active: nextActive,
+          state: nextActive ? 'connecting' : 'off',
+          muted: nextActive ? this.desktopLiveVoice.muted : false,
+        };
+        const replyText = nextActive
+          ? 'পিসিতে Live Voice চালু করেছি! এখন সরাসরি কথা বলো।'
+          : 'পিসির Live Voice বন্ধ করেছি।';
+        this.pushDesktopEvent({
+          type: 'live_voice_toggle',
+          liveVoiceAction: liveAction,
+          emotion: nextActive ? 'excited' : 'neutral',
+          replyText,
+        });
+        result = {
+          ok: true,
+          kind: 'quick',
+          replyText,
+          emotion: nextActive ? 'excited' : 'neutral',
+          liveVoice: { ...this.desktopLiveVoice },
+        };
+      } else if (actionType === 'live_voice_mute') {
+        if (!this.desktopLiveVoice.active) {
+          result = {
+            ok: false,
+            kind: 'quick',
+            replyText: 'আগে Live Voice চালু করো, তারপর মিউট করা যাবে।',
+            emotion: 'thinking',
+            liveVoice: { ...this.desktopLiveVoice },
+          };
+        } else {
+          const nextMuted = !this.desktopLiveVoice.muted;
+          this.desktopLiveVoice = {
+            ...this.desktopLiveVoice,
+            muted: nextMuted,
+          };
+          const replyText = nextMuted
+            ? 'Live Voice মাইক্রোফোন মিউট করেছি।'
+            : 'Live Voice মাইক্রোফোন আনমিউট করেছি।';
+          this.pushDesktopEvent({
+            type: 'live_voice_mute',
+            liveVoiceAction: 'mute_toggle',
+            emotion: nextMuted ? 'neutral' : 'happy',
+            replyText,
+          });
+          result = {
+            ok: true,
+            kind: 'quick',
+            replyText,
+            emotion: nextMuted ? 'neutral' : 'happy',
+            liveVoice: { ...this.desktopLiveVoice },
+          };
+        }
       }
 
       if (result) {
@@ -830,8 +1125,42 @@ export class MobileRemoteManager {
     let finalResult: MobileRemoteCommandResult | null = null;
 
     if (mode !== 'chat') {
+      // 0) Direct Live Voice natural trigger (English / Bangla / Banglish)
+      const lowerText = text.toLowerCase();
+      if (/\b(live\s*voice|লাইভ\s*ভয়েস|লাইভ\s*ভয়েস)\b/i.test(text)) {
+        const wantsStop = /\b(off|stop|end|close|bondho|bandho|off koro|বন্ধ)\b/i.test(lowerText);
+        const wantsStart = /\b(on|start|open|chalu|on koro|চালু)\b/i.test(lowerText);
+        const nextActive = wantsStop ? false : wantsStart ? true : !this.desktopLiveVoice.active;
+        const liveAction: 'toggle' | 'start' | 'stop' = wantsStop
+          ? 'stop'
+          : wantsStart
+            ? 'start'
+            : 'toggle';
+        this.desktopLiveVoice = {
+          active: nextActive,
+          state: nextActive ? 'connecting' : 'off',
+          muted: nextActive ? this.desktopLiveVoice.muted : false,
+        };
+        const replyText = nextActive
+          ? 'পিসিতে Live Voice চালু করেছি!'
+          : 'পিসির Live Voice বন্ধ করেছি।';
+        this.pushDesktopEvent({
+          type: 'live_voice_toggle',
+          liveVoiceAction: liveAction,
+          emotion: nextActive ? 'excited' : 'neutral',
+          replyText,
+        });
+        finalResult = {
+          ok: true,
+          kind: 'quick',
+          replyText,
+          emotion: nextActive ? 'excited' : 'neutral',
+          liveVoice: { ...this.desktopLiveVoice },
+        };
+      }
+
       // A) Try deterministic quick action first (timer, stopwatch, task, note)
-      const quickCmd = await tryProcessQuickActionCommand(text);
+      const quickCmd = finalResult ? null : await tryProcessQuickActionCommand(text);
       if (quickCmd?.handled) {
         const tasks = quickCmd.payload?.tasks ?? listTasks();
         const notes = quickCmd.payload?.notes ?? listStickyNotes();
@@ -1069,6 +1398,8 @@ export class MobileRemoteManager {
         platform: process.platform,
         deviceLabel: device.deviceLabel,
         emotion: 'happy',
+        lanHttpsPort: this.getActiveLanHttpsPort(),
+        liveVoice: { ...this.desktopLiveVoice },
         activeWindow: {
           title: winInfo.title || null,
           processName: winInfo.processName || null,
@@ -1222,6 +1553,206 @@ export class MobileRemoteManager {
       }
     });
 
+    // Fallback Phone Mic Voice Turn (transcribe audio -> execute command/AI -> optional Kitsu voice audio)
+    app.post('/api/mobile-remote/voice-turn', async (req: Request, res: Response) => {
+      const device = this.authenticateBearer(req);
+      if (!device) {
+        res.status(401).json({ ok: false, error: 'Unauthorized or disconnected session.' });
+        return;
+      }
+
+      const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'audio/webm';
+      const language = typeof req.body?.language === 'string' ? req.body.language.trim() : 'bn-BD';
+      const speakReply = req.body?.speakReply !== false;
+
+      if (!audioBase64) {
+        res.status(400).json({ ok: false, error: 'audioBase64 is required.' });
+        return;
+      }
+
+      try {
+        const stt = await transcribeSpeechAudio({
+          audioBase64,
+          mimeType,
+          language,
+        });
+        const transcript = (stt.transcript || '').trim();
+        if (!transcript) {
+          res.json({
+            ok: true,
+            transcript: '',
+            replyText: '',
+            emotion: 'neutral',
+          });
+          return;
+        }
+
+        const cmdResult = await this.executeRemoteCommand(device, {
+          text: transcript,
+          mode: 'auto',
+        });
+
+        let audioReplyBase64: string | null = null;
+        let audioReplyMime: string | null = null;
+        if (speakReply && cmdResult.replyText) {
+          try {
+            const settings = getSettings();
+            const tts = await synthesizeKitsuVoice({
+              text: cmdResult.replyText,
+              engine: settings.voice.voiceEngine,
+              persona: settings.voice.kitsuPersona,
+              emotion: cmdResult.emotion,
+              expressiveDelivery: settings.voice.expressiveDelivery,
+            });
+            audioReplyBase64 = tts.audioBase64;
+            audioReplyMime = tts.mimeType;
+          } catch {
+            // Text reply still succeeds if TTS engine is unavailable
+          }
+        }
+
+        res.json({
+          ...cmdResult,
+          transcript,
+          audioBase64: audioReplyBase64,
+          audioMimeType: audioReplyMime,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          replyText: 'ভয়েস বুঝতে সমস্যা হয়েছে। আরেকবার বলো।',
+          emotion: 'sad',
+          error: err instanceof Error ? err.message : 'Voice turn failed.',
+        });
+      }
+    });
+
+    // Phone Mic / Text -> PC Active Cursor Dictation & Smart Typing
+    app.post('/api/mobile-remote/cursor-type', async (req: Request, res: Response) => {
+      const device = this.authenticateBearer(req);
+      if (!device) {
+        res.status(401).json({ ok: false, error: 'Unauthorized or disconnected session.' });
+        return;
+      }
+
+      if (isEmergencyStopped()) {
+        res.status(423).json({
+          ok: false,
+          replyText: 'জরুরি স্টপ চালু আছে, পিসিতে টাইপিং বন্ধ রাখা হয়েছে।',
+          emotion: 'sad',
+        });
+        return;
+      }
+
+      try {
+        const audioBase64 =
+          typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+        const mimeType =
+          typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'audio/webm';
+        const languageRaw =
+          typeof req.body?.language === 'string' ? req.body.language.trim() : 'auto';
+        const language: 'auto' | 'bangla' | 'english' =
+          languageRaw.startsWith('bn') || languageRaw === 'bangla'
+            ? 'bangla'
+            : languageRaw.startsWith('en') || languageRaw === 'english'
+              ? 'english'
+              : 'auto';
+
+        let rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 2500) : '';
+        if (!rawText && audioBase64) {
+          const stt = await transcribeSpeechAudio({
+            audioBase64,
+            mimeType,
+            language: language === 'english' ? 'en-US' : 'bn-BD',
+          });
+          rawText = (stt.transcript || '').trim();
+        }
+
+        if (!rawText) {
+          res.json({
+            ok: false,
+            transcript: '',
+            replyText: 'কোনো কথা শোনা যায়নি, আরেকবার বলো।',
+            emotion: 'neutral',
+          });
+          return;
+        }
+
+        const inspection = await inspectActiveCursor();
+        const polished = polishSpokenTranscript(rawText, { language, stripFillers: true });
+        const draft = await generateCursorActionDraft({
+          action: req.body?.action === 'formal' ? 'formal' : 'dictate',
+          instruction: polished,
+          language,
+          targetProcessName: inspection.processName || undefined,
+          targetWindowTitle: inspection.windowTitle || undefined,
+          preferAi: req.body?.action === 'formal',
+        });
+
+        if (!draft.ok || !draft.draftText) {
+          res.status(400).json({
+            ok: false,
+            transcript: rawText,
+            replyText: draft.errorBangla || 'লেখাটি তৈরি করা যায়নি।',
+            emotion: 'sad',
+          });
+          return;
+        }
+
+        const typed = await performHybridCursorType({
+          text: draft.draftText,
+          targetHwnd: inspection.hwnd || undefined,
+          targetPid: inspection.pid || undefined,
+          targetWindowTitle: inspection.windowTitle || undefined,
+          targetProcessName: inspection.processName || undefined,
+        });
+
+        if (typed.nonDesktop) {
+          res.json({
+            ok: true,
+            transcript: rawText,
+            typedText: draft.draftText,
+            typedLocally: false,
+            replyText: `পিসির কার্সারে বসানোর জন্য রেডি: "${draft.draftText}"`,
+            emotion: 'happy',
+          });
+          return;
+        }
+
+        if (!typed.ok) {
+          res.json({
+            ok: false,
+            transcript: rawText,
+            typedText: draft.draftText,
+            typedLocally: false,
+            replyText: typed.errorBangla || 'পিসির কার্সারে টাইপ করা যায়নি।',
+            emotion: 'sad',
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          transcript: rawText,
+          typedText: draft.draftText,
+          typedLocally: true,
+          targetWindow: typed.targetWindow,
+          methodUsed: typed.methodUsed,
+          undoId: typed.undoId,
+          replyText: `পিসিতে টাইপ করে দিয়েছি: "${draft.draftText}"`,
+          emotion: 'happy',
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          replyText: 'ফোন থেকে পিসিতে টাইপ করতে সমস্যা হয়েছে।',
+          emotion: 'sad',
+          error: err instanceof Error ? err.message : 'Phone cursor dictation failed.',
+        });
+      }
+    });
+
     // Clean disconnect from phone
     app.post('/api/mobile-remote/disconnect', (req: Request, res: Response) => {
       const device = this.authenticateBearer(req);
@@ -1275,6 +1806,17 @@ export class MobileRemoteManager {
     });
 
     app.get('/api/mobile-remote/pc/events', requireLoopbackOnly, (req: Request, res: Response) => {
+      if (typeof req.query.lvActive === 'string') {
+        const active = req.query.lvActive === '1' || req.query.lvActive === 'true';
+        const stateRaw =
+          typeof req.query.lvState === 'string' && req.query.lvState.trim()
+            ? req.query.lvState.trim().slice(0, 24)
+            : active
+              ? 'listening'
+              : 'off';
+        const muted = req.query.lvMuted === '1' || req.query.lvMuted === 'true';
+        this.desktopLiveVoice = { active, state: stateRaw, muted };
+      }
       const since = Number(req.query.since);
       const safeSince = Number.isFinite(since) ? since : 0;
       const events = this.desktopEvents.filter((e) => e.seq > safeSince);

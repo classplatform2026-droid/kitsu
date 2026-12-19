@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { WebSocket } from 'ws';
 
 const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kitsu-mobile-remote-test-'));
 process.env.KITSU_DATA_DIR = testDataDir;
@@ -17,6 +19,8 @@ const {
 describe('Kitsu Same Wi-Fi Mobile Remote Server & Security', () => {
   let manager: InstanceType<typeof MobileRemoteManager>;
   let lanBaseUrl = '';
+  let lanPort = 0;
+  let lanHttpsPort = 0;
 
   before(async () => {
     getDb();
@@ -26,12 +30,16 @@ describe('Kitsu Same Wi-Fi Mobile Remote Server & Security', () => {
       embeddedMode: true,
       distDir: path.join(testDataDir, 'dist-missing'),
       preferLanPort: 33991,
+      preferLanHttpsPort: 34431,
     });
     const started = await manager.setLanEnabled(true);
     assert.equal(started.ok, true);
     const info = manager.getPcSessionSummary();
     assert.equal(info.lanRunning, true);
     assert.ok(info.lanPort && info.lanPort > 0);
+    assert.ok(info.lanHttpsPort && info.lanHttpsPort > 0);
+    lanPort = info.lanPort;
+    lanHttpsPort = info.lanHttpsPort;
     lanBaseUrl = `http://127.0.0.1:${info.lanPort}`;
   });
 
@@ -177,6 +185,118 @@ describe('Kitsu Same Wi-Fi Mobile Remote Server & Security', () => {
     assert.equal(timerJson.quickAction?.kind, 'timer_start');
     assert.equal(timerJson.quickAction?.payload?.durationSeconds, 900);
 
+    // 7b. Live Voice start, mute, and stop controls
+    const lvStartRes = await fetch(`${lanBaseUrl}/api/mobile-remote/command`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairBody.accessToken}`,
+      },
+      body: JSON.stringify({ actionType: 'live_voice_start' }),
+    });
+    assert.equal(lvStartRes.status, 200);
+    const lvStartJson = (await lvStartRes.json()) as {
+      ok: boolean;
+      liveVoice?: { active: boolean; muted: boolean };
+    };
+    assert.equal(lvStartJson.ok, true);
+    assert.equal(lvStartJson.liveVoice?.active, true);
+    assert.equal(lvStartJson.liveVoice?.muted, false);
+
+    const lvMuteRes = await fetch(`${lanBaseUrl}/api/mobile-remote/command`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairBody.accessToken}`,
+      },
+      body: JSON.stringify({ actionType: 'live_voice_mute' }),
+    });
+    assert.equal(lvMuteRes.status, 200);
+    const lvMuteJson = (await lvMuteRes.json()) as {
+      ok: boolean;
+      liveVoice?: { active: boolean; muted: boolean };
+    };
+    assert.equal(lvMuteJson.ok, true);
+    assert.equal(lvMuteJson.liveVoice?.muted, true);
+
+    const lvStopRes = await fetch(`${lanBaseUrl}/api/mobile-remote/command`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${pairBody.accessToken}`,
+      },
+      body: JSON.stringify({ actionType: 'live_voice_stop' }),
+    });
+    assert.equal(lvStopRes.status, 200);
+    const lvStopJson = (await lvStopRes.json()) as {
+      ok: boolean;
+      liveVoice?: { active: boolean; muted: boolean };
+    };
+    assert.equal(lvStopJson.ok, true);
+    assert.equal(lvStopJson.liveVoice?.active, false);
+
+    // 7c. /api/mobile-remote/voice-turn requires Bearer auth
+    const unauthVoiceRes = await fetch(`${lanBaseUrl}/api/mobile-remote/voice-turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'AAAA' }),
+    });
+    assert.equal(unauthVoiceRes.status, 401);
+
+    // 7d. /ws/mobile-remote-live rejects invalid token and accepts valid Bearer token
+    const badWsOutcome = await new Promise<{ type: string; closeCode: number }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${lanPort}/ws/mobile-remote-live`);
+      let lastType = '';
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'auth', token: 'invalid-bearer-token' }));
+      });
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString()) as { type?: string };
+        lastType = parsed.type || '';
+      });
+      ws.on('close', (code) => {
+        resolve({ type: lastType, closeCode: code });
+      });
+      ws.on('error', reject);
+    });
+    assert.equal(badWsOutcome.type, 'auth_error');
+    assert.equal(badWsOutcome.closeCode, 4401);
+
+    const okWsMsg = await new Promise<{ type: string; deviceLabel?: string }>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${lanPort}/ws/mobile-remote-live`);
+      ws.on('open', () => {
+        ws.send(JSON.stringify({ type: 'auth', token: pairBody.accessToken }));
+      });
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString()) as { type: string; deviceLabel?: string };
+        ws.close();
+        resolve(parsed);
+      });
+      ws.on('error', reject);
+    });
+    assert.equal(okWsMsg.type, 'auth_ok');
+    assert.equal(okWsMsg.deviceLabel, 'Pixel Test');
+
+    // 7e. Companion HTTPS LAN bridge serves valid TLS cert for mobile microphone access
+    const httpsStatus = await new Promise<number>((resolve, reject) => {
+      const req = https.request(
+        {
+          hostname: '127.0.0.1',
+          port: lanHttpsPort,
+          path: `/api/mobile-remote/session-info?sessionId=${encodeURIComponent(sessionId)}`,
+          method: 'GET',
+          rejectUnauthorized: false,
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode || 0);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(httpsStatus, 200);
+
     // 8. Revoking device immediately rejects Bearer token
     manager.revokeDevice(pairBody.deviceId);
     const revokedRes = await fetch(`${lanBaseUrl}/api/mobile-remote/state`, {
@@ -185,11 +305,12 @@ describe('Kitsu Same Wi-Fi Mobile Remote Server & Security', () => {
     assert.equal(revokedRes.status, 401);
   });
 
-  it('cleanly stops embedded LAN bridge when disabled', async () => {
+  it('cleanly stops embedded LAN bridge (HTTP + HTTPS) when disabled', async () => {
     const offRes = await manager.setLanEnabled(false);
     assert.equal(offRes.ok, true);
     const info = manager.getPcSessionSummary();
     assert.equal(info.lanRunning, false);
     assert.equal(info.lanPort, null);
+    assert.equal(info.lanHttpsPort, null);
   });
 });

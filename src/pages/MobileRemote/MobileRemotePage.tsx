@@ -9,10 +9,14 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Mic,
+  MicOff,
   Monitor,
   Pause,
+  PhoneOff,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -28,6 +32,10 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
+import {
+  MobileRemoteLiveClient,
+  type MobileLiveState,
+} from '../../services/mobileRemote/mobileRemoteLiveClient';
 import type {
   CharacterPreferences,
   KitsuEmotion,
@@ -103,11 +111,35 @@ export function MobileRemotePage() {
   } | null>(null);
   const [activeTab, setActiveTab] = useState<'remote' | 'tasks' | 'screen'>('remote');
 
+  // Phone Microphone Live Voice state
+  const [voiceSource, setVoiceSource] = useState<'phone' | 'pc'>('phone');
+  const [phoneLiveState, setPhoneLiveState] = useState<MobileLiveState>('idle');
+  const [phoneMicMuted, setPhoneMicMuted] = useState(false);
+  const [phoneSpeakerMuted, setPhoneSpeakerMuted] = useState(false);
+  const [phoneMicLevel, setPhoneMicLevel] = useState(0);
+  const [phoneLiveUserText, setPhoneLiveUserText] = useState('');
+  const [phoneLiveAiText, setPhoneLiveAiText] = useState('');
+  const [phoneLiveError, setPhoneLiveError] = useState<string | null>(null);
+  const [pttFallbackMode, setPttFallbackMode] = useState(false);
+  const [pttRecording, setPttRecording] = useState(false);
+  const [pttProcessing, setPttProcessing] = useState(false);
+  const [phoneToCursorMode, setPhoneToCursorMode] = useState(false);
+
+  const liveClientRef = useRef<MobileRemoteLiveClient | null>(null);
+  const pttRecorderRef = useRef<MediaRecorder | null>(null);
+  const pttChunksRef = useRef<Blob[]>([]);
+  const pttStreamRef = useRef<MediaStream | null>(null);
+
+  const canUsePhoneMic =
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
+
   const [feed, setFeed] = useState<FeedItem[]>([
     {
       id: 'welcome',
       sender: 'kitsu',
-      text: 'হাই! আমি পিসির সাথে কানেক্টেড আছি। নিচের বাটন চাপো বা আমাকে যেকোনো কমান্ড লিখে পাঠাও (ফোনের কীবোর্ডের মাইক দিয়েও বলতে পারো)!',
+      text: 'হাই! আমি পিসির সাথে কানেক্টেড আছি। উপরের Live Voice বাটন চেপে সরাসরি ফোনের মাইক দিয়েই আমার সাথে কথা বলতে পারো, বা নিচের বাটন দিয়ে পিসি কন্ট্রোল করো!',
       emotion: 'happy',
       ts: new Date().toLocaleTimeString(),
     },
@@ -118,6 +150,21 @@ export function MobileRemotePage() {
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [feed]);
+
+  useEffect(() => {
+    return () => {
+      liveClientRef.current?.stop();
+      liveClientRef.current = null;
+      if (pttRecorderRef.current && pttRecorderRef.current.state !== 'inactive') {
+        try {
+          pttRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      pttStreamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
 
   const stripTokenFromUrl = useCallback(() => {
     if (typeof window === 'undefined' || !sessionId) return;
@@ -326,11 +373,12 @@ export function MobileRemotePage() {
           prompt: data.confirmPromptBangla || 'Confirm PC action?',
         });
       }
-      if (Array.isArray(data.tasks) || typeof data.volumePct === 'number') {
+      if (Array.isArray(data.tasks) || typeof data.volumePct === 'number' || data.liveVoice) {
         setPcState((prev) =>
           prev
             ? {
                 ...prev,
+                liveVoice: data.liveVoice ?? prev.liveVoice,
                 tasks: data.tasks ?? prev.tasks,
                 notes: data.notes ?? prev.notes,
                 system: {
@@ -342,6 +390,11 @@ export function MobileRemotePage() {
               }
             : prev
         );
+      }
+      if (data.liveVoice) {
+        window.setTimeout(() => {
+          void fetchState();
+        }, 1200);
       }
       setFeed((prev) => [
         ...prev.slice(-24),
@@ -448,7 +501,231 @@ export function MobileRemotePage() {
     }
   };
 
+  const stopPhoneLiveVoice = useCallback(() => {
+    liveClientRef.current?.stop();
+    liveClientRef.current = null;
+    setPhoneLiveState('idle');
+    setPhoneMicMuted(false);
+    setPhoneMicLevel(0);
+    setPhoneLiveUserText('');
+    setPhoneLiveAiText('');
+  }, []);
+
+  const startPhoneLiveVoice = useCallback(async () => {
+    if (!accessToken) return;
+    setPhoneLiveError(null);
+    setPttFallbackMode(false);
+    setPhoneLiveUserText('');
+    setPhoneLiveAiText('');
+    setPhoneMicMuted(false);
+
+    liveClientRef.current?.stop();
+    const client = new MobileRemoteLiveClient({
+      onStateChange: (nextState) => {
+        setPhoneLiveState(nextState);
+        if (nextState === 'speaking') setEmotion('happy');
+        else if (nextState === 'thinking') setEmotion('thinking');
+        else if (nextState === 'listening') setEmotion('excited');
+      },
+      onInputLevel: (lvl) => {
+        setPhoneMicLevel(lvl);
+      },
+      onUserTranscript: (text) => {
+        setPhoneLiveUserText(text);
+      },
+      onAssistantTranscript: (text, emo) => {
+        setPhoneLiveAiText(text);
+        if (emo) setEmotion(emo);
+      },
+      onTurnComplete: ({ userText, assistantText, emotion: emo }) => {
+        if (emo) setEmotion(emo);
+        const nowTs = new Date().toLocaleTimeString();
+        setFeed((prev) => {
+          const next = [...prev];
+          if (userText) {
+            next.push({
+              id: `lv-u-${Date.now()}`,
+              sender: 'you',
+              text: userText,
+              ts: nowTs,
+            });
+          }
+          if (assistantText) {
+            next.push({
+              id: `lv-k-${Date.now() + 1}`,
+              sender: 'kitsu',
+              text: assistantText,
+              emotion: emo,
+              ts: nowTs,
+            });
+          }
+          return next.slice(-26);
+        });
+        setPhoneLiveUserText('');
+        setPhoneLiveAiText('');
+        void fetchState();
+      },
+      onFallbackRequired: (reason) => {
+        setPhoneLiveState('idle');
+        setPttFallbackMode(true);
+        setPhoneLiveError(
+          `Gemini Live পাওয়া যায়নি (${reason}) — নিচের Phone Mic Voice Turn মোডে কথা বলতে পারো।`
+        );
+      },
+      onError: (msg) => {
+        setPhoneLiveError(msg);
+      },
+    });
+    client.setSpeakerMuted(phoneSpeakerMuted);
+    liveClientRef.current = client;
+    await client.start({ accessToken, language: 'bn-BD' });
+  }, [accessToken, fetchState, phoneSpeakerMuted]);
+
+  const togglePhoneMicMute = useCallback(() => {
+    setPhoneMicMuted((prev) => {
+      const next = !prev;
+      liveClientRef.current?.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const togglePhoneSpeakerMute = useCallback(() => {
+    setPhoneSpeakerMuted((prev) => {
+      const next = !prev;
+      liveClientRef.current?.setSpeakerMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handlePttVoiceTurn = useCallback(async () => {
+    if (!accessToken || pttProcessing) return;
+
+    if (pttRecording && pttRecorderRef.current) {
+      pttRecorderRef.current.stop();
+      setPttRecording(false);
+      return;
+    }
+
+    setPhoneLiveError(null);
+    if (!canUsePhoneMic) {
+      setPhoneLiveError('ফোনের মাইক ব্যবহার করতে PC থেকে HTTPS QR স্ক্যান করো।');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      pttStreamRef.current = stream;
+      pttChunksRef.current = [];
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      pttRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) pttChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        pttStreamRef.current = null;
+        const blob = new Blob(pttChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        pttChunksRef.current = [];
+        if (blob.size < 400) return;
+
+        setPttProcessing(true);
+        try {
+          const buf = await blob.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let bin = '';
+          const step = 0x8000;
+          for (let i = 0; i < bytes.length; i += step) {
+            bin += String.fromCharCode(...bytes.subarray(i, i + step));
+          }
+          const audioBase64 = btoa(bin);
+          const targetEndpoint = phoneToCursorMode
+            ? '/api/mobile-remote/cursor-type'
+            : '/api/mobile-remote/voice-turn';
+          const res = await fetch(targetEndpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify(
+              phoneToCursorMode
+                ? {
+                    audioBase64,
+                    mimeType: blob.type || 'audio/webm',
+                    language: 'bn-BD',
+                    action: 'dictate',
+                  }
+                : {
+                    audioBase64,
+                    mimeType: blob.type || 'audio/webm',
+                    language: 'bn-BD',
+                    speakReply: !phoneSpeakerMuted,
+                  }
+            ),
+          });
+          const data = (await res.json()) as MobileRemoteCommandResult & {
+            transcript?: string;
+            audioBase64?: string | null;
+            audioMimeType?: string | null;
+          };
+          const nowTs = new Date().toLocaleTimeString();
+          if (data.emotion) setEmotion(data.emotion);
+          if (data.transcript || data.replyText) {
+            setFeed((prev) => {
+              const next = [...prev];
+              if (data.transcript) {
+                next.push({ id: `ptt-u-${Date.now()}`, sender: 'you', text: data.transcript, ts: nowTs });
+              }
+              if (data.replyText) {
+                next.push({
+                  id: `ptt-k-${Date.now() + 1}`,
+                  sender: 'kitsu',
+                  text: data.replyText,
+                  emotion: data.emotion,
+                  ts: nowTs,
+                });
+              }
+              return next.slice(-26);
+            });
+          }
+          if (!phoneSpeakerMuted && data.audioBase64) {
+            const audio = new Audio(
+              `data:${data.audioMimeType || 'audio/wav'};base64,${data.audioBase64}`
+            );
+            void audio.play().catch(() => {});
+          }
+          void fetchState();
+        } catch {
+          setPhoneLiveError('ভয়েস পাঠাতে সমস্যা হয়েছে।');
+        } finally {
+          setPttProcessing(false);
+        }
+      };
+
+      recorder.start();
+      setPttRecording(true);
+    } catch {
+      setPhoneLiveError('ফোনের মাইক্রোফোন পারমিশন Allow করো।');
+    }
+  }, [accessToken, canUsePhoneMic, fetchState, phoneSpeakerMuted, pttProcessing, pttRecording]);
+
   const handleDisconnect = async () => {
+    stopPhoneLiveVoice();
     if (accessToken) {
       await fetch('/api/mobile-remote/disconnect', {
         method: 'POST',
@@ -650,6 +927,282 @@ export function MobileRemotePage() {
 
           {activeTab === 'remote' && (
             <>
+              {/* Live Voice — Direct Phone Microphone + PC Mic option */}
+              <section className="rounded-xl border border-[#2C3340] bg-[#161A22] p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
+                  <span className="inline-flex items-center gap-1.5 text-[#E8F0FF]">
+                    <Radio
+                      className={`h-3.5 w-3.5 ${
+                        (voiceSource === 'phone' &&
+                          phoneLiveState !== 'idle' &&
+                          phoneLiveState !== 'error') ||
+                        (voiceSource === 'pc' && pcState?.liveVoice?.active)
+                          ? 'text-[#42C98A]'
+                          : 'text-[#5BA2FF]'
+                      }`}
+                    />
+                    <span>Live Voice</span>
+                  </span>
+
+                  <div className="inline-flex items-center rounded-lg border border-[#2C3340] bg-[#111318] p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setVoiceSource('phone')}
+                      className={`rounded-md px-2 py-1 font-medium ${
+                        voiceSource === 'phone'
+                          ? 'bg-[#223552] text-[#E8F0FF]'
+                          : 'text-[#8F9BAD]'
+                      }`}
+                    >
+                      Phone Mic
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopPhoneLiveVoice();
+                        setVoiceSource('pc');
+                      }}
+                      className={`rounded-md px-2 py-1 font-medium ${
+                        voiceSource === 'pc'
+                          ? 'bg-[#223552] text-[#E8F0FF]'
+                          : 'text-[#8F9BAD]'
+                      }`}
+                    >
+                      PC Mic
+                    </button>
+                  </div>
+                </div>
+
+                {voiceSource === 'phone' ? (
+                  <div className="space-y-2.5">
+                    {!canUsePhoneMic ? (
+                      <div className="rounded-xl border border-[#F5B74F]/40 bg-[#F5B74F]/10 p-3 space-y-2 text-xs">
+                        <p className="text-[#F5B74F] leading-relaxed">
+                          ফোনের মাইক্রোফোন ব্যবহার করতে <span className="font-semibold">HTTPS</span> লিংক দরকার। পিসির <span className="text-[#E8F0FF] font-medium">Tools &rarr; Mobile Remote</span> থেকে <span className="text-[#E8F0FF] font-medium">HTTPS · Phone Mic</span> QR স্ক্যান করো (প্রথমবার Advanced &rarr; Proceed চাপো)।
+                        </p>
+                        {pcState?.lanHttpsPort && (
+                          <div className="font-mono text-[11px] text-[#8F9BAD]">
+                            HTTPS Port: {pcState.lanHttpsPort}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setVoiceSource('pc')}
+                          className="w-full min-h-[40px] rounded-lg border border-[#2C3340] bg-[#1D222B] text-xs font-medium text-[#E8F0FF]"
+                        >
+                          আপাতত PC Mic দিয়ে Live Voice চালাও
+                        </button>
+                      </div>
+                    ) : phoneLiveState !== 'idle' && phoneLiveState !== 'error' ? (
+                      <>
+                        {/* Live Phone Mic Status + Real-time Audio Bar */}
+                        <div className="rounded-xl border border-[#42C98A]/35 bg-[#111318] p-3 space-y-2">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[#42C98A]">
+                              {phoneMicMuted
+                                ? 'Phone Mic Muted'
+                                : phoneLiveState === 'connecting'
+                                  ? 'Connecting Phone Mic...'
+                                  : phoneLiveState === 'speaking'
+                                    ? 'Kitsu Speaking...'
+                                    : phoneLiveState === 'thinking'
+                                      ? 'Kitsu Thinking...'
+                                      : 'Listening from Phone Mic...'}
+                            </span>
+                            <span className="font-mono text-[10px] text-[#8F9BAD]">
+                              {phoneSpeakerMuted ? 'Speaker Off' : 'Phone Speaker'}
+                            </span>
+                          </div>
+
+                          <div className="h-2 w-full overflow-hidden rounded-full bg-[#1D222B]">
+                            <div
+                              className="h-full rounded-full bg-[#42C98A] transition-all duration-75"
+                              style={{
+                                width: `${Math.max(
+                                  phoneLiveState === 'speaking' ? 55 : 6,
+                                  Math.round(phoneMicLevel * 100)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+
+                          {(phoneLiveUserText || phoneLiveAiText) && (
+                            <div className="space-y-1 pt-1 text-[11px] leading-snug">
+                              {phoneLiveUserText && (
+                                <p className="text-[#8F9BAD]">
+                                  <span className="text-[#5BA2FF] font-semibold">You:</span> {phoneLiveUserText}
+                                </p>
+                              )}
+                              {phoneLiveAiText && (
+                                <p className="text-[#E8F0FF]">
+                                  <span className="text-[#42C98A] font-semibold">Kitsu:</span> {phoneLiveAiText}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={togglePhoneMicMute}
+                            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl border text-[11px] font-semibold ${
+                              phoneMicMuted
+                                ? 'border-[#F5B74F]/60 bg-[#F5B74F]/15 text-[#F5B74F]'
+                                : 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                            }`}
+                          >
+                            {phoneMicMuted ? (
+                              <MicOff className="h-4 w-4" />
+                            ) : (
+                              <Mic className="h-4 w-4" />
+                            )}
+                            <span>{phoneMicMuted ? 'Unmute' : 'Mute Mic'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={togglePhoneSpeakerMute}
+                            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl border text-[11px] font-semibold ${
+                              phoneSpeakerMuted
+                                ? 'border-[#F5B74F]/50 bg-[#F5B74F]/10 text-[#F5B74F]'
+                                : 'border-[#2C3340] bg-[#1D222B] text-[#E8F0FF]'
+                            }`}
+                          >
+                            {phoneSpeakerMuted ? (
+                              <VolumeX className="h-4 w-4" />
+                            ) : (
+                              <Volume2 className="h-4 w-4 text-[#5BA2FF]" />
+                            )}
+                            <span>{phoneSpeakerMuted ? 'Audio Off' : 'Audio On'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={stopPhoneLiveVoice}
+                            className="min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl border border-[#F06D78]/50 bg-[#F06D78]/15 text-[11px] font-semibold text-[#F06D78]"
+                          >
+                            <PhoneOff className="h-4 w-4" />
+                            <span>End Live</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : pttFallbackMode ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={pttProcessing}
+                          onClick={() => void handlePttVoiceTurn()}
+                          className={`w-full min-h-[52px] flex items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold ${
+                            pttRecording
+                              ? 'border border-[#F06D78]/60 bg-[#F06D78]/20 text-[#F06D78]'
+                              : 'bg-[#368BFF] text-[#E8F0FF]'
+                          }`}
+                        >
+                          {pttProcessing ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : pttRecording ? (
+                            <PhoneOff className="h-4 w-4" />
+                          ) : (
+                            <Mic className="h-4 w-4" />
+                          )}
+                          <span>
+                            {pttProcessing
+                              ? 'Kitsu শুনছে ও উত্তর দিচ্ছে...'
+                              : pttRecording
+                                ? 'কথা শেষ হলে ট্যাপ করো (Send)'
+                                : 'ফোনের মাইকে কথা বলো (Tap)'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void startPhoneLiveVoice()}
+                          className="w-full min-h-[36px] rounded-lg border border-[#2C3340] bg-[#111318] text-[11px] text-[#8F9BAD]"
+                        >
+                          Retry Full Live Voice
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void startPhoneLiveVoice()}
+                        className="w-full min-h-[52px] flex items-center justify-center gap-2 rounded-xl bg-[#368BFF] px-4 text-xs font-semibold text-[#E8F0FF] active:bg-[#5BA2FF]"
+                      >
+                        <Mic className="h-4 w-4" />
+                        <span>Live Voice (ফোনের মাইক) চালু করো</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setPhoneToCursorMode((v) => !v)}
+                      className={`w-full min-h-[38px] rounded-lg border px-3 text-[11px] font-medium transition-colors ${
+                        phoneToCursorMode
+                          ? 'border-[#42C98A]/60 bg-[#42C98A]/15 text-[#42C98A]'
+                          : 'border-[#2C3340] bg-[#111318] text-[#929DAD]'
+                      }`}
+                    >
+                      {phoneToCursorMode
+                        ? 'Phone Mic → PC Cursor: ON (কথা বললেই পিসিতে টাইপ হবে)'
+                        : 'Phone Mic → PC Cursor মোড চালু করো'}
+                    </button>
+
+                    {phoneLiveError && (
+                      <p className="text-[11px] text-[#F5B74F] leading-snug">{phoneLiveError}</p>
+                    )}
+                  </div>
+                ) : pcState?.liveVoice?.active ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() =>
+                        void sendRemoteCommand(
+                          { actionType: 'live_voice_mute' },
+                          pcState.liveVoice.muted ? 'Unmute PC Live Voice' : 'Mute PC Live Voice'
+                        )
+                      }
+                      className={`min-h-[48px] flex items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold ${
+                        pcState.liveVoice.muted
+                          ? 'border-[#F5B74F]/60 bg-[#F5B74F]/15 text-[#F5B74F]'
+                          : 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                      }`}
+                    >
+                      {pcState.liveVoice.muted ? (
+                        <MicOff className="h-4 w-4" />
+                      ) : (
+                        <Mic className="h-4 w-4" />
+                      )}
+                      <span>{pcState.liveVoice.muted ? 'Unmute PC' : 'Mute PC'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={commandBusy}
+                      onClick={() =>
+                        void sendRemoteCommand({ actionType: 'live_voice_stop' }, 'End PC Live Voice')
+                      }
+                      className="min-h-[48px] flex items-center justify-center gap-2 rounded-xl border border-[#F06D78]/50 bg-[#F06D78]/15 px-3 text-xs font-semibold text-[#F06D78]"
+                    >
+                      <PhoneOff className="h-4 w-4" />
+                      <span>End PC Live</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={commandBusy}
+                    onClick={() =>
+                      void sendRemoteCommand({ actionType: 'live_voice_start' }, 'Start PC Live Voice')
+                    }
+                    className="w-full min-h-[50px] flex items-center justify-center gap-2 rounded-xl border border-[#368BFF]/50 bg-[#223552] px-4 text-xs font-semibold text-[#E8F0FF] active:opacity-85 disabled:opacity-50"
+                  >
+                    <Mic className="h-4 w-4 text-[#5BA2FF]" />
+                    <span>PC Mic Live Voice চালু করো</span>
+                  </button>
+                )}
+              </section>
+
               {/* Media & Audio Pad */}
               <section className="rounded-xl border border-[#2C3340] bg-[#161A22] p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between text-[11px] font-medium text-[#8F9BAD]">

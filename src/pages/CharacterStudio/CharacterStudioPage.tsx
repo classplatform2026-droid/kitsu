@@ -186,8 +186,11 @@ export function CharacterStudioPage() {
     }, 3600);
   };
 
-  const triggerMoodAction = async (type: 'praise' | 'pet' | 'cheer') => {
-    const res = await recordMoodInteraction(type);
+  const triggerMoodAction = async (
+    type: 'praise' | 'pet' | 'cheer' | 'tea_offer' | 'poke',
+    intensity?: number
+  ) => {
+    const res = await recordMoodInteraction(type, intensity ? { intensity } : undefined);
     if (res?.reaction) {
       showStageFeedback(res.reaction.bubbleText, res.reaction.burst);
     }
@@ -726,9 +729,11 @@ export function CharacterStudioPage() {
             {companionMood && (
               <span
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
-                  companionMood.isSulky
+                  companionMood.isAngry
                     ? 'border-[#F06D78]/50 bg-[#F06D78]/10 text-[#F06D78]'
-                    : 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF]'
+                    : companionMood.isSulky
+                      ? 'border-[#F5B14C]/50 bg-[#F5B14C]/10 text-[#F5B14C]'
+                      : 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF]'
                 }`}
               >
                 {companionMood.moodLabelBangla}
@@ -737,33 +742,91 @@ export function CharacterStudioPage() {
           </div>
 
           {companionMood && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
-                <div className="text-[10px] text-[#8F9BAD]">Bond Tier</div>
-                <div className="mt-0.5 text-xs font-semibold text-[#E8F0FF] truncate">
-                  Lv.{companionMood.bondLevel} · {companionMood.bondTierBangla}
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                  <div className="text-[10px] text-[#8F9BAD]">Bond Tier</div>
+                  <div className="mt-0.5 text-xs font-semibold text-[#E8F0FF] truncate">
+                    Lv.{companionMood.bondLevel} · {companionMood.bondTierBangla}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                  <div className="text-[10px] text-[#8F9BAD]">Affection</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[#5BA2FF] tabular-nums">
+                    {companionMood.affectionPoints} pts
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                  <div className="text-[10px] text-[#8F9BAD]">Streak &amp; Reconciled</div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-[#E8F0FF] tabular-nums">
+                    {companionMood.streakDays}d · {companionMood.reconciliationCount} রাগ ভাঙা
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
+                  <div className="text-[10px] text-[#8F9BAD]">Live Context</div>
+                  <div className="mt-0.5 text-xs font-medium text-[#42C98A] truncate">
+                    {companionContext?.mediaHint ||
+                      companionContext?.appName ||
+                      companionContext?.vibeLabel ||
+                      'Cozy Idle'}
+                  </div>
                 </div>
               </div>
-              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
-                <div className="text-[10px] text-[#8F9BAD]">Affection</div>
-                <div className="mt-0.5 font-mono text-xs font-semibold text-[#5BA2FF] tabular-nums">
-                  {companionMood.affectionPoints} pts
+
+              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-2.5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#929DAD]">খুশি (Joy)</span>
+                      <span className="font-mono text-[#42C98A] tabular-nums">
+                        {companionMood.happinessLevel}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#2B3240]">
+                      <div
+                        className="h-full rounded-full bg-[#42C98A] transition-[width] duration-300"
+                        style={{ width: `${Math.max(0, Math.min(100, companionMood.happinessLevel))}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#929DAD]">অভিমান (Oviman)</span>
+                      <span className="font-mono text-[#F5B14C] tabular-nums">
+                        {companionMood.ovimanLevel}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#2B3240]">
+                      <div
+                        className="h-full rounded-full bg-[#F5B14C] transition-[width] duration-300"
+                        style={{ width: `${Math.max(0, Math.min(100, companionMood.ovimanLevel))}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#929DAD]">রাগ (Anger)</span>
+                      <span className="font-mono text-[#F06D78] tabular-nums">
+                        {companionMood.angerLevel}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#2B3240]">
+                      <div
+                        className="h-full rounded-full bg-[#F06D78] transition-[width] duration-300"
+                        style={{ width: `${Math.max(0, Math.min(100, companionMood.angerLevel))}%` }}
+                      />
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
-                <div className="text-[10px] text-[#8F9BAD]">Streak &amp; Praise</div>
-                <div className="mt-0.5 font-mono text-xs font-semibold text-[#E8F0FF] tabular-nums">
-                  {companionMood.streakDays}d · {companionMood.praiseCount} প্রশংসা
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2">
-                <div className="text-[10px] text-[#8F9BAD]">Live Context</div>
-                <div className="mt-0.5 text-xs font-medium text-[#42C98A] truncate">
-                  {companionContext?.mediaHint ||
-                    companionContext?.appName ||
-                    companionContext?.vibeLabel ||
-                    'Cozy Idle'}
-                </div>
+                {companionMood.moodTriggerReason && (
+                  <p
+                    className={`text-[11px] ${
+                      companionMood.isAngry ? 'text-[#F06D78]' : 'text-[#F5B14C]'
+                    }`}
+                  >
+                    কারণ: {companionMood.moodTriggerReason}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -775,7 +838,7 @@ export function CharacterStudioPage() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#2B4368] cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5 text-[#5BA2FF]" />
-              <span>প্রশংসা করো</span>
+              <span>মিষ্টি প্রশংসা</span>
             </button>
             <button
               type="button"
@@ -787,11 +850,36 @@ export function CharacterStudioPage() {
             </button>
             <button
               type="button"
+              onClick={() => void triggerMoodAction('tea_offer')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#42C98A] cursor-pointer"
+            >
+              <Coffee className="h-3.5 w-3.5 text-[#42C98A]" />
+              <span>
+                {companionMood?.isAngry || companionMood?.isSulky
+                  ? 'চা দিয়ে রাগ ভাঙাও'
+                  : 'এক কাপ চা দাও'}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => void triggerMoodAction('cheer')}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
             >
-              <Coffee className="h-3.5 w-3.5 text-[#42C98A]" />
-              <span>{companionMood?.isSulky ? 'অভিমান ভাঙাও' : 'মন ভালো করো'}</span>
+              <Heart className="h-3.5 w-3.5 text-[#5BA2FF]" />
+              <span>
+                {companionMood?.isAngry
+                  ? 'রাগ ভাঙাও'
+                  : companionMood?.isSulky
+                    ? 'অভিমান ভাঙাও'
+                    : 'মন ভালো করো'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void triggerMoodAction('poke', 3)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#8F9BAD] hover:border-[#F06D78]/50 hover:text-[#F06D78] cursor-pointer"
+            >
+              <span>একটু খুনসুটি</span>
             </button>
           </div>
 

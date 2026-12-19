@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { KitsuCharacter } from '../../components/character/KitsuCharacter';
 import { api } from '../../services/apiClient';
+import { CursorStudioPanel } from './CursorStudioPanel';
 import {
   clearLocalBridgeConfig,
   getLocalBridgeConfig,
@@ -53,6 +54,7 @@ import type {
   PcActionRecord,
   PcAppEntry,
   PcControlCommandResponse,
+  PcRecoveryOption,
   PcSystemSnapshot,
 } from '../../types/kitsu';
 
@@ -132,6 +134,8 @@ export function PcControlPage() {
     updateAppSettings,
     speakMessage,
     stopVoicePlayback,
+    setPage,
+    setSettingsTab,
     setToolsTab,
   } = useKitsu();
 
@@ -465,6 +469,29 @@ export function PcControlPage() {
       }
     },
     [applyCommandResponse]
+  );
+
+  const handleRecoveryOption = useCallback(
+    async (opt: PcRecoveryOption) => {
+      if (opt.kind === 'navigate' && opt.navigatePage) {
+        if (opt.navigatePage === 'settings') {
+          setSettingsTab(opt.navigateTab === 'api' ? 'api' : 'general');
+          setPage('settings');
+          return;
+        }
+        if (opt.navigatePage === 'tools' && opt.navigateTab === 'pc_control') {
+          setToolsTab('pc_control');
+          setPage('tools');
+          return;
+        }
+        setPage(opt.navigatePage);
+        return;
+      }
+      if (opt.toolName) {
+        await runDirectTool(opt.toolName, opt.parameters || {});
+      }
+    },
+    [runDirectTool, setPage, setSettingsTab, setToolsTab]
   );
 
   const handleConfirmDecision = async (approved: boolean) => {
@@ -810,15 +837,42 @@ export function PcControlPage() {
               </div>
               <p className="text-xs leading-relaxed text-[#E8F0FF]">{kitsuReply}</p>
               {lastResult && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[10px] font-mono tabular-nums text-[#929DAD]">
                   <span
-                    className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${RISK_BADGE[lastResult.riskLevel]}`}
+                    className={`uppercase font-medium ${
+                      lastResult.riskLevel === 'high'
+                        ? 'text-[#F06D78]'
+                        : lastResult.riskLevel === 'medium'
+                          ? 'text-[#F5B74F]'
+                          : 'text-[#42C98A]'
+                    }`}
                   >
                     {lastResult.riskLevel} risk
                   </span>
-                  <span className="font-mono text-[10px] text-[#929DAD]">
-                    {lastResult.intent} · {lastResult.usedAiRouter ? 'AI router' : '0-token local'}
-                  </span>
+                  <span>·</span>
+                  <span>{lastResult.intent}</span>
+                  <span>·</span>
+                  <span>{lastResult.usedAiRouter ? 'AI router' : 'Local'}</span>
+                  {typeof lastResult.durationMs === 'number' && (
+                    <>
+                      <span>·</span>
+                      <span>{lastResult.durationMs}ms</span>
+                    </>
+                  )}
+                  {typeof lastResult.attempts === 'number' && lastResult.attempts > 1 && (
+                    <>
+                      <span>·</span>
+                      <span className="text-[#F5B74F]">{lastResult.attempts} attempts</span>
+                    </>
+                  )}
+                  {lastResult.fallbackUsed && (
+                    <>
+                      <span>·</span>
+                      <span className="text-[#5BA2FF]">
+                        Auto-fallback from {lastResult.fallbackFromTool}
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -887,6 +941,50 @@ export function PcControlPage() {
             )}
           </div>
         </div>
+
+        {/* Smart Error Recovery & Fallback Suggestions */}
+        {lastResult && !lastResult.ok && lastResult.recovery && (
+          <div className="rounded-xl border border-[#F06D78]/45 bg-[#1B1619] p-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-[#F06D78]">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{lastResult.recovery.labelBangla}</span>
+                  <span className="font-mono text-[10px] text-[#8F9BAD]">
+                    · {lastResult.recovery.code}
+                  </span>
+                </div>
+                <p className="text-xs text-[#E8F0FF]/90">
+                  {lastResult.recovery.diagnosisBangla}
+                </p>
+                <p className="text-[11px] text-[#A5B2C6]">
+                  {lastResult.recovery.suggestedHintBangla}
+                </p>
+              </div>
+            </div>
+
+            {lastResult.recovery.options.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {lastResult.recovery.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={busy}
+                    title={opt.description}
+                    onClick={() => void handleRecoveryOption(opt)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      opt.kind === 'retry_tool'
+                        ? 'bg-[#368BFF] text-white hover:bg-[#2B7AE8]'
+                        : 'border border-[#2C3340] bg-[#161A22] text-[#E8F0FF] hover:border-[#368BFF]/60'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Pending Confirmation Banner for MEDIUM / HIGH Risk Actions */}
         {pendingConfirm && (
@@ -1769,6 +1867,10 @@ export function PcControlPage() {
       {/* TAB 4: AUTOMATION & AUDIT HISTORY */}
       {activeTab === 'automation' && (
         <div className="space-y-4">
+          <CursorStudioPanel
+            emergencyActive={emergencyActive}
+            onOpenHud={() => window.dispatchEvent(new CustomEvent('kitsu:open-cursor-hud'))}
+          />
           <section className="rounded-xl border border-[#343B48] bg-[#222630] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>

@@ -95,6 +95,7 @@ export function ChatPage() {
     mcpServers,
     refreshMcpData,
     companionMood,
+    applyCompanionMood,
   } = useKitsu();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -351,6 +352,9 @@ export function ChatPage() {
           onEmotion: (em) => {
             setEmotion(em, { persistent: true });
           },
+          onMoodUpdate: (moodState) => {
+            applyCompanionMood(moodState);
+          },
           onLiveToolStatus: (statusText) => {
             if (statusText) setLiveToolNotice(statusText);
           },
@@ -415,6 +419,9 @@ export function ChatPage() {
             }
             setStreamingText('');
             setEmotion(payload.emotion, { durationMs: 6000 });
+            if (payload.mood_state) {
+              applyCompanionMood(payload.mood_state);
+            }
             if (payload.suggested_memory) {
               setSuggestedMemory(payload.suggested_memory);
             }
@@ -1805,6 +1812,41 @@ export function ChatPage() {
 
         {/* Input Composer */}
         <div className="border-t border-[#2C3340] bg-[#161A22] p-3 sm:p-4">
+          {companionMood && (companionMood.isAngry || companionMood.isSulky) && !isStreaming && (
+            <div
+              className={`mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                companionMood.isAngry
+                  ? 'border-[#F06D78]/40 bg-[#F06D78]/10 text-[#F06D78]'
+                  : 'border-[#F5B14C]/40 bg-[#F5B14C]/10 text-[#F5B14C]'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold">{companionMood.moodLabelBangla}</span>
+                {companionMood.moodTriggerReason && (
+                  <span className="ml-2 text-[#E8F0FF]/80">
+                    — {companionMood.moodTriggerReason}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  'সরি কিৎসু, রাগ করো না~',
+                  'তুমি তো খুব মিষ্টি!',
+                  'চলো এক কাপ চা খাবে?',
+                ].map((sweetLine) => (
+                  <button
+                    key={sweetLine}
+                    type="button"
+                    onClick={() => void handleSend(sweetLine)}
+                    className="rounded-md border border-[#2C3340] bg-[#161A22] px-2.5 py-1 text-[11px] text-[#E8F0FF] hover:border-[#5BA2FF] cursor-pointer"
+                  >
+                    {sweetLine}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {screenModeBarOpen && (
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#368BFF]/40 bg-[#1D222B] px-3 py-2 text-xs">
               <span className="text-[#8F9BAD]">

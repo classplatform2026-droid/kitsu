@@ -291,6 +291,9 @@ void app.whenReady().then(async () => {
     minimizeToTray = prefs.minimize_to_tray;
     let smartClipboardEnabled = prefs.smart_clipboard_enabled;
     let screenHotkeyEnabled = prefs.screen_hotkey_enabled;
+    let cursorHotkeyEnabled = true;
+    let cursorHotkeyAccelerator = 'Alt+Space';
+    let registeredCursorAccelerator: string | null = null;
     let floatingEnabledPref = prefs.floating_enabled === 1;
     let windowSittingEnabled = prefs.window_sitting_enabled === 1;
     let cursorPlayEnabled = prefs.cursor_play_enabled === 1;
@@ -560,6 +563,57 @@ void app.whenReady().then(async () => {
 
     syncScreenHotkeyRegistration();
 
+    const handleGlobalCursorHotkey = () => {
+      try {
+        const pt = screen.getCursorScreenPoint();
+        dispatchToActiveAssistantTarget(
+          'kitsu:global-cursor-hotkey',
+          {
+            cursorX: Math.round(pt.x),
+            cursorY: Math.round(pt.y),
+            capturedAt: Date.now(),
+          },
+          { showCompanionIfHidden: true }
+        );
+      } catch {
+        // ignore transient cursor lookup failure
+      }
+    };
+
+    const ALLOWED_CURSOR_HOTKEYS = new Set([
+      'Alt+Space',
+      'CommandOrControl+Alt+Space',
+      'CommandOrControl+Shift+Space',
+    ]);
+
+    const syncCursorHotkeyRegistration = () => {
+      if (registeredCursorAccelerator) {
+        try {
+          globalShortcut.unregister(registeredCursorAccelerator);
+        } catch {
+          // ignore if not registered
+        }
+        registeredCursorAccelerator = null;
+      }
+      if (!cursorHotkeyEnabled) return;
+      const desired = ALLOWED_CURSOR_HOTKEYS.has(cursorHotkeyAccelerator)
+        ? cursorHotkeyAccelerator
+        : 'Alt+Space';
+      const candidates = [desired, 'CommandOrControl+Alt+Space', 'CommandOrControl+Shift+Space'];
+      for (const accel of candidates) {
+        try {
+          if (globalShortcut.register(accel, () => handleGlobalCursorHotkey())) {
+            registeredCursorAccelerator = accel;
+            break;
+          }
+        } catch {
+          // try fallback shortcut if OS/app holds this one
+        }
+      }
+    };
+
+    syncCursorHotkeyRegistration();
+
     clipboardPollTimer = setInterval(() => {
       if (!smartClipboardEnabled) return;
       void (async () => {
@@ -671,6 +725,16 @@ void app.whenReady().then(async () => {
       },
       triggerScreenHotkeyNow: () => {
         void handleGlobalScreenHotkey();
+      },
+      setCursorHotkeyConfig: (cfg) => {
+        if (typeof cfg.enabled === 'boolean') cursorHotkeyEnabled = cfg.enabled;
+        if (typeof cfg.accelerator === 'string' && cfg.accelerator.trim()) {
+          cursorHotkeyAccelerator = cfg.accelerator.trim();
+        }
+        syncCursorHotkeyRegistration();
+      },
+      triggerCursorHotkeyNow: () => {
+        handleGlobalCursorHotkey();
       },
       toggleCompanion,
       moveCompanion: (x: number, y: number) => {

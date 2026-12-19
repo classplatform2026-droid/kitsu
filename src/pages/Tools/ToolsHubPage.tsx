@@ -1,8 +1,10 @@
-import { CalendarClock, CheckSquare, Gamepad2, Images, Monitor, Smartphone } from 'lucide-react';
+import { BookOpen, Bot, CalendarClock, CheckSquare, Gamepad2, Images, Monitor, Smartphone } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import { GamesPage } from '../Games/GamesPage';
 import { PcControlPage } from '../PcControl/PcControlPage';
 import { ScreenshotVaultPage } from '../Vault/ScreenshotVaultPage';
+import { AgentModePanel } from './AgentModePanel';
+import { DocBrainPanel } from './DocBrainPanel';
 import { MobileRemotePanel } from './MobileRemotePanel';
 import { SchedulesPanel } from './SchedulesPanel';
 import { TodoListPanel } from './TodoListPanel';
@@ -30,6 +32,36 @@ export function ToolsHubPage() {
           role="tablist"
           aria-label="Tools sections"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'agent'}
+            onClick={() => setToolsTab('agent')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'agent'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Bot className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>AI Agent</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={toolsTab === 'doc_brain'}
+            onClick={() => setToolsTab('doc_brain')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              toolsTab === 'doc_brain'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Doc Brain</span>
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -140,6 +172,8 @@ export function ToolsHubPage() {
         </div>
       </div>
 
+      {toolsTab === 'agent' && <AgentModePanel />}
+      {toolsTab === 'doc_brain' && <DocBrainPanel />}
       {toolsTab === 'games' && <GamesPage />}
       {toolsTab === 'pc_control' && <PcControlPage />}
       {toolsTab === 'mobile_remote' && <MobileRemotePanel />}

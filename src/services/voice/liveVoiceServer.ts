@@ -22,6 +22,7 @@ import type {
   ClientTimeContext,
   KitsuEmotion,
   KitsuVoicePersona,
+  QuickActionCommandResult,
 } from '../../types/kitsu.ts';
 import { MemoryContextBuilder } from '../memory/MemoryContextBuilder.ts';
 import { scheduleConversationConsolidation } from '../memory/memoryConsolidator.ts';
@@ -284,7 +285,7 @@ export async function transcribeSpeechAudio(params: {
   throw lastErr instanceof Error ? lastErr : new Error('Audio transcription failed.');
 }
 
-interface ClientControlMessage {
+export interface LiveVoiceClientControlMessage {
   type: 'start' | 'audio' | 'text' | 'interrupt' | 'end';
   conversationId?: string;
   persona?: KitsuVoicePersona;
@@ -294,39 +295,52 @@ interface ClientControlMessage {
   clientTime?: ClientTimeContext;
 }
 
-export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
-  const wss = new WebSocketServer({ noServer: true });
+export interface LiveVoiceSocketHooks {
+  onStateChange?: (state: 'connecting' | 'listening' | 'thinking' | 'speaking' | 'idle') => void;
+  onQuickAction?: (action: QuickActionCommandResult) => void;
+  onPcAction?: (action: {
+    ok: boolean;
+    bengaliResponse: string;
+    emotion: KitsuEmotion;
+    toolName?: string;
+    requiresConfirmation?: boolean;
+  }) => void;
+  onTurnComplete?: (info: {
+    userText: string;
+    assistantText: string;
+    emotion: KitsuEmotion;
+    conversationId: string;
+  }) => void;
+  onClose?: () => void;
+}
 
-  httpServer.prependListener('upgrade', (req, socket, head) => {
-    const reqUrl = req.url || '/';
-    let pathname = reqUrl;
-    try {
-      pathname = new URL(reqUrl, 'http://127.0.0.1').pathname;
-    } catch {
-      // keep raw path
-    }
-    if (pathname !== '/ws/live-voice') {
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      wss.emit('connection', ws, req);
-    });
-  });
+export interface BoundLiveVoiceSocket {
+  handleMessage: (msg: LiveVoiceClientControlMessage) => void;
+  close: () => void;
+}
 
-  wss.on('connection', (clientWs: WebSocket) => {
-    let session: Session | null = null;
-    let closed = false;
-    let activeConversationId = '';
-    let userTranscriptBuffer = '';
-    let assistantTranscriptBuffer = '';
-    let modelSpeaking = false;
-    let firstAudioChunkReceived = false;
-    let pcCommandHandledInTurn = false;
+export function bindLiveVoiceSocket(
+  clientWs: WebSocket,
+  hooks?: LiveVoiceSocketHooks
+): BoundLiveVoiceSocket {
+  let session: Session | null = null;
+  let closed = false;
+  let activeConversationId = '';
+  let userTranscriptBuffer = '';
+  let assistantTranscriptBuffer = '';
+  let modelSpeaking = false;
+  let firstAudioChunkReceived = false;
+  let pcCommandHandledInTurn = false;
 
-    const sendJson = (payload: Record<string, unknown>) => {
-      if (closed || clientWs.readyState !== WebSocket.OPEN) return;
-      clientWs.send(JSON.stringify(payload));
-    };
+  const sendJson = (payload: Record<string, unknown>) => {
+    if (closed || clientWs.readyState !== WebSocket.OPEN) return;
+    clientWs.send(JSON.stringify(payload));
+  };
+
+  const emitState = (state: 'connecting' | 'listening' | 'thinking' | 'speaking' | 'idle') => {
+    sendJson({ type: 'state', state });
+    hooks?.onStateChange?.(state);
+  };
 
     const persistTurnIfAny = () => {
       const userText = userTranscriptBuffer.trim();
@@ -395,8 +409,9 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
       }
     };
 
-    const connectGeminiLive = async (startMsg: ClientControlMessage) => {
+    const connectGeminiLive = async (startMsg: LiveVoiceClientControlMessage) => {
       closeGeminiSession();
+      emitState('connecting');
       userTranscriptBuffer = '';
       assistantTranscriptBuffer = '';
       modelSpeaking = false;
@@ -487,6 +502,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                         ).catch(() => null);
                         if (actionRes?.handled) {
                           sendJson({ type: 'quick_action', quickAction: actionRes });
+                          hooks?.onQuickAction?.(actionRes);
                         }
                         functionResponses.push({
                           id: call.id,
@@ -535,6 +551,13 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                         if (pcRes) {
                           pcCommandHandledInTurn = true;
                           sendJson({ type: 'pc_action', pcAction: pcRes });
+                          hooks?.onPcAction?.({
+                            ok: pcRes.ok,
+                            bengaliResponse: pcRes.bengaliResponse,
+                            emotion: pcRes.emotion,
+                            toolName: pcRes.toolName,
+                            requiresConfirmation: pcRes.requiresConfirmation,
+                          });
                           functionResponses.push({
                             id: call.id,
                             name: call.name,
@@ -602,7 +625,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                   pcCommandHandledInTurn = false;
                   persistTurnIfAny();
                   sendJson({ type: 'interrupted' });
-                  sendJson({ type: 'state', state: 'listening' });
+                  emitState('listening');
                   return;
                 }
 
@@ -616,7 +639,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                     text: userTranscriptBuffer,
                   });
                   if (!modelSpeaking) {
-                    sendJson({ type: 'state', state: 'listening' });
+                    emitState('listening');
                   }
                 }
 
@@ -639,7 +662,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                     if (!modelSpeaking) {
                       modelSpeaking = true;
                       firstAudioChunkReceived = true;
-                      sendJson({ type: 'state', state: 'speaking' });
+                      emitState('speaking');
                     }
                     sendJson({
                       type: 'audio',
@@ -662,6 +685,15 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                     if (!alreadyHandledPc && finalUser && settings.pc_control?.enabled !== false) {
                       pcAction = await tryProcessChatPcCommand(finalUser).catch(() => null);
                     }
+                    if (pcAction) {
+                      hooks?.onPcAction?.({
+                        ok: pcAction.ok,
+                        bengaliResponse: pcAction.bengaliResponse,
+                        emotion: pcAction.emotion,
+                        toolName: pcAction.toolName,
+                        requiresConfirmation: pcAction.requiresConfirmation,
+                      });
+                    }
                     sendJson({
                       type: 'turn_complete',
                       userText: finalUser,
@@ -670,7 +702,13 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
                       conversationId: activeConversationId,
                       pcAction: pcAction || undefined,
                     });
-                    sendJson({ type: 'state', state: 'listening' });
+                    hooks?.onTurnComplete?.({
+                      userText: finalUser,
+                      assistantText: finalAssistant,
+                      emotion,
+                      conversationId: activeConversationId,
+                    });
+                    emitState('listening');
                   };
                   void notifyTurnComplete();
                 }
@@ -732,7 +770,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
             conversationId: activeConversationId,
             voiceName: profile.prebuiltVoice,
           });
-          sendJson({ type: 'state', state: 'listening' });
+          emitState('listening');
           return;
         } catch (err) {
           lastErr = err;
@@ -753,14 +791,8 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
       });
     };
 
-    clientWs.on('message', (raw) => {
+    const handleMessage = (msg: LiveVoiceClientControlMessage) => {
       if (closed) return;
-      let msg: ClientControlMessage;
-      try {
-        msg = JSON.parse(raw.toString()) as ClientControlMessage;
-      } catch {
-        return;
-      }
 
       if (msg.type === 'start') {
         void connectGeminiLive(msg);
@@ -784,7 +816,7 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
       if (msg.type === 'text' && msg.text && session) {
         try {
           userTranscriptBuffer = msg.text.trim();
-          sendJson({ type: 'state', state: 'thinking' });
+          emitState('thinking');
           session.sendRealtimeInput({
             text: msg.text.trim(),
           });
@@ -796,21 +828,62 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
 
       if (msg.type === 'interrupt') {
         modelSpeaking = false;
-        sendJson({ type: 'state', state: 'listening' });
+        emitState('listening');
         return;
       }
 
       if (msg.type === 'end') {
         persistTurnIfAny();
         closeGeminiSession();
-        sendJson({ type: 'state', state: 'idle' });
+        emitState('idle');
       }
-    });
+    };
 
-    clientWs.on('close', () => {
+    const close = () => {
+      if (closed) return;
       closed = true;
       persistTurnIfAny();
       closeGeminiSession();
+      hooks?.onClose?.();
+    };
+
+    return { handleMessage, close };
+}
+
+export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.prependListener('upgrade', (req, socket, head) => {
+    const reqUrl = req.url || '/';
+    let pathname = reqUrl;
+    try {
+      pathname = new URL(reqUrl, 'http://127.0.0.1').pathname;
+    } catch {
+      // keep raw path
+    }
+    if (pathname !== '/ws/live-voice') {
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (clientWs: WebSocket) => {
+    const bound = bindLiveVoiceSocket(clientWs);
+
+    clientWs.on('message', (raw) => {
+      let msg: LiveVoiceClientControlMessage;
+      try {
+        msg = JSON.parse(raw.toString()) as LiveVoiceClientControlMessage;
+      } catch {
+        return;
+      }
+      bound.handleMessage(msg);
+    });
+
+    clientWs.on('close', () => {
+      bound.close();
     });
   });
 }

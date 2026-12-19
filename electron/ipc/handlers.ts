@@ -23,6 +23,8 @@ export function registerIpcHandlers(params: {
   setSmartClipboardEnabled: (enabled: boolean) => void;
   setScreenHotkeyEnabled: (enabled: boolean) => void;
   triggerScreenHotkeyNow?: () => void;
+  setCursorHotkeyConfig?: (config: { enabled?: boolean; accelerator?: string }) => void;
+  triggerCursorHotkeyNow?: () => void;
   toggleCompanion: (forceShow?: boolean, opts?: { skipPersist?: boolean }) => void;
   moveCompanion: (x: number, y: number) => void;
   resizeCompanion: (size: number, opts?: { persist?: boolean; notifySender?: boolean }) => void;
@@ -435,6 +437,19 @@ export function registerIpcHandlers(params: {
 
   ipcMain.on('kitsu:trigger-screen-hotkey', () => {
     params.triggerScreenHotkeyNow?.();
+  });
+
+  ipcMain.on('kitsu:set-cursor-hotkey', (_event, cfg: { enabled?: boolean; accelerator?: string }) => {
+    if (cfg && typeof cfg === 'object') {
+      params.setCursorHotkeyConfig?.({
+        enabled: typeof cfg.enabled === 'boolean' ? cfg.enabled : undefined,
+        accelerator: typeof cfg.accelerator === 'string' ? cfg.accelerator : undefined,
+      });
+    }
+  });
+
+  ipcMain.on('kitsu:trigger-cursor-hotkey', () => {
+    params.triggerCursorHotkeyNow?.();
   });
 
   ipcMain.on('kitsu:quit', () => {

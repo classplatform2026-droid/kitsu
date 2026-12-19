@@ -175,6 +175,8 @@ interface KitsuElectronBridge {
   setSmartClipboardEnabled?: (enabled: boolean) => void;
   setScreenHotkeyEnabled?: (enabled: boolean) => void;
   triggerScreenHotkey?: () => void;
+  setCursorHotkeyConfig?: (config: { enabled?: boolean; accelerator?: string }) => void;
+  triggerCursorHotkey?: () => void;
   onClipboardCopied?: (cb: (payload: ClipboardPromptPayload) => void) => () => void;
   onGlobalScreenHotkey?: (
     cb: (payload: {
@@ -182,6 +184,9 @@ interface KitsuElectronBridge {
       mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
       capturedAt: number;
     }) => void
+  ) => () => void;
+  onGlobalCursorHotkey?: (
+    cb: (payload: { cursorX: number; cursorY: number; capturedAt: number }) => void
   ) => () => void;
   memory?: {
     getDiagnostics: () => Promise<unknown>;
@@ -468,6 +473,7 @@ interface KitsuContextValue {
   // App/Music Context, Proactive Check-In & Screen-Aware Vision Companion
   companionContext: CompanionContextSnapshot | null;
   companionMood: KitsuMoodState | null;
+  applyCompanionMood: (mood: KitsuMoodState) => void;
   kitsuLore: KitsuSelfLore | null;
   recordMoodInteraction: (
     type: CompanionInteractionType,
@@ -1875,6 +1881,10 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       .catch(() => undefined);
   }, []);
 
+  const applyCompanionMood = useCallback((mood: KitsuMoodState) => {
+    setCompanionMood(mood);
+  }, []);
+
   const recordMoodInteraction = useCallback(
     async (
       type: CompanionInteractionType,
@@ -2323,20 +2333,43 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
     };
   }, [checkDueTasksNow, isCompanionWindow]);
 
-  // Live sync from paired Wi-Fi Mobile Remote -> PC timers, tasks, sticky notes, emotion
+  // Live sync from paired Wi-Fi Mobile Remote -> PC timers, tasks, sticky notes, Live Voice, emotion
   const mobileEventSeqRef = useRef(0);
+  const startLiveVoiceHandlerRef = useRef<() => void>(() => {});
+  const endLiveVoiceHandlerRef = useRef<() => void>(() => {});
+  const toggleLiveMuteHandlerRef = useRef<() => void>(() => {});
+  const liveVoiceStateSnapshotRef = useRef<{ active: boolean; state: string; muted: boolean }>({
+    active: false,
+    state: 'off',
+    muted: false,
+  });
+
   useEffect(() => {
     if (isCompanionWindow) return;
     let active = true;
 
     const pollRemoteEvents = async () => {
       try {
-        const res = await api.pollMobileRemoteEvents(mobileEventSeqRef.current);
+        const res = await api.pollMobileRemoteEvents(
+          mobileEventSeqRef.current,
+          liveVoiceStateSnapshotRef.current
+        );
         if (!active || !res?.ok) return;
         if (typeof res.latestSeq === 'number' && res.latestSeq > mobileEventSeqRef.current) {
           mobileEventSeqRef.current = res.latestSeq;
         }
         for (const ev of res.events || []) {
+          if (ev.type === 'live_voice_toggle') {
+            if (ev.liveVoiceAction === 'start') {
+              startLiveVoiceHandlerRef.current();
+            } else if (ev.liveVoiceAction === 'stop') {
+              endLiveVoiceHandlerRef.current();
+            } else {
+              toggleLiveVoiceHandlerRef.current();
+            }
+          } else if (ev.type === 'live_voice_mute') {
+            toggleLiveMuteHandlerRef.current();
+          }
           if (ev.quickAction) {
             applyQuickActionCommandRef.current(ev.quickAction);
           }
@@ -2357,7 +2390,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
     const timer = window.setInterval(() => {
       void pollRemoteEvents();
-    }, 2500);
+    }, 1500);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -2631,6 +2664,35 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       void startLiveConversation();
     }
   };
+  startLiveVoiceHandlerRef.current = () => {
+    if (!localLiveVoiceActive) {
+      void startLiveConversation();
+    }
+  };
+  endLiveVoiceHandlerRef.current = () => {
+    if (localLiveVoiceActive) {
+      endLiveConversation();
+    }
+  };
+  toggleLiveMuteHandlerRef.current = () => {
+    toggleLiveMute();
+  };
+  liveVoiceStateSnapshotRef.current = {
+    active: localLiveVoiceActive,
+    state: liveVoiceState,
+    muted: isMicMuted,
+  };
+
+  useEffect(() => {
+    if (isCompanionWindow) return;
+    void api
+      .pollMobileRemoteEvents(mobileEventSeqRef.current, {
+        active: localLiveVoiceActive,
+        state: liveVoiceState,
+        muted: isMicMuted,
+      })
+      .catch(() => {});
+  }, [isCompanionWindow, localLiveVoiceActive, liveVoiceState, isMicMuted]);
 
   const isLiveVoiceActive = isCompanionWindow ? syncedLiveVoiceActive : localLiveVoiceActive;
 
@@ -3755,6 +3817,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         registerGameVoiceHandler,
         companionContext,
         companionMood,
+        applyCompanionMood,
         kitsuLore,
         recordMoodInteraction,
         updateKitsuLore,

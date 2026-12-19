@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Brain,
   Check,
   Database,
@@ -76,7 +77,15 @@ function inferLayerForCategory(category: MemoryCategory): MemoryLayerType {
 }
 
 export function MemoryPage() {
-  const { memories, settings, activeConversationId, updateAppSettings, refreshMemories } = useKitsu();
+  const {
+    memories,
+    settings,
+    activeConversationId,
+    updateAppSettings,
+    refreshMemories,
+    setPage,
+    setToolsTab,
+  } = useKitsu();
 
   const [tab, setTab] = useState<MemoryTab>('memories');
   const [search, setSearch] = useState('');
@@ -472,6 +481,18 @@ export function MemoryPage() {
             }`}
           >
             {settings.auto_suggest_memory ? 'Suggestions On' : 'Suggestions Off'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setToolsTab('doc_brain');
+              setPage('tools');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF]/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-[#5BA2FF]" />
+            <span>PDF & Doc Brain</span>
           </button>
 
           <button

@@ -4,6 +4,7 @@ import {
   Copy,
   KeyRound,
   Loader2,
+  Mic,
   QrCode,
   RefreshCw,
   ShieldAlert,
@@ -29,6 +30,7 @@ export function MobileRemotePanel() {
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState(false);
   const [selectedUrlIdx, setSelectedUrlIdx] = useState(0);
+  const [linkMode, setLinkMode] = useState<'https' | 'http'>('https');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -60,11 +62,17 @@ export function MobileRemotePanel() {
     return () => window.clearInterval(id);
   }, []);
 
+  const hasHttps = Boolean(info && info.httpsPairingUrls && info.httpsPairingUrls.length > 0);
+  const effectiveMode: 'https' | 'http' = hasHttps ? linkMode : 'http';
+
   const availableUrls = useMemo(() => {
     if (!info) return [];
+    if (effectiveMode === 'https' && info.httpsPairingUrls?.length > 0) {
+      return info.httpsPairingUrls;
+    }
     if (info.pairingUrls.length > 0) return info.pairingUrls;
     return info.primaryPairingUrl ? [info.primaryPairingUrl] : [];
-  }, [info]);
+  }, [effectiveMode, info]);
 
   const activeUrl = useMemo(() => {
     if (availableUrls.length === 0) return '';
@@ -203,12 +211,14 @@ export function MobileRemotePanel() {
                   }`}
                 >
                   {info?.lanEnabled && info?.lanRunning
-                    ? `Active · Port ${info.lanPort ?? '3399'}`
+                    ? info.lanHttpsPort
+                      ? `Active · HTTPS ${info.lanHttpsPort} / HTTP ${info.lanPort ?? '3399'}`
+                      : `Active · Port ${info.lanPort ?? '3399'}`
                     : 'Off (Local Only)'}
                 </span>
               </div>
               <p className="mt-1 text-xs text-[#8F9BAD] leading-relaxed">
-                Control Kitsu, run PC commands, toggle media/volume, take Screen Peek, start timers, or chat from your phone over the same Wi-Fi without installing any mobile app.
+                Speak into your phone&apos;s mic for Live Voice, run PC commands, toggle media/volume, take Screen Peek, start timers, or chat over the same Wi-Fi without installing any mobile app.
               </p>
             </div>
           </div>
@@ -283,8 +293,43 @@ export function MobileRemotePanel() {
                 <ol className="space-y-1.5 text-[#8F9BAD] list-decimal list-inside leading-relaxed">
                   <li>Connect your phone to the <span className="text-[#E8F0FF] font-medium">same Wi-Fi</span> as this PC.</li>
                   <li>Scan the QR code with your phone camera (or copy link below).</li>
-                  <li>Use quick buttons, keyboard voice mic, or chat to command Kitsu live.</li>
+                  <li>Tap <span className="text-[#E8F0FF] font-medium">Live Voice (Phone Mic)</span> to talk directly to Kitsu from your phone.</li>
                 </ol>
+
+                {hasHttps && (
+                  <div className="space-y-1.5">
+                    <div className="inline-flex w-full rounded-lg border border-[#2C3340] bg-[#111318] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setLinkMode('https')}
+                        className={`flex-1 inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium cursor-pointer ${
+                          effectiveMode === 'https'
+                            ? 'bg-[#223552] text-[#E8F0FF]'
+                            : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                        }`}
+                      >
+                        <Mic className="h-3 w-3 text-[#42C98A]" />
+                        <span>HTTPS · Phone Mic</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLinkMode('http')}
+                        className={`flex-1 rounded-md px-2 py-1.5 text-[11px] font-medium cursor-pointer ${
+                          effectiveMode === 'http'
+                            ? 'bg-[#223552] text-[#E8F0FF]'
+                            : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                        }`}
+                      >
+                        HTTP · Quick
+                      </button>
+                    </div>
+                    {effectiveMode === 'https' && (
+                      <p className="text-[11px] text-[#42C98A]/90 leading-snug">
+                        First time on phone: tap <span className="font-medium text-[#E8F0FF]">Advanced &rarr; Proceed</span> once so your phone browser unlocks the microphone over Wi-Fi.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {availableUrls.length > 1 && (
                   <div className="space-y-1">
@@ -364,7 +409,18 @@ export function MobileRemotePanel() {
               )}
 
               <p className="text-[11px] text-[#8F9BAD] leading-relaxed">
-                Isolated LAN bridge: only Mobile Remote &amp; Phone Mic endpoints are exposed on Wi-Fi port <span className="font-mono text-[#E8F0FF]">{info.lanPort}</span>. If your phone cannot open the link in <span className="text-[#E8F0FF]">.exe</span>, allow Kitsu in Windows Defender Firewall (Private Network).
+                Isolated LAN bridge: only Mobile Remote &amp; Phone Mic endpoints are exposed on Wi-Fi{' '}
+                {info.lanHttpsPort ? (
+                  <>
+                    ports <span className="font-mono text-[#E8F0FF]">{info.lanHttpsPort}</span> (HTTPS) /{' '}
+                    <span className="font-mono text-[#E8F0FF]">{info.lanPort}</span> (HTTP)
+                  </>
+                ) : (
+                  <>
+                    port <span className="font-mono text-[#E8F0FF]">{info.lanPort}</span>
+                  </>
+                )}
+                . If your phone cannot open the link in <span className="text-[#E8F0FF]">.exe</span>, allow Kitsu in Windows Defender Firewall (Private Network).
               </p>
             </div>
           </section>

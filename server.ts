@@ -183,6 +183,9 @@ import {
   registerScheduleRoutes,
   startBackgroundScheduler,
 } from './src/services/scheduler/scheduleRoutes.ts';
+import { registerAgentRoutes } from './src/services/agent/agentRoutes.ts';
+import { registerDocBrainRoutes } from './src/services/docBrain/docBrainRoutes.ts';
+import { registerCursorRoutes } from './src/services/pcControl/cursorRoutes.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -440,12 +443,18 @@ export async function startServer(options?: {
       const quickActionsState = buildQuickActionsStateContext(clientTime);
       const quickActionsGuide = buildQuickActionsPromptInstructions();
 
+      let latestMoodState: import('./src/types/kitsu.ts').KitsuMoodState | null = null;
       if (!opts.isRegenerate && effectiveUserMessage) {
         try {
-          recordCompanionInteraction({
+          const moodOutcome = recordCompanionInteraction({
             type: 'chat',
             text: effectiveUserMessage,
           });
+          latestMoodState = moodOutcome.moodState;
+          sendEvent('mood_update', { moodState: moodOutcome.moodState });
+          if (moodOutcome.moodState.isAngry || moodOutcome.moodState.isSulky) {
+            sendEvent('emotion', { emotion: moodOutcome.moodState.recommendedEmotion });
+          }
         } catch {
           // non-fatal mood interaction update
         }
@@ -660,6 +669,7 @@ export async function startServer(options?: {
           result.mcpConfirmations && result.mcpConfirmations.length > 0
             ? result.mcpConfirmations
             : undefined,
+        mood_state: latestMoodState ?? undefined,
       });
       res.end();
 
@@ -1586,7 +1596,17 @@ export async function startServer(options?: {
   app.post('/api/companion/interact', (req, res) => {
     try {
       const rawType = typeof req.body?.type === 'string' ? req.body.type.trim() : 'cheer';
-      const allowedTypes = new Set(['chat', 'voice', 'pet', 'poke', 'praise', 'apology', 'cheer', 'game']);
+      const allowedTypes = new Set([
+        'chat',
+        'voice',
+        'pet',
+        'poke',
+        'praise',
+        'apology',
+        'cheer',
+        'tea_offer',
+        'game',
+      ]);
       const type = (allowedTypes.has(rawType)
         ? rawType
         : 'cheer') as import('./src/types/kitsu.ts').CompanionInteractionType;
@@ -2466,10 +2486,14 @@ export async function startServer(options?: {
   registerPhoneMicRoutes(app);
   registerMcpRoutes(app);
   registerScheduleRoutes(app);
+  registerAgentRoutes(app);
+  registerDocBrainRoutes(app);
+  registerCursorRoutes(app);
 
   const httpServer = http.createServer(app);
   attachLiveVoiceWebSocket(httpServer);
   attachPhoneMicWebSocket(httpServer);
+  mobileRemoteManager.attachMobileRemoteLiveWebSocket(httpServer);
 
   // Vite dev middleware or static dist serving
   const isProd = process.env.NODE_ENV === 'production' || Boolean(options?.embedded);

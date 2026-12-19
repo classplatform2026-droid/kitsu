@@ -451,6 +451,15 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
   triggerScreenHotkey: () => {
     ipcRenderer.send('kitsu:trigger-screen-hotkey');
   },
+  setCursorHotkeyConfig: (config: { enabled?: boolean; accelerator?: string }) => {
+    ipcRenderer.send('kitsu:set-cursor-hotkey', {
+      enabled: typeof config?.enabled === 'boolean' ? config.enabled : undefined,
+      accelerator: typeof config?.accelerator === 'string' ? config.accelerator : undefined,
+    });
+  },
+  triggerCursorHotkey: () => {
+    ipcRenderer.send('kitsu:trigger-cursor-hotkey');
+  },
   onClipboardCopied: (
     callback: (payload: {
       id: string;
@@ -505,6 +514,26 @@ contextBridge.exposeInMainWorld('kitsuDesktop', {
     ipcRenderer.on('kitsu:global-screen-hotkey', listener);
     return () => {
       ipcRenderer.removeListener('kitsu:global-screen-hotkey', listener);
+    };
+  },
+  onGlobalCursorHotkey: (
+    callback: (payload: { cursorX: number; cursorY: number; capturedAt: number }) => void
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: { cursorX: number; cursorY: number; capturedAt: number }
+    ) => {
+      if (payload && typeof payload.capturedAt === 'number') {
+        callback({
+          cursorX: Number(payload.cursorX) || 0,
+          cursorY: Number(payload.cursorY) || 0,
+          capturedAt: payload.capturedAt,
+        });
+      }
+    };
+    ipcRenderer.on('kitsu:global-cursor-hotkey', listener);
+    return () => {
+      ipcRenderer.removeListener('kitsu:global-cursor-hotkey', listener);
     };
   },
   memory: {

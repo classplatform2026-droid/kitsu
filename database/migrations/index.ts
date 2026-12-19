@@ -932,4 +932,96 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 17,
+    name: 'autonomous_agent_runs_and_steps',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agent_runs (
+          id TEXT PRIMARY KEY,
+          goal TEXT NOT NULL,
+          title TEXT NOT NULL,
+          plan_summary TEXT NOT NULL DEFAULT '',
+          approval_mode TEXT NOT NULL DEFAULT 'balanced' CHECK(approval_mode IN ('balanced', 'step_by_step')),
+          status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned', 'running', 'awaiting_approval', 'completed', 'failed', 'aborted')),
+          planner_source TEXT NOT NULL DEFAULT 'deterministic' CHECK(planner_source IN ('ai', 'deterministic')),
+          final_summary TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_created ON agent_runs(created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_steps (
+          id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL,
+          step_index INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          rationale TEXT NOT NULL DEFAULT '',
+          action_type TEXT NOT NULL,
+          params_json TEXT NOT NULL DEFAULT '{}',
+          risk_level TEXT NOT NULL DEFAULT 'low' CHECK(risk_level IN ('low', 'medium', 'high')),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'awaiting_approval', 'running', 'completed', 'skipped', 'failed')),
+          preview_text TEXT NOT NULL DEFAULT '',
+          output_summary TEXT NOT NULL DEFAULT '',
+          output_data_json TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          started_at TEXT,
+          completed_at TEXT,
+          FOREIGN KEY (run_id) REFERENCES agent_runs(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_steps_run ON agent_steps(run_id, step_index ASC);
+      `);
+    },
+  },
+  {
+    version: 18,
+    name: 'local_document_pdf_brain',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS knowledge_documents (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          file_type TEXT NOT NULL CHECK(file_type IN ('pdf', 'docx', 'markdown', 'text', 'code', 'csv', 'json')),
+          source_type TEXT NOT NULL DEFAULT 'upload' CHECK(source_type IN ('upload', 'paste', 'local_folder')),
+          source_path TEXT NOT NULL DEFAULT '',
+          file_size_bytes INTEGER NOT NULL DEFAULT 0,
+          page_count INTEGER NOT NULL DEFAULT 1,
+          chunk_count INTEGER NOT NULL DEFAULT 0,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          content_hash TEXT NOT NULL,
+          preview_excerpt TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_kdocs_created ON knowledge_documents(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_kdocs_hash ON knowledge_documents(content_hash);
+
+        CREATE TABLE IF NOT EXISTS knowledge_chunks (
+          id TEXT PRIMARY KEY,
+          document_id TEXT NOT NULL,
+          chunk_index INTEGER NOT NULL,
+          page_number INTEGER NOT NULL DEFAULT 1,
+          content TEXT NOT NULL,
+          word_count INTEGER NOT NULL DEFAULT 0,
+          FOREIGN KEY (document_id) REFERENCES knowledge_documents(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_kchunks_doc ON knowledge_chunks(document_id, chunk_index ASC);
+
+        CREATE TABLE IF NOT EXISTS knowledge_qa_history (
+          id TEXT PRIMARY KEY,
+          question TEXT NOT NULL,
+          mode TEXT NOT NULL DEFAULT 'qa' CHECK(mode IN ('qa', 'summary', 'exam_questions', 'action_items')),
+          scope_doc_ids_json TEXT NOT NULL DEFAULT '[]',
+          answer TEXT NOT NULL,
+          answer_source TEXT NOT NULL DEFAULT 'extractive' CHECK(answer_source IN ('ai', 'extractive')),
+          citations_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_kqa_created ON knowledge_qa_history(created_at DESC);
+      `);
+    },
+  },
 ];

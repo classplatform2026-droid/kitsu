@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScheduleAlertCenter } from './components/assist/ScheduleAlertCenter';
 import { SmartAssistOverlay } from './components/assist/SmartAssistOverlay';
 import { FloatingCompanion } from './components/character/FloatingCompanion';
+import { CursorHudOverlay } from './components/cursor/CursorHudOverlay';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { OfflineBanner } from './components/pwa/OfflineBanner';
@@ -20,8 +21,21 @@ import { KitsuProvider, useKitsu } from './store/KitsuContext';
 function MainShell() {
   const { page, isLoading, floatingOverlayOpen } = useKitsu();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [cursorHudOpen, setCursorHudOpen] = useState(false);
   const isElectronDesktop =
     typeof window !== 'undefined' && Boolean(window.kitsuDesktop?.isElectron);
+
+  useEffect(() => {
+    const onOpenHud = () => setCursorHudOpen(true);
+    window.addEventListener('kitsu:open-cursor-hud', onOpenHud);
+    const unsub = window.kitsuDesktop?.onGlobalCursorHotkey?.(() => {
+      setCursorHudOpen(true);
+    });
+    return () => {
+      window.removeEventListener('kitsu:open-cursor-hud', onOpenHud);
+      unsub?.();
+    };
+  }, []);
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[#111318] text-[#E8F0FF]">
@@ -51,6 +65,7 @@ function MainShell() {
 
       <ScheduleAlertCenter />
       <SmartAssistOverlay />
+      <CursorHudOverlay open={cursorHudOpen} onClose={() => setCursorHudOpen(false)} />
       <PhoneMicModal />
       {!isElectronDesktop && floatingOverlayOpen && <FloatingCompanion mode="overlay" />}
     </div>

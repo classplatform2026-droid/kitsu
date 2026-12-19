@@ -65,6 +65,15 @@ import {
   listTopProcesses,
   sendWindowsMediaKey,
 } from './systemController.ts';
+import {
+  classifyPcToolError,
+  findSafeAutoFallback,
+  getToolTimeoutMs,
+  isRetryableReadOnlyTool,
+  isTransientErrorText,
+  runWithTimeout,
+  ToolTimeoutError,
+} from './errorRecoveryEngine.ts';
 import type { PcToolContext, PcToolDefinition } from './types.ts';
 
 const TOOLS: PcToolDefinition[] = [
@@ -1921,8 +1930,12 @@ export async function runPcToolWithSecurity(params: {
   source: 'voice' | 'chat' | 'ui';
   skipConfirmation?: boolean;
   usedAiRouter?: boolean;
+  isFallbackAttempt?: boolean;
+  disableAutoFallback?: boolean;
 }): Promise<PcControlCommandResponse> {
+  const startedAt = Date.now();
   if (isEmergencyStopped()) {
+    const msg = 'জরুরি স্টপ চালু আছে। আগে রিজিউম করো তারপর নতুন কমান্ড দাও।';
     recordPcAction({
       toolName: params.toolName,
       intent: params.toolName,
@@ -1930,7 +1943,7 @@ export async function runPcToolWithSecurity(params: {
       parameters: params.rawParams,
       status: 'aborted',
       errorMessage: 'Emergency stop active',
-      bengaliResponse: 'জরুরি স্টপ চালু আছে। আগে রিজিউম করো তারপর নতুন কমান্ড দাও।',
+      bengaliResponse: msg,
       source: params.source,
     });
     return {
@@ -1940,26 +1953,43 @@ export async function runPcToolWithSecurity(params: {
       intent: params.toolName,
       riskLevel: 'high',
       emotion: 'sad',
-      bengaliResponse: 'জরুরি স্টপ চালু আছে। আগে রিজিউম করো তারপর নতুন কমান্ড দাও।',
+      bengaliResponse: msg,
       error: 'Emergency stop active',
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: params.toolName,
+        params: params.rawParams,
+        status: 'aborted',
+        errorMessage: 'Emergency stop active',
+        bengaliResponse: msg,
+      }),
     };
   }
 
   const tool = TOOL_MAP.get(params.toolName);
   if (!tool) {
+    const msg = 'দুঃখিত, এই কমান্ডটি অনুমোদিত টুল তালিকায় নেই।';
     return {
       ok: false,
       status: 'failed',
       intent: params.toolName,
       riskLevel: 'low',
       emotion: 'thinking',
-      bengaliResponse: 'দুঃখিত, এই কমান্ডটি অনুমোদিত টুল তালিকায় নেই।',
+      bengaliResponse: msg,
       error: `Unknown tool: ${params.toolName}`,
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: params.toolName,
+        params: params.rawParams,
+        errorMessage: `Unknown tool: ${params.toolName}`,
+        bengaliResponse: msg,
+      }),
     };
   }
 
   const validation = tool.validate(params.rawParams || {});
   if (!validation.valid) {
+    const msg = validation.errorBangla || 'আর একটু পরিষ্কার করে বলবে কি?';
     return {
       ok: false,
       status: 'clarification',
@@ -1968,12 +1998,20 @@ export async function runPcToolWithSecurity(params: {
       riskLevel: tool.riskLevel,
       emotion: 'thinking',
       needsClarification: true,
-      bengaliResponse: validation.errorBangla || 'আর একটু পরিষ্কার করে বলবে কি?',
+      bengaliResponse: msg,
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: tool.name,
+        params: params.rawParams || {},
+        status: 'clarification',
+        bengaliResponse: msg,
+      }),
     };
   }
 
   const settings = getSettings();
   if (settings.pc_control?.enabled === false) {
+    const msg = 'PC Control বর্তমানে বন্ধ করা আছে। সেটিংস থেকে চালু করে নাও।';
     return {
       ok: false,
       status: 'aborted',
@@ -1981,7 +2019,15 @@ export async function runPcToolWithSecurity(params: {
       intent: tool.intent,
       riskLevel: tool.riskLevel,
       emotion: 'caring',
-      bengaliResponse: 'PC Control বর্তমানে বন্ধ করা আছে। সেটিংস থেকে চালু করে নাও।',
+      bengaliResponse: msg,
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: tool.name,
+        params: validation.normalized,
+        status: 'aborted',
+        bengaliResponse: msg,
+        errorMessage: 'PC Control disabled',
+      }),
     };
   }
 
@@ -2060,24 +2106,186 @@ export async function runPcToolWithSecurity(params: {
     };
   }
 
-  try {
-    const outcome = await tool.execute(validation.normalized, ctx);
-    const logged = recordPcAction({
+  const timeoutMs = getToolTimeoutMs(tool.name);
+  const allowRetry = isRetryableReadOnlyTool(tool.name);
+  const maxAttempts = allowRetry ? 2 : 1;
+  let attempts = 0;
+
+  let outcome: Awaited<ReturnType<typeof tool.execute>> | null = null;
+  let lastErrText = '';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    attempts = attempt;
+    try {
+      const candidate = await runWithTimeout(
+        () => tool.execute(effectiveParams, ctx),
+        timeoutMs,
+        ctx.signal
+      );
+      outcome = candidate;
+      if (candidate.ok) break;
+
+      const candidateErr = `${candidate.error || ''} ${candidate.bengaliResponse || ''}`;
+      if (attempt < maxAttempts && !isEmergencyStopped() && isTransientErrorText(candidateErr)) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+      break;
+    } catch (err) {
+      const isTimeout = err instanceof ToolTimeoutError;
+      lastErrText = isTimeout
+        ? `Tool "${tool.name}" timed out after ${Math.round(timeoutMs / 1000)}s`
+        : err instanceof Error
+          ? err.message
+          : 'Execution failed.';
+
+      if (
+        attempt < maxAttempts &&
+        !isEmergencyStopped() &&
+        (isTimeout || isTransientErrorText(lastErrText))
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+
+      const failMsg = isTimeout
+        ? `"${tool.name}" কমান্ডটি সময়সীমার (${Math.round(timeoutMs / 1000)}s) মধ্যে সাড়া দেয়নি।`
+        : 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।';
+      const logged = recordPcAction({
+        toolName: tool.name,
+        intent: tool.intent,
+        riskLevel: tool.riskLevel,
+        parameters: effectiveParams,
+        status: 'failed',
+        errorMessage: lastErrText,
+        bengaliResponse: failMsg,
+        source: params.source,
+      });
+      const recovery = classifyPcToolError({
+        toolName: tool.name,
+        params: effectiveParams,
+        errorMessage: lastErrText,
+        bengaliResponse: failMsg,
+      });
+
+      if (!params.disableAutoFallback && !params.isFallbackAttempt && !isEmergencyStopped()) {
+        const autoFallback = findSafeAutoFallback({
+          toolName: tool.name,
+          params: effectiveParams,
+          errorCode: recovery.code,
+        });
+        if (autoFallback) {
+          const fallbackRes = await runPcToolWithSecurity({
+            toolName: autoFallback.fallbackToolName,
+            rawParams: autoFallback.parameters,
+            source: params.source,
+            usedAiRouter: params.usedAiRouter,
+            isFallbackAttempt: true,
+          });
+          if (fallbackRes.ok) {
+            return {
+              ...fallbackRes,
+              fallbackUsed: true,
+              fallbackFromTool: tool.name,
+              attempts,
+              durationMs: Date.now() - startedAt,
+              bengaliResponse: autoFallback.reasonBangla,
+            };
+          }
+        }
+      }
+
+      return {
+        ok: false,
+        status: 'failed',
+        actionId: logged.id,
+        toolName: tool.name,
+        intent: tool.intent,
+        riskLevel: tool.riskLevel,
+        emotion: 'sad',
+        bengaliResponse: failMsg,
+        error: lastErrText,
+        attempts,
+        durationMs: Date.now() - startedAt,
+        recovery,
+      };
+    }
+  }
+
+  if (!outcome) {
+    const failMsg = 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।';
+    return {
+      ok: false,
+      status: 'failed',
       toolName: tool.name,
       intent: tool.intent,
       riskLevel: tool.riskLevel,
-      parameters: validation.normalized,
-      status: outcome.ok ? 'executed' : 'failed',
-      confirmationState: params.skipConfirmation ? 'approved' : 'none',
-      resultSummary: outcome.resultSummary,
-      errorMessage: outcome.error || '',
+      emotion: 'sad',
+      bengaliResponse: failMsg,
+      error: lastErrText || 'Execution failed.',
+      attempts,
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: tool.name,
+        params: effectiveParams,
+        errorMessage: lastErrText || 'Execution failed.',
+        bengaliResponse: failMsg,
+      }),
+    };
+  }
+
+  const logged = recordPcAction({
+    toolName: tool.name,
+    intent: tool.intent,
+    riskLevel: tool.riskLevel,
+    parameters: effectiveParams,
+    status: outcome.ok ? 'executed' : 'failed',
+    confirmationState: params.skipConfirmation ? 'approved' : 'none',
+    resultSummary: outcome.resultSummary,
+    errorMessage: outcome.error || '',
+    bengaliResponse: outcome.bengaliResponse,
+    source: params.source,
+  });
+
+  if (!outcome.ok) {
+    const recovery = classifyPcToolError({
+      toolName: tool.name,
+      params: effectiveParams,
+      errorMessage: outcome.error || outcome.resultSummary,
       bengaliResponse: outcome.bengaliResponse,
-      source: params.source,
     });
 
+    // Safe, strictly low-risk automatic fallback routing (e.g., missing desktop app -> official web app)
+    if (!params.disableAutoFallback && !params.isFallbackAttempt && !isEmergencyStopped()) {
+      const autoFallback = findSafeAutoFallback({
+        toolName: tool.name,
+        params: effectiveParams,
+        errorCode: recovery.code,
+      });
+      if (autoFallback) {
+        const fallbackRes = await runPcToolWithSecurity({
+          toolName: autoFallback.fallbackToolName,
+          rawParams: autoFallback.parameters,
+          source: params.source,
+          usedAiRouter: params.usedAiRouter,
+          isFallbackAttempt: true,
+        });
+        if (fallbackRes.ok) {
+          return {
+            ...fallbackRes,
+            fallbackUsed: true,
+            fallbackFromTool: tool.name,
+            attempts,
+            durationMs: Date.now() - startedAt,
+            bengaliResponse: autoFallback.reasonBangla,
+          };
+        }
+      }
+    }
+
     return {
-      ok: outcome.ok,
-      status: outcome.ok ? 'executed' : 'failed',
+      ok: false,
+      status: 'failed',
       actionId: logged.id,
       toolName: tool.name,
       intent: tool.intent,
@@ -2087,47 +2295,51 @@ export async function runPcToolWithSecurity(params: {
       usedAiRouter: params.usedAiRouter,
       data: outcome.data,
       error: outcome.error,
-    };
-  } catch (err) {
-    const errText = err instanceof Error ? err.message : 'Execution failed.';
-    const logged = recordPcAction({
-      toolName: tool.name,
-      intent: tool.intent,
-      riskLevel: tool.riskLevel,
-      parameters: validation.normalized,
-      status: 'failed',
-      errorMessage: errText,
-      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
-      source: params.source,
-    });
-    return {
-      ok: false,
-      status: 'failed',
-      actionId: logged.id,
-      toolName: tool.name,
-      intent: tool.intent,
-      riskLevel: tool.riskLevel,
-      emotion: 'sad',
-      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
-      error: errText,
+      attempts,
+      durationMs: Date.now() - startedAt,
+      recovery,
     };
   }
+
+  return {
+    ok: true,
+    status: 'executed',
+    actionId: logged.id,
+    toolName: tool.name,
+    intent: tool.intent,
+    riskLevel: tool.riskLevel,
+    emotion: outcome.emotion,
+    bengaliResponse: outcome.bengaliResponse,
+    usedAiRouter: params.usedAiRouter,
+    data: outcome.data,
+    attempts,
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 export async function resolvePendingPcConfirmation(params: {
   confirmationId: string;
   approved: boolean;
 }): Promise<PcControlCommandResponse> {
+  const startedAt = Date.now();
   const pending = consumePendingConfirmation(params.confirmationId);
   if (!pending) {
+    const msg = 'এই অনুমতির অনুরোধটির মেয়াদ শেষ হয়ে গেছে বা পাওয়া যায়নি।';
     return {
       ok: false,
       status: 'failed',
       intent: 'CONFIRM_ACTION',
       riskLevel: 'medium',
       emotion: 'thinking',
-      bengaliResponse: 'এই অনুমতির অনুরোধটির মেয়াদ শেষ হয়ে গেছে বা পাওয়া যায়নি।',
+      bengaliResponse: msg,
       error: 'Confirmation token expired or not found.',
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: 'CONFIRM_ACTION',
+        params: {},
+        errorMessage: 'Confirmation token expired or not found.',
+        bengaliResponse: msg,
+      }),
     };
   }
 
@@ -2190,8 +2402,13 @@ export async function resolvePendingPcConfirmation(params: {
     signal: getAutomationAbortSignal(),
   };
 
+  const timeoutMs = getToolTimeoutMs(tool.name);
   try {
-    const outcome = await tool.execute(pending.parameters, ctx);
+    const outcome = await runWithTimeout(
+      () => tool.execute(pending.parameters, ctx),
+      timeoutMs,
+      ctx.signal
+    );
     updatePcAction(pending.actionId, {
       status: outcome.ok ? 'confirmed' : 'failed',
       confirmationState: 'approved',
@@ -2210,14 +2427,32 @@ export async function resolvePendingPcConfirmation(params: {
       bengaliResponse: outcome.bengaliResponse,
       data: outcome.data,
       error: outcome.error,
+      attempts: 1,
+      durationMs: Date.now() - startedAt,
+      recovery: outcome.ok
+        ? undefined
+        : classifyPcToolError({
+            toolName: tool.name,
+            params: pending.parameters,
+            errorMessage: outcome.error || outcome.resultSummary,
+            bengaliResponse: outcome.bengaliResponse,
+          }),
     };
   } catch (err) {
-    const errText = err instanceof Error ? err.message : 'Execution error';
+    const isTimeout = err instanceof ToolTimeoutError;
+    const errText = isTimeout
+      ? `Tool "${tool.name}" timed out after ${Math.round(timeoutMs / 1000)}s`
+      : err instanceof Error
+        ? err.message
+        : 'Execution error';
+    const failMsg = isTimeout
+      ? `"${tool.name}" কমান্ডটি সময়সীমার (${Math.round(timeoutMs / 1000)}s) মধ্যে সাড়া দেয়নি।`
+      : 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।';
     updatePcAction(pending.actionId, {
       status: 'failed',
       confirmationState: 'approved',
       errorMessage: errText,
-      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+      bengaliResponse: failMsg,
     });
     return {
       ok: false,
@@ -2227,8 +2462,16 @@ export async function resolvePendingPcConfirmation(params: {
       intent: tool.intent,
       riskLevel: tool.riskLevel,
       emotion: 'sad',
-      bengaliResponse: 'ওহ! কাজটা করতে একটু সমস্যা হয়েছে।',
+      bengaliResponse: failMsg,
       error: errText,
+      attempts: 1,
+      durationMs: Date.now() - startedAt,
+      recovery: classifyPcToolError({
+        toolName: tool.name,
+        params: pending.parameters,
+        errorMessage: errText,
+        bengaliResponse: failMsg,
+      }),
     };
   }
 }

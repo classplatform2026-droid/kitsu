@@ -21,6 +21,8 @@ export type NavPage =
 
 export type ChatsHubTab = 'chat' | 'history';
 export type ToolsHubTab =
+  | 'agent'
+  | 'doc_brain'
   | 'games'
   | 'pc_control'
   | 'mobile_remote'
@@ -610,6 +612,47 @@ export interface PcAppEntry {
   launchType?: 'exe' | 'uwp' | 'uri';
 }
 
+export type PcErrorCode =
+  | 'EMERGENCY_STOPPED'
+  | 'PC_CONTROL_DISABLED'
+  | 'PATH_OUTSIDE_ALLOWED_ROOTS'
+  | 'SENSITIVE_PATH_BLOCKED'
+  | 'FILE_LOCKED'
+  | 'FILE_NOT_FOUND'
+  | 'PERMISSION_DENIED'
+  | 'ALREADY_EXISTS'
+  | 'APP_NOT_FOUND'
+  | 'WINDOW_NOT_FOUND'
+  | 'VOLUME_UNAVAILABLE'
+  | 'MEDIA_PLAYBACK_FAILED'
+  | 'TIMEOUT'
+  | 'NETWORK_OFFLINE'
+  | 'PLATFORM_UNSUPPORTED'
+  | 'CONFIRMATION_EXPIRED'
+  | 'TOOL_UNKNOWN'
+  | 'VALIDATION_ERROR'
+  | 'UNKNOWN_ERROR';
+
+export interface PcRecoveryOption {
+  id: string;
+  label: string;
+  description: string;
+  kind: 'retry_tool' | 'run_tool' | 'navigate';
+  toolName?: string;
+  parameters?: Record<string, unknown>;
+  navigatePage?: NavPage;
+  navigateTab?: string;
+}
+
+export interface PcErrorRecoveryInfo {
+  code: PcErrorCode;
+  labelBangla: string;
+  diagnosisBangla: string;
+  suggestedHintBangla: string;
+  retryable: boolean;
+  options: PcRecoveryOption[];
+}
+
 export interface PcControlCommandResponse {
   ok: boolean;
   status: PcActionStatus | 'clarification';
@@ -624,6 +667,11 @@ export interface PcControlCommandResponse {
   confirmPromptBangla?: string;
   needsClarification?: boolean;
   usedAiRouter?: boolean;
+  attempts?: number;
+  durationMs?: number;
+  fallbackUsed?: boolean;
+  fallbackFromTool?: string;
+  recovery?: PcErrorRecoveryInfo;
   data?: Record<string, unknown>;
   error?: string;
 }
@@ -664,6 +712,7 @@ export type KitsuMoodKind =
   | 'happy'
   | 'shy'
   | 'sulky'
+  | 'angry'
   | 'caring'
   | 'sleepy'
   | 'excited';
@@ -678,6 +727,13 @@ export interface KitsuMoodState {
   recommendedEmotion: KitsuEmotion;
   neglectHours: number;
   isSulky: boolean;
+  isAngry: boolean;
+  angerLevel: number;
+  ovimanLevel: number;
+  happinessLevel: number;
+  moodTriggerReason: string | null;
+  needsSweetTalk: boolean;
+  reconciliationCount: number;
   praiseCount: number;
   petCount: number;
   pokeCount: number;
@@ -712,6 +768,7 @@ export type CompanionInteractionType =
   | 'praise'
   | 'apology'
   | 'cheer'
+  | 'tea_offer'
   | 'game';
 
 export interface CompanionInteractionReaction {
@@ -1234,6 +1291,7 @@ export interface MobileRemotePcSessionInfo {
   lanEnabled: boolean;
   lanRunning: boolean;
   lanPort: number | null;
+  lanHttpsPort: number | null;
   lanError: string | null;
   sessionId: string;
   pin: string;
@@ -1241,7 +1299,9 @@ export interface MobileRemotePcSessionInfo {
   pairExpiresAt: number;
   lanHosts: string[];
   pairingUrls: string[];
+  httpsPairingUrls: string[];
   primaryPairingUrl: string;
+  primaryHttpsPairingUrl: string | null;
   connectedDevices: MobileRemoteDeviceInfo[];
   recentCommands: MobileRemoteCommandLogItem[];
   emergencyStopped: boolean;
@@ -1253,6 +1313,12 @@ export interface MobileRemoteStatePayload {
   platform: string;
   deviceLabel: string;
   emotion: KitsuEmotion;
+  lanHttpsPort?: number | null;
+  liveVoice: {
+    active: boolean;
+    state: string;
+    muted: boolean;
+  };
   activeWindow: {
     title: string | null;
     processName: string | null;
@@ -1285,16 +1351,191 @@ export interface MobileRemoteCommandResult {
   notes?: StickyNoteItem[];
   volumePct?: number | null;
   volumeMuted?: boolean;
+  liveVoice?: {
+    active: boolean;
+    state: string;
+    muted: boolean;
+  };
   error?: string;
 }
 
 export interface MobileRemoteDesktopEvent {
   seq: number;
-  type: 'quick_action' | 'tasks_changed' | 'notes_changed' | 'emotion_ping' | 'pc_action';
+  type:
+    | 'quick_action'
+    | 'tasks_changed'
+    | 'notes_changed'
+    | 'emotion_ping'
+    | 'pc_action'
+    | 'live_voice_toggle'
+    | 'live_voice_mute';
   createdAt: string;
   emotion?: KitsuEmotion;
   replyText?: string;
+  liveVoiceAction?: 'toggle' | 'start' | 'stop' | 'mute_toggle';
   quickAction?: QuickActionCommandResult;
   tasks?: TodoTaskItem[];
   notes?: StickyNoteItem[];
+}
+
+export type AgentApprovalMode = 'balanced' | 'step_by_step';
+export type AgentStepRisk = 'low' | 'medium' | 'high';
+export type AgentRunStatus =
+  | 'planned'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'aborted';
+export type AgentStepStatus =
+  | 'pending'
+  | 'awaiting_approval'
+  | 'running'
+  | 'completed'
+  | 'skipped'
+  | 'failed';
+
+export type AgentActionType =
+  | 'AUDIT_FOLDER_STORAGE'
+  | 'ORGANIZE_FOLDER'
+  | 'SEARCH_FILES'
+  | 'LIST_MEDIA_FILES'
+  | 'CREATE_FOLDER'
+  | 'OPEN_FOLDER'
+  | 'OPEN_APPLICATION'
+  | 'OPEN_WEBSITE'
+  | 'CLOSE_APPLICATION'
+  | 'VOLUME_CONTROL'
+  | 'MEDIA_KEY'
+  | 'GET_SYSTEM_OVERVIEW'
+  | 'LIST_RUNNING_APPS'
+  | 'LIST_PROCESSES'
+  | 'DELETE_FILE'
+  | 'CREATE_TASK'
+  | 'CREATE_NOTE'
+  | 'START_TIMER'
+  | 'FETCH_WEATHER'
+  | 'FETCH_NEWS'
+  | 'SCAN_VAULT'
+  | 'AI_SYNTHESIZE_REPORT';
+
+export interface AgentStepRecord {
+  id: string;
+  runId: string;
+  stepIndex: number;
+  title: string;
+  rationale: string;
+  actionType: AgentActionType;
+  params: Record<string, unknown>;
+  riskLevel: AgentStepRisk;
+  status: AgentStepStatus;
+  previewText: string;
+  outputSummary: string;
+  outputData: Record<string, unknown> | null;
+  errorMessage: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  goal: string;
+  title: string;
+  planSummary: string;
+  approvalMode: AgentApprovalMode;
+  status: AgentRunStatus;
+  plannerSource: 'ai' | 'deterministic';
+  finalSummary: string;
+  errorMessage: string;
+  steps: AgentStepRecord[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface AgentMissionPreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  goal: string;
+  approvalMode: AgentApprovalMode;
+}
+
+export type DocBrainFileType =
+  | 'pdf'
+  | 'docx'
+  | 'markdown'
+  | 'text'
+  | 'code'
+  | 'csv'
+  | 'json';
+
+export type DocBrainSourceType = 'upload' | 'paste' | 'local_folder';
+
+export type DocBrainAskMode = 'qa' | 'summary' | 'exam_questions' | 'action_items';
+
+export interface DocBrainDocument {
+  id: string;
+  title: string;
+  fileName: string;
+  fileType: DocBrainFileType;
+  sourceType: DocBrainSourceType;
+  sourcePath: string;
+  fileSizeBytes: number;
+  pageCount: number;
+  chunkCount: number;
+  wordCount: number;
+  contentHash: string;
+  previewExcerpt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocBrainChunk {
+  id: string;
+  documentId: string;
+  documentTitle: string;
+  fileName: string;
+  chunkIndex: number;
+  pageNumber: number;
+  content: string;
+  wordCount: number;
+}
+
+export interface DocBrainCitation {
+  chunkId: string;
+  documentId: string;
+  documentTitle: string;
+  fileName: string;
+  pageNumber: number;
+  excerpt: string;
+  score: number;
+}
+
+export interface DocBrainQaRecord {
+  id: string;
+  question: string;
+  mode: DocBrainAskMode;
+  scopeDocumentIds: string[];
+  answer: string;
+  answerSource: 'ai' | 'extractive';
+  citations: DocBrainCitation[];
+  createdAt: string;
+}
+
+export interface DocBrainStats {
+  totalDocuments: number;
+  totalPages: number;
+  totalChunks: number;
+  totalWords: number;
+  totalSizeBytes: number;
+}
+
+export interface DocBrainFolderImportResult {
+  folder: string;
+  scannedFiles: number;
+  indexedCount: number;
+  skippedDuplicates: number;
+  failedFiles: Array<{ fileName: string; reason: string }>;
+  documents: DocBrainDocument[];
 }

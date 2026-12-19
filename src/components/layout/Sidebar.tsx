@@ -32,7 +32,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', subtitle: 'Home & stage', icon: LayoutDashboard },
   { id: 'chats', label: 'Chats', subtitle: 'AI & history', icon: MessageSquare },
-  { id: 'tools', label: 'Tools', subtitle: 'Games, PC & tasks', icon: Wrench },
+  { id: 'tools', label: 'Tools', subtitle: 'AI Agent, PC & tasks', icon: Wrench },
   { id: 'mcp', label: 'MCP Hub', subtitle: 'Servers & tools', icon: Plug },
   { id: 'memory', label: 'Memory', subtitle: 'Knowledge', icon: Brain },
   { id: 'character', label: 'Character', subtitle: 'Look & voice', icon: Sparkles },
@@ -241,7 +241,15 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
               {companionMood && (
                 <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#8F9BAD]">
                   <span className="truncate">{companionMood.bondTierBangla}</span>
-                  <span className={companionMood.isSulky ? 'text-[#F06D78]' : 'text-[#5BA2FF]'}>
+                  <span
+                    className={
+                      companionMood.isAngry
+                        ? 'text-[#F06D78]'
+                        : companionMood.isSulky
+                          ? 'text-[#F5B14C]'
+                          : 'text-[#5BA2FF]'
+                    }
+                  >
                     {companionMood.moodLabelBangla}
                   </span>
                 </div>

@@ -1,5 +1,8 @@
 import type {
   AIProviderConfig,
+  AgentApprovalMode,
+  AgentMissionPreset,
+  AgentRunRecord,
   AppSettings,
   ApplicationLog,
   BackupEntry,
@@ -7,6 +10,12 @@ import type {
   ChatMessage,
   ClientTimeContext,
   Conversation,
+  DocBrainAskMode,
+  DocBrainChunk,
+  DocBrainDocument,
+  DocBrainFolderImportResult,
+  DocBrainQaRecord,
+  DocBrainStats,
   KitsuEmotion,
   LiveInfoPayload,
   LiveNewsResult,
@@ -1185,18 +1194,170 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
-  pollMobileRemoteEvents: (since: number) =>
-    requestJson<{
+  pollMobileRemoteEvents: (
+    since: number,
+    liveVoice?: { active: boolean; state: string; muted: boolean }
+  ) => {
+    const qs = new URLSearchParams({ since: String(since) });
+    if (liveVoice) {
+      qs.set('lvActive', liveVoice.active ? '1' : '0');
+      qs.set('lvState', liveVoice.state || 'off');
+      qs.set('lvMuted', liveVoice.muted ? '1' : '0');
+    }
+    return requestJson<{
       ok: boolean;
       latestSeq: number;
       events: MobileRemoteDesktopEvent[];
-    }>(`/api/mobile-remote/pc/events?since=${encodeURIComponent(String(since))}`),
+    }>(`/api/mobile-remote/pc/events?${qs.toString()}`);
+  },
+
+  // Multi-Step Autonomous Task Planner (AI Agent Mode)
+  listAgentRuns: (limit = 25) =>
+    requestJson<{
+      ok: boolean;
+      runs: AgentRunRecord[];
+      presets: AgentMissionPreset[];
+      emergencyStopped: boolean;
+    }>(`/api/agent/runs?limit=${encodeURIComponent(String(limit))}`),
+
+  getAgentRun: (runId: string) =>
+    requestJson<{
+      ok: boolean;
+      run: AgentRunRecord;
+      emergencyStopped: boolean;
+    }>(`/api/agent/runs/${encodeURIComponent(runId)}`),
+
+  createAgentPlan: (input: {
+    goal: string;
+    approvalMode?: AgentApprovalMode;
+    autoStart?: boolean;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      run: AgentRunRecord;
+      sideEffects?: {
+        tasksChanged: boolean;
+        notesChanged: boolean;
+        quickActions: QuickActionCommandResult[];
+      };
+    }>('/api/agent/plans', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  startAgentRun: (runId: string) =>
+    requestJson<{
+      ok: boolean;
+      run: AgentRunRecord;
+      sideEffects?: {
+        tasksChanged: boolean;
+        notesChanged: boolean;
+        quickActions: QuickActionCommandResult[];
+      };
+    }>(`/api/agent/runs/${encodeURIComponent(runId)}/start`, {
+      method: 'POST',
+    }),
+
+  decideAgentStep: (runId: string, stepId: string, decision: 'approve' | 'skip') =>
+    requestJson<{
+      ok: boolean;
+      run: AgentRunRecord;
+      sideEffects?: {
+        tasksChanged: boolean;
+        notesChanged: boolean;
+        quickActions: QuickActionCommandResult[];
+      };
+    }>(
+      `/api/agent/runs/${encodeURIComponent(runId)}/steps/${encodeURIComponent(stepId)}/decide`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      }
+    ),
+
+  abortAgentRun: (runId: string) =>
+    requestJson<{
+      ok: boolean;
+      run: AgentRunRecord;
+    }>(`/api/agent/runs/${encodeURIComponent(runId)}/abort`, {
+      method: 'POST',
+    }),
+
+  deleteAgentRun: (runId: string) =>
+    requestJson<{ ok: boolean }>(`/api/agent/runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Local Document & PDF Brain (Personal Knowledge Q&A)
+  getDocBrainOverview: () =>
+    requestJson<{
+      ok: boolean;
+      documents: DocBrainDocument[];
+      stats: DocBrainStats;
+      history: DocBrainQaRecord[];
+      safeFolders: Array<{ label: string; path: string }>;
+    }>('/api/doc-brain/overview'),
+
+  getDocBrainDocument: (docId: string) =>
+    requestJson<{
+      ok: boolean;
+      document: DocBrainDocument;
+      chunks: DocBrainChunk[];
+    }>(`/api/doc-brain/documents/${encodeURIComponent(docId)}`),
+
+  uploadDocBrainDocument: (input: {
+    fileName: string;
+    title?: string;
+    base64Data?: string;
+    textContent?: string;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      document: DocBrainDocument;
+      duplicate: boolean;
+    }>('/api/doc-brain/upload', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  importDocBrainFolder: (folder: string) =>
+    requestJson<{
+      ok: boolean;
+      result: DocBrainFolderImportResult;
+    }>('/api/doc-brain/import-folder', {
+      method: 'POST',
+      body: JSON.stringify({ folder }),
+    }),
+
+  askDocBrain: (input: {
+    question: string;
+    documentIds?: string[];
+    mode?: DocBrainAskMode;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      record: DocBrainQaRecord;
+    }>('/api/doc-brain/ask', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  deleteDocBrainDocument: (docId: string) =>
+    requestJson<{ ok: boolean }>(`/api/doc-brain/documents/${encodeURIComponent(docId)}`, {
+      method: 'DELETE',
+    }),
+
+  deleteDocBrainQa: (qaId: string) =>
+    requestJson<{ ok: boolean }>(`/api/doc-brain/history/${encodeURIComponent(qaId)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export interface StreamChatCallbacks {
   onUserMessage?: (msg: ChatMessage) => void;
   onMemoriesUsed?: (memories: MemoryItem[]) => void;
   onEmotion?: (emotion: KitsuEmotion) => void;
+  onMoodUpdate?: (moodState: import('../types/kitsu').KitsuMoodState) => void;
   onLiveToolStatus?: (statusText: string) => void;
   onLiveInfo?: (info: LiveInfoPayload) => void;
   onMcpToolEvent?: (event: McpChatToolEvent) => void;
@@ -1221,6 +1382,7 @@ export interface StreamChatCallbacks {
     live_infos?: LiveInfoPayload[];
     mcp_tool_events?: McpChatToolEvent[];
     mcp_confirmations?: McpPendingConfirmation[];
+    mood_state?: import('../types/kitsu').KitsuMoodState;
     suggested_memory?: {
       title: string;
       category: MemoryCategory;
@@ -1272,6 +1434,8 @@ export async function streamChatEndpoint(
       if (eventName === 'user_message') callbacks.onUserMessage?.(parsed.message);
       else if (eventName === 'memories_used') callbacks.onMemoriesUsed?.(parsed.memories);
       else if (eventName === 'emotion') callbacks.onEmotion?.(parsed.emotion);
+      else if (eventName === 'mood_update' && parsed.moodState)
+        callbacks.onMoodUpdate?.(parsed.moodState);
       else if (eventName === 'live_tool_status') callbacks.onLiveToolStatus?.(parsed.statusText || '');
       else if (eventName === 'live_info' && parsed.info) callbacks.onLiveInfo?.(parsed.info);
       else if (eventName === 'mcp_tool_event' && parsed.event) callbacks.onMcpToolEvent?.(parsed.event);
