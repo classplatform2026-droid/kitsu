@@ -397,6 +397,9 @@ export function ChatPage() {
                 ...prev,
                 [payload.message.id]: payload.mcp_tool_events!,
               }));
+              if (payload.mcp_tool_events.some((e) => e.serverId === 'kitsu-mcp-manager')) {
+                void refreshMcpData();
+              }
             }
             if (Array.isArray(payload.mcp_confirmations) && payload.mcp_confirmations.length > 0) {
               setMcpConfirmationsByMsgId((prev) => ({
@@ -538,6 +541,9 @@ export function ChatPage() {
                 ...prev,
                 [payload.message.id]: payload.mcp_tool_events!,
               }));
+              if (payload.mcp_tool_events.some((e) => e.serverId === 'kitsu-mcp-manager')) {
+                void refreshMcpData();
+              }
             }
             if (Array.isArray(payload.mcp_confirmations) && payload.mcp_confirmations.length > 0) {
               setMcpConfirmationsByMsgId((prev) => ({
@@ -1639,6 +1645,15 @@ export function ChatPage() {
                                   <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-[#929DAD] line-clamp-4">
                                     {evt.summary}
                                   </p>
+                                )}
+                                {evt.serverId === 'kitsu-mcp-manager' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPage('mcp')}
+                                    className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#79B4FF] hover:text-[#A9CEFF] transition-colors"
+                                  >
+                                    Open MCP Hub
+                                  </button>
                                 )}
                               </div>
                             ))}

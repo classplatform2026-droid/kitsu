@@ -68,7 +68,11 @@ export function buildStructuredSystemPrompt(
       : '';
 
   const suggestionInstruction = autoSuggestMemory
-    ? `Only if the user reveals a NEW important durable fact, name, like, dislike, preference, goal, habit, project, or rule NOT already in MEMORY (never secrets/passwords/API keys), save it automatically without asking permission via "suggested_memory": {"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=120 chars"} (or use [[action:{"type":"memory_add",...}]]). Otherwise set "suggested_memory": null.`
+    ? `AUTONOMOUS MEMORY CURATION (do NOT wait for the user to say "remember this"):
+- Judge every message yourself and silently decide SAVE vs SKIP:
+- SAVE via "suggested_memory" (or [[action:{"type":"memory_add",...}]] / memory_update / memory_delete) ONLY if it is durable & useful later: name/identity, role/study/city/language, lasting likes/dislikes, tools/workflow preferences, ongoing projects/goals/habits/routines, standing rules/instructions, or a correction/update to an existing memory.
+- SKIP (set "suggested_memory": null) for greetings, small talk, acks ("ok", "thanks"), generic questions/lookups, temporary moods ("hungry now"), one-off commands (timers/opening apps), duplicates already in MEMORY, or secrets/passwords/API keys.
+- Never mention or ask permission to save normal memories in your reply.`
     : `Always set "suggested_memory": null.`;
 
   return `${baseSystemPrompt}${memoryBlock}
@@ -99,7 +103,9 @@ export function buildFastStreamSystemPrompt(
       : '';
 
   const memRule = autoSuggestMemory
-    ? `\n- If the user reveals any NEW important fact, name, like, dislike, preference, goal, habit, project, or rule NOT already in MEMORY (never secrets/passwords/API keys), save it automatically without asking permission by appending [[memory:{"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=120 chars"}]] (or use memory_add/memory_update/memory_delete actions for full Memory control).`
+    ? `\n- AUTONOMOUS MEMORY (never wait to be asked, never ask permission for normal memories): silently decide on your own whether the user's message has something worth remembering long-term.
+  • SAVE (via [[memory:{"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=120 chars"}]] or memory_add/memory_update/memory_delete action): name/identity, role/study/city/language, lasting likes/dislikes, preferences, tools, ongoing projects/goals/routines/habits, standing instructions, or corrections to existing memories.
+  • SKIP silently: greetings, small talk, acks, one-off questions, temporary states, app/timer commands, duplicates already in MEMORY, and secrets/passwords/API keys.`
     : '';
 
   return `${baseSystemPrompt}${memoryBlock}

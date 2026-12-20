@@ -326,8 +326,11 @@ export function buildQuickActionsPromptInstructions(): string {
      - {"type":"character_pref","settingKey":"audio_vibe_sync_enabled|window_sitting_enabled|cursor_play_enabled|floating_size","settingValue":1}
   7) Recurring Scheduled Automations (use ONLY when the user wants a repeating daily/weekly/interval/startup automation or daily briefing):
      - {"type":"schedule_add","title":"Automation name","scheduleActionType":"morning_briefing|ai_prompt|pc_command|mcp_workflow|wellbeing_reminder|vault_scan","scheduleFrequency":"daily|weekly|interval|startup|once","scheduleTimeOfDay":"08:00","scheduleIntervalMinutes":60,"scheduleDaysOfWeek":[0,1,2,3,4,5,6],"schedulePrompt":"Instruction or reminder text"}
-  8) Memory Control (add, edit, delete, toggle, list — NO permission prompt needed for normal memories):
-     - While talking naturally, whenever the user shares an important durable fact, name, preference, dislike, goal, habit, project, or instruction — OR explicitly asks to remember/edit/update/delete/forget/disable/enable/list a memory — emit the action immediately WITHOUT asking permission first!
+  8) Autonomous Memory Control (add, edit, delete, toggle, list — NO permission prompt needed):
+     - Do NOT wait for the user to say "remember this". On your own, judge what deserves saving vs skipping:
+       • SAVE (memory_add) silently only if durable & useful later: identity/name/city/language, lasting likes/dislikes, preferences, tools, ongoing projects/goals/routines/habits, or standing rules.
+       • SKIP silently: greetings, small talk, acks, generic questions, temporary moods/states, one-off commands, and duplicates already in MEMORY CONTROL INDEX.
+       • UPDATE (memory_update) when an existing memory changes; DELETE (memory_delete) when outdated/wrong or user retracts it; TOGGLE/LIST when asked.
      - Never store passwords, API keys, or secrets (they are blocked automatically).
      - {"type":"memory_add","title":"Short title","content":"Memory detail","memoryCategory":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","memoryType":"working|episodic|personal|emotional|long_term","topic":"general","tags":"tag1,tag2","importance":7}
      - {"type":"memory_update","memoryId":"optional id from MEMORY CONTROL INDEX","matchMemory":"keyword or title or first/last","title":"optional new title","content":"optional new content","memoryCategory":"optional","memoryType":"optional","topic":"optional","tags":"optional","importance":8}
@@ -830,6 +833,16 @@ export async function executeAiQuickAction(
           m.title.toLowerCase() === safeTitle.toLowerCase() &&
           (m.memory_type || 'long_term') === memoryType
       );
+
+      // Avoid clutter/redundant writes if the exact same memory is already active
+      if (
+        existingSame &&
+        existingSame.is_enabled === 1 &&
+        existingSame.content.trim().toLowerCase() === safeContent.toLowerCase() &&
+        existingSame.category === category
+      ) {
+        return null;
+      }
 
       let saved: MemoryItem;
       if (existingSame) {

@@ -178,6 +178,7 @@ import {
 import { openSafePathInOS } from './src/services/pcControl/fileController.ts';
 import { buildActiveMcpToolSetForUser } from './src/services/mcp/mcpAiBridge.ts';
 import { shutdownAllMcpClients } from './src/services/mcp/mcpClientEngine.ts';
+import { buildMcpControlContext } from './src/services/mcp/mcpManagementTool.ts';
 import { registerMcpRoutes } from './src/services/mcp/mcpRoutes.ts';
 import { resolveOrCreateMcpUser } from './src/services/mcp/mcpUserSession.ts';
 import {
@@ -309,7 +310,9 @@ export async function startServer(options?: {
     const failoverChain = getOrderedFailoverChain(settings.auto_failover);
     const pcEnabled = settings.pc_control?.enabled !== false;
     const mcpUser = resolveOrCreateMcpUser(req, res);
-    const activeMcpToolSet = buildActiveMcpToolSetForUser(mcpUser.id);
+    const activeMcpToolSet = buildActiveMcpToolSetForUser(mcpUser.id, {
+      includeManagementTools: true,
+    });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -474,13 +477,22 @@ export async function startServer(options?: {
           ].join('\n')
         : '';
 
+      const mcpControlContext = buildMcpControlContext(mcpUser.id);
+      const unifiedToolGuide = [
+        'UNIFIED TOOL & MCP CONTROL:',
+        '- You can run ANY Kitsu tool directly when asked: Quick Actions (tasks, notes, timers, stopwatch, schedules, app navigation/settings), Autonomous Memory (add/edit/delete/toggle/list), Live Weather & News, PC Control (when enabled), and ALL connected MCP tools.',
+        '- You can also search/discover MCP servers from the official MCP Registry with `kitsuMcpDiscover`, and list/add/connect/disconnect/test/enable/disable/remove MCP servers with `kitsuMcpManage`. When the user asks to find or add an MCP (e.g. "GitHub MCP khuje add koro"), call `kitsuMcpDiscover` and/or `kitsuMcpManage` right away and report clearly if OAuth/API token sign-in is still needed in MCP Hub.',
+      ].join('\n');
+
       const baseSystemPrompt = [
         settings.system_prompt,
         personalityContext,
         dateTimeContext,
         quickActionsState,
         memoryControlContext,
+        mcpControlContext,
         quickActionsGuide,
+        unifiedToolGuide,
         pcCapabilityGuide,
         voiceMode
           ? 'LIVE VOICE REPLY MODE: Answer conversationally in warm, natural Bangladeshi Bengali (or English if the user spoke English) in 1-3 concise spoken sentences without Markdown formatting, code blocks, or bullet symbols.'
@@ -666,7 +678,7 @@ export async function startServer(options?: {
         intent: finalIntent,
         task_status: result.structured.task_status,
         suggested_memory:
-          settings.memory_enabled && settings.auto_suggest_memory && memorySaved
+          settings.memory_enabled && settings.auto_suggest_memory
             ? null
             : (result.structured.suggested_memory ?? null),
         memory_saved: memorySaved,

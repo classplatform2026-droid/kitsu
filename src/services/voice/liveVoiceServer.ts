@@ -47,6 +47,10 @@ import {
   executeLiveInfoToolCall,
   isLiveInfoToolName,
 } from '../info/liveInfoToolBridge.ts';
+import { createMcpGuestUser, getMcpUserBySessionToken } from '../../../database/mcpDb.ts';
+import { buildActiveMcpToolSetForUser } from '../mcp/mcpAiBridge.ts';
+import { buildMcpControlContext } from '../mcp/mcpManagementTool.ts';
+import { MCP_SESSION_COOKIE } from '../mcp/mcpUserSession.ts';
 import { getPersonaProfile } from './voicePersonas.ts';
 
 const LIVE_MODEL = 'gemini-4-live';
@@ -206,6 +210,7 @@ function buildLiveVoiceSystemInstruction(params: {
   persona?: KitsuVoicePersona;
   language?: string;
   clientTime?: Partial<ClientTimeContext> | null;
+  mcpUserId?: string;
 }): string {
   const settings = getSettings();
   const profile = getPersonaProfile(params.persona || settings.voice.kitsuPersona);
@@ -223,6 +228,7 @@ function buildLiveVoiceSystemInstruction(params: {
   const dateTimeContext = buildCurrentDateTimeContext(params.clientTime);
   const quickActionsState = buildQuickActionsStateContext(params.clientTime);
   const memoryControlIndex = buildMemoryControlContext();
+  const mcpControlIndex = params.mcpUserId ? buildMcpControlContext(params.mcpUserId) : '';
   const personalityContext = buildPersonalityPromptContext();
 
   const historySnippet =
@@ -247,12 +253,18 @@ ${quickActionsState}
 
 ${memoryControlIndex}
 
+${mcpControlIndex}
+
 LIVE VOICE CONVERSATION RULES:
 - ${languageRule}
 - Voice personality: ${profile.stylePrompt}
 - Speak as if chatting live face-to-face: keep responses concise, warm, natural, and easy to listen to (usually 1-3 short conversational sentences unless the user asks for detailed explanation).
 - Quick Actions & Full App Automation (AI Tool Calling): You have the kitsuQuickAction tool for EVERY page, tab, and system inside Kitsu: Tasks, Sticky Notes, Memory (memory_add, memory_update, memory_delete, memory_toggle, memory_list), Timer, Stopwatch, Floating Companion, AND full navigation (app_navigate to dashboard/chats/tools/mcp/memory/character/settings and all sub-tabs including agent, doc_brain, games, pc_control, mobile_remote, vault, todo, schedules, history, look, voice, general, permissions, api), global system actions (app_system: chat_new, cursor_hud_open, phone_mic_open, screen_help_run, voice_mute/unmute, live_voice_end, confirm_approve/cancel, workspace_refresh), app settings (app_setting), and character controls (character_pref). Call kitsuQuickAction immediately whenever the user asks to open/switch any page or toggle any Kitsu setting!
-- Memory Auto-Control (NO permission prompt needed for normal memories): While talking, if the user shares any important durable fact, name, preference, dislike, goal, habit, project, or rule, call kitsuQuickAction with type "memory_add" (or "memory_update"/"memory_delete" if updating/forgetting an existing memory from MEMORY CONTROL INDEX) right away WITHOUT asking permission first. Never store passwords, API keys, or secrets.
+- MCP Discovery, Management & Connected Tools: You can search MCP servers with kitsuMcpDiscover, add/list/connect/disconnect/test/enable/disable/remove MCP servers with kitsuMcpManage, and directly invoke any connected MCP tool immediately when asked! Summarize tool results warmly in 1-2 short sentences and mention if OAuth/token sign-in is needed in MCP Hub.
+- Autonomous Memory Control (never wait to be asked, no permission prompt needed): Silently judge every turn on your own:
+  • Call kitsuQuickAction with type "memory_add" ONLY for durable, useful facts (name, city/language, lasting likes/dislikes, preferences, tools, ongoing projects/goals/habits/routines, or standing rules).
+  • Call "memory_update" when a saved fact changes, or "memory_delete" when wrong/retracted.
+  • SKIP silently for greetings, small talk, acks, generic questions, temporary moods, one-off commands, and duplicates already in MEMORY CONTROL INDEX. Never store passwords, API keys, or secrets.
 - PC, Browser & Media Control: When PC control is enabled, you have the kitsuPcCommand tool. Always call kitsuPcCommand immediately whenever the user asks to open any app or open/search any website in a browser (e.g. YouTube, Google, Facebook, Spotify), play a song or music ("Ekta gan play koro", "[song] play koro"), find a saved screenshot, bill, receipt, or class routine ("গত সপ্তাহের বিদ্যুৎ বিলের স্ক্রিনশটটা বের করো", "ক্লাস রুটিনের ছবিটা দেখাও"), scan the photo vault, close or open a tab ("tab close", "new tab"), minimize/maximize/fullscreen/small-screen ("minimal", "full screen", "soto screen"), download a song or video, control volume, take a screenshot, check RAM/CPU/disk/battery, or reply "haan"/"yes"/"na"/"cancel" to a confirmation prompt. Never claim YouTube or a website cannot be opened because it is not installed as a desktop app—kitsuPcCommand opens it in the browser! Summarize the tool result warmly in 1-2 short sentences.
 - IMPORTANT: Respond naturally FIRST. NEVER call kitsuQuickAction when the user only says something vague like "task add korte hobe" or "note add korbo" without concrete details! Ask warmly first. However, ALWAYS call kitsuQuickAction immediately for stopwatch controls (start/pause/lap/reset/status), timer controls, clear note commands, and memory add/edit/delete/toggle. Always resolve relative times ("কাল সকাল ১০টায়", "in 10 minutes") using the CURRENT TIME & DATE CONTEXT above.
 - NEVER read out Markdown symbols, asterisks, brackets, JSON, or emotion tags aloud.
@@ -329,6 +341,7 @@ export interface LiveVoiceClientControlMessage {
 }
 
 export interface LiveVoiceSocketHooks {
+  mcpUserId?: string;
   onStateChange?: (state: 'connecting' | 'listening' | 'thinking' | 'speaking' | 'idle') => void;
   onQuickAction?: (action: QuickActionCommandResult) => void;
   onPcAction?: (action: {
@@ -481,11 +494,16 @@ export function bindLiveVoiceSocket(
 
       const settings = getSettings();
       const profile = getPersonaProfile(startMsg.persona || settings.voice.kitsuPersona);
+      const effectiveMcpUserId = hooks?.mcpUserId || createMcpGuestUser('Live Voice Guest').id;
+      const activeMcpToolSet = buildActiveMcpToolSetForUser(effectiveMcpUserId, {
+        includeManagementTools: true,
+      });
       const systemInstruction = buildLiveVoiceSystemInstruction({
         conversationId: activeConversationId,
         persona: profile.id,
         language: startMsg.language || settings.voice.recognitionLang || 'bn-BD',
         clientTime: startMsg.clientTime,
+        mcpUserId: effectiveMcpUserId,
       });
 
       let lastErr: unknown = null;
@@ -508,15 +526,13 @@ export function bindLiveVoiceSocket(
               },
               tools: [
                 {
-                  functionDeclarations:
-                    settings.pc_control?.enabled !== false
-                      ? [
-                          KITSU_LIVE_QUICK_ACTION_TOOL,
-                          KITSU_LIVE_PC_COMMAND_TOOL,
-                          GET_LIVE_WEATHER_TOOL,
-                          GET_LIVE_NEWS_TOOL,
-                        ]
-                      : [KITSU_LIVE_QUICK_ACTION_TOOL, GET_LIVE_WEATHER_TOOL, GET_LIVE_NEWS_TOOL],
+                  functionDeclarations: [
+                    KITSU_LIVE_QUICK_ACTION_TOOL,
+                    ...(settings.pc_control?.enabled !== false ? [KITSU_LIVE_PC_COMMAND_TOOL] : []),
+                    GET_LIVE_WEATHER_TOOL,
+                    GET_LIVE_NEWS_TOOL,
+                    ...activeMcpToolSet.declarations,
+                  ],
                 },
               ],
               inputAudioTranscription: {},
@@ -653,6 +669,45 @@ export function bindLiveVoiceSocket(
                             id: call.id,
                             name: call.name,
                             response: { ok: false, error: 'Live info lookup failed.' },
+                          });
+                        }
+                      } else if (call.name) {
+                        const mcpRes = await activeMcpToolSet
+                          .executeByCallName(
+                            call.name,
+                            (call.args as Record<string, unknown>) || {},
+                            activeConversationId
+                          )
+                          .catch(() => null);
+                        if (mcpRes) {
+                          sendJson({
+                            type: 'mcp_tool_event',
+                            event: {
+                              serverId: mcpRes.serverId,
+                              serverName: mcpRes.serverName,
+                              toolName: mcpRes.toolName,
+                              status: mcpRes.status,
+                              durationMs: mcpRes.durationMs,
+                              summary: mcpRes.summary,
+                            },
+                          });
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: {
+                              ok: mcpRes.ok,
+                              status: mcpRes.status,
+                              summary: mcpRes.summary,
+                              output: mcpRes.outputText.slice(0, 1200),
+                              requiresConfirmation: Boolean(mcpRes.requiresConfirmation),
+                              error: mcpRes.error,
+                            },
+                          });
+                        } else {
+                          functionResponses.push({
+                            id: call.id,
+                            name: call.name,
+                            response: { ok: false, error: 'MCP tool call failed.' },
                           });
                         }
                       } else {
@@ -930,8 +985,13 @@ export function attachLiveVoiceWebSocket(httpServer: http.Server): void {
     });
   });
 
-  wss.on('connection', (clientWs: WebSocket) => {
-    const bound = bindLiveVoiceSocket(clientWs);
+  wss.on('connection', (clientWs: WebSocket, req: http.IncomingMessage) => {
+    const cookieHeader = String(req.headers.cookie || '');
+    const match = new RegExp(`(?:^|;\\s*)${MCP_SESSION_COOKIE}=([^;]+)`).exec(cookieHeader);
+    const sessionUser = match ? getMcpUserBySessionToken(decodeURIComponent(match[1])) : null;
+    const bound = bindLiveVoiceSocket(clientWs, {
+      mcpUserId: sessionUser?.id,
+    });
 
     clientWs.on('message', (raw) => {
       let msg: LiveVoiceClientControlMessage;

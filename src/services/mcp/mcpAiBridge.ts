@@ -2,6 +2,12 @@ import { Type, type FunctionDeclaration, type Schema } from '@google/genai';
 import { listMcpServers, listMcpTools } from '../../../database/mcpDb.ts';
 import type { McpPendingConfirmation } from '../../types/kitsu.ts';
 import { executeMcpTool, type ExecuteMcpToolResult } from './mcpClientEngine.ts';
+import {
+  MCP_META_FUNCTION_DECLARATIONS,
+  NON_GEMINI_MCP_MANAGE_DIRECTIVE,
+  executeMcpMetaToolCall,
+  isMcpMetaToolName,
+} from './mcpManagementTool.ts';
 
 export interface ActiveMcpAiBinding {
   callName: string;
@@ -144,7 +150,11 @@ function makeUniqueCallName(serverId: string, toolName: string, usedNames: Set<s
   return candidate;
 }
 
-export function buildActiveMcpToolSetForUser(userId: string): ActiveMcpToolSet {
+export function buildActiveMcpToolSetForUser(
+  userId: string,
+  options?: { includeManagementTools?: boolean }
+): ActiveMcpToolSet {
+  const includeManagementTools = Boolean(options?.includeManagementTools);
   const servers = listMcpServers(userId).filter((s) => s.enabled && s.status === 'connected');
   const connectedIds = new Set(servers.map((s) => s.id));
   const serverNameMap = new Map(servers.map((s) => [s.id, s.name]));
@@ -158,7 +168,8 @@ export function buildActiveMcpToolSetForUser(userId: string): ActiveMcpToolSet {
   const lookup = new Map<string, ActiveMcpAiBinding>();
 
   // Respect Gemini tool count practical limits
-  for (const t of tools.slice(0, 64)) {
+  const maxExternalTools = includeManagementTools ? 62 : 64;
+  for (const t of tools.slice(0, maxExternalTools)) {
     const serverName = serverNameMap.get(t.serverId) || t.serverName || 'MCP Server';
     const callName = makeUniqueCallName(t.serverId, t.toolName, usedNames);
     const parameters = sanitizeMcpToolSchemaForGemini(t.inputSchemaJson);
@@ -181,21 +192,34 @@ export function buildActiveMcpToolSetForUser(userId: string): ActiveMcpToolSet {
     lookup.set(callName, binding);
   }
 
-  const declarations = bindings.map((b) => b.declaration);
-  const nonGeminiDirective =
+  const declarations = includeManagementTools
+    ? [...MCP_META_FUNCTION_DECLARATIONS, ...bindings.map((b) => b.declaration)]
+    : bindings.map((b) => b.declaration);
+
+  const externalDirective =
     bindings.length > 0
       ? [
-          'CONNECTED MCP TOOLS (Call ONLY when the user asks to perform or inspect something covered by these external tools):',
+          'CONNECTED MCP TOOLS (Call whenever the user asks to perform or inspect something covered by these external tools):',
           ...bindings.slice(0, 20).map((b) => `- ${b.callName}: ${b.description}`),
           'To call one of these tools, respond ONLY with: [[tool:<callName> {"arg":"value"}]]',
         ].join('\n')
       : '';
+
+  const nonGeminiDirective = [
+    includeManagementTools ? NON_GEMINI_MCP_MANAGE_DIRECTIVE : '',
+    externalDirective,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const executeByCallName = async (
     callName: string,
     args: Record<string, unknown>,
     conversationId?: string | null
   ): Promise<ExecuteMcpToolResult | null> => {
+    if (includeManagementTools && isMcpMetaToolName(callName)) {
+      return executeMcpMetaToolCall(userId, callName, args);
+    }
     const binding = lookup.get(callName);
     if (!binding) return null;
     return executeMcpTool(userId, {

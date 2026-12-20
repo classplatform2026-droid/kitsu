@@ -45,6 +45,15 @@ describe('AI Memory Page Control (no permission prompt for normal memories)', ()
     const createdId = added.payload?.memory?.id;
     assert.ok(createdId);
 
+    const dupAdd = await executeAiQuickAction({
+      type: 'memory_add',
+      title: 'Favorite Language',
+      content: 'Prefers TypeScript and Bangla explanations',
+      memoryCategory: 'user_preferences',
+      memoryType: 'personal',
+    });
+    assert.equal(dupAdd, null);
+
     const ctx = buildMemoryControlContext();
     assert.match(ctx, new RegExp(createdId));
     assert.match(ctx, /Favorite Language/);

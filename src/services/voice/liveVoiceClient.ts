@@ -11,6 +11,7 @@ import {
 import { getClientTimeContext } from '../../utils/clientTime';
 import type {
   KitsuEmotion,
+  McpChatToolEvent,
   PcControlCommandResponse,
   QuickActionCommandResult,
   VoiceSettingsState,
@@ -49,6 +50,7 @@ export interface LiveVoiceCallbacks {
   onError: (message: string | null) => void;
   onQuickAction?: (cmd: QuickActionCommandResult) => void;
   onPcAction?: (pc: PcControlCommandResponse) => void;
+  onMcpToolEvent?: (evt: McpChatToolEvent) => void;
   interceptTranscript?: (transcript: string) => Promise<{
     handled: boolean;
     replyText?: string;
@@ -622,6 +624,7 @@ export class KitsuLiveVoiceSession {
         message?: string;
         quickAction?: QuickActionCommandResult;
         pcAction?: PcControlCommandResponse;
+        event?: McpChatToolEvent;
       };
       try {
         msg = JSON.parse(String(event.data));
@@ -697,6 +700,11 @@ export class KitsuLiveVoiceSession {
 
       if (msg.type === 'pc_action' && msg.pcAction) {
         this.callbacks.onPcAction?.(msg.pcAction);
+        return;
+      }
+
+      if (msg.type === 'mcp_tool_event' && msg.event) {
+        this.callbacks.onMcpToolEvent?.(msg.event);
         return;
       }
 

@@ -2910,12 +2910,14 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const setEmotionRef = useRef(setEmotion);
   const refreshConversationsRef = useRef(refreshConversations);
   const refreshUsageRef = useRef(refreshUsage);
+  const refreshMcpDataRef = useRef(refreshMcpData);
   const recordInteractionRef = useRef(recordInteraction);
   const applyQuickActionCommandRef = useRef(applyQuickActionCommand);
   const notifyPcActionRef = useRef(notifyPcAction);
   setEmotionRef.current = setEmotion;
   refreshConversationsRef.current = refreshConversations;
   refreshUsageRef.current = refreshUsage;
+  refreshMcpDataRef.current = refreshMcpData;
   recordInteractionRef.current = recordInteraction;
   applyQuickActionCommandRef.current = applyQuickActionCommand;
   notifyPcActionRef.current = notifyPcAction;
@@ -2967,6 +2969,11 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         },
         onPcAction: (pc) => {
           notifyPcActionRef.current(pc);
+        },
+        onMcpToolEvent: (evt) => {
+          if (evt.serverId === 'kitsu-mcp-manager') {
+            void refreshMcpDataRef.current();
+          }
         },
         interceptTranscript: async (transcript) => {
           // 1. Check active Mini Game handler first (zero LLM calls)
