@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { api } from '../../services/apiClient';
 import {
   ALL_PERMISSION_TOOLS,
   buildPermissionPreset,
@@ -27,6 +28,7 @@ import {
 } from '../../services/pcControl/permissionPolicy';
 import { useKitsu } from '../../store/KitsuContext';
 import type {
+  MemoryPermission,
   PcPermissionCategoryId,
   PcPermissionMode,
   PcPermissionsConfig,
@@ -170,6 +172,39 @@ export function PermissionsPage() {
     screenCapture: 'unknown',
   });
   const [busyPerm, setBusyPerm] = useState<string | null>(null);
+  const [memoryPerms, setMemoryPerms] = useState<MemoryPermission[]>([]);
+  const [memoryPermError, setMemoryPermError] = useState<string | null>(null);
+
+  const loadMemoryPerms = useCallback(async () => {
+    try {
+      const res = await api.getMemoryLayers();
+      setMemoryPerms(res.permissions);
+      setMemoryPermError(null);
+    } catch (err) {
+      setMemoryPermError(
+        err instanceof Error ? err.message : 'Could not load memory permissions.'
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMemoryPerms();
+  }, [loadMemoryPerms]);
+
+  const handleMemoryPermToggle = async (
+    scope: string,
+    field: 'allowed' | 'requires_confirmation',
+    nextVal: boolean
+  ) => {
+    setErrorMsg(null);
+    try {
+      await api.updateMemoryPermission(scope, { [field]: nextVal });
+      await loadMemoryPerms();
+      setStatusMsg(`Memory scope "${scope}" updated.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update memory permission.');
+    }
+  };
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -933,6 +968,86 @@ export function PermissionsPage() {
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      {/* Granular Memory Layer Permissions (SQLite) */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
+              Memory Layer Permissions
+            </h3>
+            <p className="text-xs text-[#8F9BAD]">
+              কোন মেমোরি লেয়ার সেভ ও সিঙ্ক হতে পারবে এখান থেকে নিয়ন্ত্রণ করো (Memory পেজের Privacy ট্যাবের সাথে সিঙ্কড)।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void loadMemoryPerms().then(() => setStatusMsg('Memory permissions refreshed.'));
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[#5BA2FF]" />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {memoryPermError ? (
+          <div className="rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs text-[#F06D78]">
+            {memoryPermError}
+          </div>
+        ) : memoryPerms.length === 0 ? (
+          <p className="text-xs text-[#8F9BAD]">Loading memory scopes...</p>
+        ) : (
+          <div className="divide-y divide-[#2C3340] rounded-lg border border-[#2C3340] bg-[#161A22]">
+            {memoryPerms.map((perm) => (
+              <div
+                key={perm.scope}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono text-[#E8F0FF]">{perm.scope}</div>
+                  <div className="text-[11px] text-[#8F9BAD]">
+                    Updated {new Date(perm.updated_at).toLocaleTimeString()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleMemoryPermToggle(perm.scope, 'allowed', perm.allowed !== 1)
+                    }
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                      perm.allowed === 1
+                        ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                        : 'border-[#F06D78]/40 bg-[#F06D78]/10 text-[#F06D78]'
+                    }`}
+                  >
+                    {perm.allowed === 1 ? 'Allowed' : 'Blocked'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleMemoryPermToggle(
+                        perm.scope,
+                        'requires_confirmation',
+                        perm.requires_confirmation !== 1
+                      )
+                    }
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                      perm.requires_confirmation === 1
+                        ? 'border-[#F5B14C]/50 bg-[#F5B14C]/10 text-[#F5B14C]'
+                        : 'border-[#2C3340] bg-[#111318] text-[#8F9BAD]'
+                    }`}
+                  >
+                    {perm.requires_confirmation === 1 ? 'Ask Approval' : 'Auto Save'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </section>
 

@@ -899,24 +899,73 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       setPendingOfflineCount(0);
       return;
     }
+    let touchedMemories = false;
     for (const item of queue) {
       try {
         if (item.type === 'settings') {
           const res = await api.updateSettings(item.payload as Partial<AppSettings>);
+          settingsRef.current = res.settings;
           setSettings(res.settings);
           await cacheWorkspaceSnapshot({ settings: res.settings });
         } else if (item.type === 'characterPrefs') {
           const res = await api.updateCharacterPreferences(
             item.payload as Partial<CharacterPreferences>
           );
+          characterPrefsRef.current = res.preferences;
           setCharacterPrefs(res.preferences);
           await cacheWorkspaceSnapshot({ characterPrefs: res.preferences });
+        } else if (item.type === 'memoryCreate') {
+          await api.createMemory(item.payload as Parameters<typeof api.createMemory>[0]);
+          touchedMemories = true;
+        } else if (item.type === 'memoryUpdate') {
+          const { id, updates } = item.payload as {
+            id?: string;
+            updates?: Parameters<typeof api.updateMemory>[1];
+          };
+          if (id && updates) {
+            await api.updateMemory(id, updates);
+            touchedMemories = true;
+          }
+        } else if (item.type === 'memoryDelete') {
+          const { id } = item.payload as { id?: string };
+          if (id) {
+            await api.deleteMemory(id);
+            touchedMemories = true;
+          }
+        } else if (item.type === 'memoryPermission') {
+          const { scope, updates } = item.payload as {
+            scope?: string;
+            updates?: { allowed?: boolean; requires_confirmation?: boolean };
+          };
+          if (scope && updates) {
+            await api.updateMemoryPermission(scope, updates);
+            touchedMemories = true;
+          }
         }
         if (typeof item.id === 'number') {
           await clearOfflineMutation(item.id);
         }
-      } catch {
+      } catch (err) {
+        // Drop permanently invalid 4xx mutations (e.g. deleted ID or blocked secret) so queue never deadlocks
+        const msg = err instanceof Error ? err.message : '';
+        const isPermanentClientError =
+          /not found|blocked|invalid|required/i.test(msg);
+        if (isPermanentClientError && typeof item.id === 'number') {
+          await clearOfflineMutation(item.id);
+          continue;
+        }
         break;
+      }
+    }
+    if (touchedMemories) {
+      try {
+        const res = await api.listMemories();
+        setMemories(res.memories);
+        setLastOfflineSyncedAt(new Date().toISOString());
+        setIsUsingOfflineCache(false);
+        await cacheWorkspaceSnapshot({ memories: res.memories });
+      } catch {
+        // leave cached memories until next refresh
       }
     }
     await refreshPendingCount();
@@ -933,10 +982,13 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshMemories = useCallback(async () => {
+    await syncOfflineQueue();
     const res = await api.listMemories();
     setMemories(res.memories);
+    setIsUsingOfflineCache(false);
+    setLastOfflineSyncedAt(new Date().toISOString());
     void cacheWorkspaceSnapshot({ memories: res.memories });
-  }, []);
+  }, [syncOfflineQueue]);
 
   const refreshProviders = useCallback(async () => {
     const res = await api.listProviders();
@@ -1044,7 +1096,9 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       });
       setMemories(memRes.memories);
       setProviders(provRes.providers);
+      characterPrefsRef.current = charRes.preferences;
       setCharacterPrefs(charRes.preferences);
+      settingsRef.current = setRes.settings;
       setSettings(setRes.settings);
       setUsage(usageRes.usage);
       setLogs(logRes.logs);
@@ -2230,6 +2284,17 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
             setStickyNotes([]);
           }
           break;
+        case 'memory_add':
+        case 'memory_update':
+        case 'memory_delete':
+        case 'memory_toggle':
+        case 'memory_list':
+          if (Array.isArray(cmd.payload?.memories)) {
+            setMemories(cmd.payload.memories);
+          } else {
+            void refreshMemories();
+          }
+          break;
         case 'floating_toggle': {
           const desired = cmd.payload?.floatingVisible;
           if (window.kitsuDesktop?.isElectron) {
@@ -2336,6 +2401,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       lapStopwatch,
       pauseStopwatch,
       pauseTimer,
+      refreshMemories,
       refreshSchedules,
       resetStopwatch,
       resetTimer,

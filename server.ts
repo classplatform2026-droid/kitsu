@@ -154,6 +154,7 @@ import {
 import { mobileRemoteManager } from './src/services/mobileRemote/mobileRemoteServer.ts';
 import {
   buildCurrentDateTimeContext,
+  buildMemoryControlContext,
   buildQuickActionsPromptInstructions,
   buildQuickActionsStateContext,
   executeAiQuickActionsBatch,
@@ -441,6 +442,7 @@ export async function startServer(options?: {
       }
       const dateTimeContext = buildCurrentDateTimeContext(clientTime);
       const quickActionsState = buildQuickActionsStateContext(clientTime);
+      const memoryControlContext = buildMemoryControlContext();
       const quickActionsGuide = buildQuickActionsPromptInstructions();
 
       let latestMoodState: import('./src/types/kitsu.ts').KitsuMoodState | null = null;
@@ -477,6 +479,7 @@ export async function startServer(options?: {
         personalityContext,
         dateTimeContext,
         quickActionsState,
+        memoryControlContext,
         quickActionsGuide,
         pcCapabilityGuide,
         voiceMode
@@ -606,8 +609,15 @@ export async function startServer(options?: {
         result.structured.emotion,
         {
           userId: mcpUser.id,
+          conversationId,
           clientTime,
         }
+      );
+      const aiManagedMemory = executedQuickActions.some((qa) =>
+        qa.kind === 'memory_add' ||
+        qa.kind === 'memory_update' ||
+        qa.kind === 'memory_delete' ||
+        qa.kind === 'memory_toggle'
       );
       const primaryQuickAction = executedQuickActions[0] ?? undefined;
       const finalIntent = primaryQuickAction
@@ -628,7 +638,7 @@ export async function startServer(options?: {
         tokensOutput: result.completionTokens,
       });
 
-      let memorySaved = false;
+      let memorySaved = aiManagedMemory;
       if (!opts.isRegenerate && savedUserMessageId) {
         try {
           const memOutcome = runLocalMemoryPipeline({
@@ -640,9 +650,11 @@ export async function startServer(options?: {
             assistantTaskStatus: result.structured.task_status,
             memoryEnabled: settings.memory_enabled,
             autoSaveSuggested: settings.memory_enabled && settings.auto_suggest_memory,
-            assistantSuggestedMemory: result.structured.suggested_memory ?? null,
+            assistantSuggestedMemory: aiManagedMemory
+              ? null
+              : (result.structured.suggested_memory ?? null),
           });
-          memorySaved = memOutcome.savedCount > 0;
+          memorySaved = memorySaved || memOutcome.savedCount > 0;
         } catch {
           // non-fatal local extraction failure
         }

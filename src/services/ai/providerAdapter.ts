@@ -68,7 +68,7 @@ export function buildStructuredSystemPrompt(
       : '';
 
   const suggestionInstruction = autoSuggestMemory
-    ? `Only if the user reveals a NEW durable personal like, dislike, preference, project, or rule NOT already in MEMORY (never secrets/passwords), set "suggested_memory": {"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise comma-separated <=70 chars"}. Otherwise set "suggested_memory": null.`
+    ? `Only if the user reveals a NEW important durable fact, name, like, dislike, preference, goal, habit, project, or rule NOT already in MEMORY (never secrets/passwords/API keys), save it automatically without asking permission via "suggested_memory": {"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=120 chars"} (or use [[action:{"type":"memory_add",...}]]). Otherwise set "suggested_memory": null.`
     : `Always set "suggested_memory": null.`;
 
   return `${baseSystemPrompt}${memoryBlock}
@@ -99,7 +99,7 @@ export function buildFastStreamSystemPrompt(
       : '';
 
   const memRule = autoSuggestMemory
-    ? `\n- Only if the user reveals a NEW durable like, dislike, preference, project, or rule NOT already in MEMORY (never secrets/passwords), append at the very end: [[memory:{"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=70 chars"}]]`
+    ? `\n- If the user reveals any NEW important fact, name, like, dislike, preference, goal, habit, project, or rule NOT already in MEMORY (never secrets/passwords/API keys), save it automatically without asking permission by appending [[memory:{"title":"short slot","category":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","content":"concise <=120 chars"}]] (or use memory_add/memory_update/memory_delete actions for full Memory control).`
     : '';
 
   return `${baseSystemPrompt}${memoryBlock}

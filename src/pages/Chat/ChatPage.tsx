@@ -1016,7 +1016,9 @@ export function ChatPage() {
                       <MarkdownMessage content={msg.content} />
                       {(quickActionsByMsgId[msg.id] || msg.intent?.startsWith('quick:')) && (() => {
                         const qa = quickActionsByMsgId[msg.id];
-                        const kindLabel = (qa?.kind || msg.intent?.replace(/^quick:/, '') || 'quick_action').replace(/_/g, ' ');
+                        const rawKind = qa?.kind || msg.intent?.replace(/^quick:/, '') || 'quick_action';
+                        const kindLabel = rawKind.replace(/_/g, ' ');
+                        const isMemoryAction = rawKind.startsWith('memory_');
                         return (
                           <div className="mt-2.5 rounded-lg border border-[#368BFF]/35 bg-[#111318]/90 px-3 py-2 text-xs">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1024,7 +1026,18 @@ export function ChatPage() {
                                 <Zap className="h-3.5 w-3.5 text-[#5BA2FF]" />
                                 <span>Quick Action: {kindLabel}</span>
                               </span>
-                              <span className="font-medium text-[#42C98A]">Applied</span>
+                              <div className="flex items-center gap-2.5">
+                                {isMemoryAction && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setPage('memory')}
+                                    className="text-[#5BA2FF] hover:underline cursor-pointer"
+                                  >
+                                    Open Memory
+                                  </button>
+                                )}
+                                <span className="font-medium text-[#42C98A]">Applied</span>
+                              </div>
                             </div>
                           </div>
                         );

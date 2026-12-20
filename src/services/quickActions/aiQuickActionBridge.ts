@@ -1,13 +1,20 @@
 import {
   clearCompletedTasksDb,
+  createMemory,
   createStickyNoteDb,
   createTask,
+  deleteMemory,
   deleteStickyNoteDb,
   deleteTaskDb,
   getOrderedFailoverChain,
   getSettings,
+  inferMemoryLayerFromCategory,
+  isMemoryScopeAllowed,
+  listMemories,
   listStickyNotes,
   listTasks,
+  recordMemoryAudit,
+  updateMemory,
   updateStickyNoteDb,
   updateTask,
 } from '../../../database/db.ts';
@@ -20,6 +27,9 @@ import type {
   ChatMessage,
   ClientTimeContext,
   KitsuEmotion,
+  MemoryCategory,
+  MemoryItem,
+  MemoryLayerType,
   QuickActionCommandResult,
   QuickActionToolId,
   ScheduleActionType,
@@ -28,11 +38,27 @@ import type {
   TimerPresetMode,
 } from '../../types/kitsu.ts';
 import { runAIChatStream } from '../ai/providerAdapter.ts';
+import { checkMemorySensitivity, redactSecrets } from '../memory/sensitiveFilter.ts';
 import {
   createScheduleFromDraft,
   parseNaturalScheduleCommand,
 } from '../scheduler/automationScheduler.ts';
 import { executeTaskWithKitsuAI } from '../tasks/taskScheduler.ts';
+
+const VALID_MEMORY_CATEGORIES = new Set<MemoryCategory>([
+  'user_preferences',
+  'important_instructions',
+  'ongoing_projects',
+  'conversation_facts',
+  'user_approved',
+]);
+const VALID_MEMORY_LAYERS = new Set<MemoryLayerType>([
+  'working',
+  'episodic',
+  'personal',
+  'emotional',
+  'long_term',
+]);
 
 const VALID_TIMER_MODES = new Set<TimerPresetMode>(['focus', 'break', 'short', 'custom']);
 const VALID_TOOL_TABS = new Set<QuickActionToolId>(['tasks', 'timer', 'stopwatch', 'notes', 'pc']);
@@ -239,6 +265,22 @@ export function buildQuickActionsStateContext(clientTime?: Partial<ClientTimeCon
   ].join('\n');
 }
 
+export function buildMemoryControlContext(limit = 12): string {
+  const all = listMemories().filter((m) => (m.memory_type || 'long_term') !== 'working');
+  if (all.length === 0) {
+    return 'MEMORY CONTROL INDEX (0 saved memories): (none)';
+  }
+  const top = all.slice(0, limit);
+  const lines = top.map((m, i) => {
+    const flags: string[] = [m.memory_type || 'long_term'];
+    if (m.is_enabled === 0) flags.push('disabled');
+    if (m.consent_status === 'pending') flags.push('pending');
+    const snippet = m.content.replace(/\s+/g, ' ').slice(0, 60);
+    return `${i + 1}. [id:${m.id},${flags.join(',')}] ${m.title}: "${snippet}"`;
+  });
+  return `MEMORY CONTROL INDEX (Total: ${all.length}, showing top ${top.length}):\n${lines.join('\n')}`;
+}
+
 export function buildQuickActionsPromptInstructions(): string {
   return `QUICK ACTIONS & SCHEDULING COMMANDS (AI-FIRST WORKFLOW):
 - You control the user's Quick Actions Workbench: Tasks (with optional note & scheduled due_at ISO date/time), Sticky Notes, Pomodoro/Countdown Timer, Stopwatch, Floating Companion, and Tool Tabs.
@@ -284,6 +326,14 @@ export function buildQuickActionsPromptInstructions(): string {
      - {"type":"character_pref","settingKey":"audio_vibe_sync_enabled|window_sitting_enabled|cursor_play_enabled|floating_size","settingValue":1}
   7) Recurring Scheduled Automations (use ONLY when the user wants a repeating daily/weekly/interval/startup automation or daily briefing):
      - {"type":"schedule_add","title":"Automation name","scheduleActionType":"morning_briefing|ai_prompt|pc_command|mcp_workflow|wellbeing_reminder|vault_scan","scheduleFrequency":"daily|weekly|interval|startup|once","scheduleTimeOfDay":"08:00","scheduleIntervalMinutes":60,"scheduleDaysOfWeek":[0,1,2,3,4,5,6],"schedulePrompt":"Instruction or reminder text"}
+  8) Memory Control (add, edit, delete, toggle, list — NO permission prompt needed for normal memories):
+     - While talking naturally, whenever the user shares an important durable fact, name, preference, dislike, goal, habit, project, or instruction — OR explicitly asks to remember/edit/update/delete/forget/disable/enable/list a memory — emit the action immediately WITHOUT asking permission first!
+     - Never store passwords, API keys, or secrets (they are blocked automatically).
+     - {"type":"memory_add","title":"Short title","content":"Memory detail","memoryCategory":"user_preferences|important_instructions|ongoing_projects|conversation_facts|user_approved","memoryType":"working|episodic|personal|emotional|long_term","topic":"general","tags":"tag1,tag2","importance":7}
+     - {"type":"memory_update","memoryId":"optional id from MEMORY CONTROL INDEX","matchMemory":"keyword or title or first/last","title":"optional new title","content":"optional new content","memoryCategory":"optional","memoryType":"optional","topic":"optional","tags":"optional","importance":8}
+     - {"type":"memory_delete","memoryId":"optional id","matchMemory":"keyword or title or first/last"}
+     - {"type":"memory_toggle","memoryId":"optional id","matchMemory":"keyword or title","memoryEnabled":true}
+     - {"type":"memory_list","matchMemory":"optional search keyword"}
 - Keep action tags hidden at the very end; never explain or mention [[action:...]] syntax in your visible reply.`;
 }
 
@@ -399,8 +449,68 @@ function findMatchingNote(matchContent?: string, noteId?: string) {
   return notes[0];
 }
 
+function findMatchingMemory(matchMemory?: string, memoryId?: string): MemoryItem | undefined {
+  const memories = listMemories();
+  if (memories.length === 0) return undefined;
+  if (memoryId) {
+    const byId = memories.find((m) => m.id === memoryId.trim());
+    if (byId) return byId;
+  }
+  const q = (matchMemory || '').trim().toLowerCase();
+  if (q) {
+    const idxMatch = /^#?(\d+)$/.exec(q);
+    if (idxMatch) {
+      const idx = Number(idxMatch[1]) - 1;
+      if (idx >= 0 && idx < memories.length) return memories[idx];
+    }
+    if (/^(?:first|top|latest|newest|prothom|প্রথম|1st)$/.test(q)) {
+      return memories[0];
+    }
+    if (/^(?:last|oldest|shesh|শেষ)$/.test(q)) {
+      return memories[memories.length - 1];
+    }
+
+    const exactTitle = memories.find((m) => m.title.toLowerCase() === q);
+    if (exactTitle) return exactTitle;
+
+    const exactSub = memories.find(
+      (m) =>
+        m.title.toLowerCase().includes(q) ||
+        m.content.toLowerCase().includes(q) ||
+        (m.topic || '').toLowerCase().includes(q) ||
+        (m.tags || '').toLowerCase().includes(q)
+    );
+    if (exactSub) return exactSub;
+
+    const qWords = tokenizeWords(q);
+    if (qWords.length > 0) {
+      let bestScore = 0;
+      let bestMem: MemoryItem | undefined;
+      for (const m of memories) {
+        const titleLower = m.title.toLowerCase();
+        const hay = `${titleLower} ${m.content} ${m.topic || ''} ${m.tags || ''}`.toLowerCase();
+        let score = 0;
+        for (const w of qWords) {
+          if (titleLower.includes(w)) score += 3;
+          else if (hay.includes(w)) score += 1;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestMem = m;
+        }
+      }
+      if (bestMem && bestScore > 0) return bestMem;
+    }
+
+    if (memories.length === 1) return memories[0];
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface AiQuickActionExecContext {
   userId?: string;
+  conversationId?: string;
   clientTime?: Partial<ClientTimeContext> | null;
 }
 
@@ -655,6 +765,257 @@ export async function executeAiQuickAction(
         replyText: defaultReplyText || summary,
         emotion,
         payload: { notes: allNotes },
+      };
+    }
+
+    case 'memory_add': {
+      const settings = getSettings();
+      if (!settings.memory_enabled) return null;
+
+      const rawContent = typeof action.content === 'string' ? action.content.trim() : '';
+      const rawTitle = typeof action.title === 'string' ? action.title.trim() : '';
+      if (!rawContent && !rawTitle) return null;
+      const finalContent = rawContent || rawTitle;
+      const finalTitle = rawTitle || finalContent.slice(0, 48);
+      if (isFillerOnlyText(finalContent)) return null;
+
+      const sens = checkMemorySensitivity(`${finalTitle} ${finalContent}`);
+      if (sens.hasSecret) {
+        recordMemoryAudit({
+          operation: 'privacy_block',
+          details: { reason: sens.secretReason, source: 'ai_memory_add' },
+        });
+        return null;
+      }
+
+      const category: MemoryCategory =
+        action.memoryCategory && VALID_MEMORY_CATEGORIES.has(action.memoryCategory)
+          ? action.memoryCategory
+          : 'conversation_facts';
+      const memoryType: MemoryLayerType =
+        action.memoryType && VALID_MEMORY_LAYERS.has(action.memoryType)
+          ? action.memoryType
+          : inferMemoryLayerFromCategory(category);
+
+      const scopePerm = isMemoryScopeAllowed(memoryType);
+      if (!scopePerm.allowed) {
+        recordMemoryAudit({
+          operation: 'privacy_block',
+          details: { reason: 'scope_disabled', scope: memoryType, source: 'ai_memory_add' },
+        });
+        return null;
+      }
+
+      let consentStatus: 'approved' | 'pending' = 'approved';
+      let isSensitive = false;
+      if (sens.hasSensitivePii) {
+        const piiPerm = isMemoryScopeAllowed('sensitive_pii');
+        if (!piiPerm.allowed && !piiPerm.requiresConfirmation) {
+          recordMemoryAudit({
+            operation: 'privacy_block',
+            details: { reason: sens.piiReason, scope: 'sensitive_pii', source: 'ai_memory_add' },
+          });
+          return null;
+        }
+        isSensitive = true;
+        if (piiPerm.requiresConfirmation || !piiPerm.allowed) {
+          consentStatus = 'pending';
+        }
+      }
+
+      const safeTitle = redactSecrets(finalTitle).trim().slice(0, 120);
+      const safeContent = redactSecrets(finalContent).trim().slice(0, 2000);
+      const existingSame = listMemories().find(
+        (m) =>
+          m.title.toLowerCase() === safeTitle.toLowerCase() &&
+          (m.memory_type || 'long_term') === memoryType
+      );
+
+      let saved: MemoryItem;
+      if (existingSame) {
+        const updated = updateMemory(existingSame.id, {
+          content: safeContent,
+          category,
+          memory_type: memoryType,
+          ...(typeof action.topic === 'string' && action.topic.trim() ? { topic: action.topic.trim() } : {}),
+          ...(typeof action.tags === 'string' && action.tags.trim() ? { tags: action.tags.trim() } : {}),
+          ...(typeof action.importance === 'number' && Number.isFinite(action.importance)
+            ? { importance: action.importance }
+            : {}),
+          consent_status: consentStatus,
+          is_enabled: 1,
+        });
+        saved = updated ?? existingSame;
+      } else {
+        saved = createMemory({
+          title: safeTitle,
+          content: safeContent,
+          category,
+          memory_type: memoryType,
+          topic: typeof action.topic === 'string' && action.topic.trim() ? action.topic.trim() : 'general',
+          tags: typeof action.tags === 'string' && action.tags.trim() ? action.tags.trim() : 'ai',
+          importance:
+            typeof action.importance === 'number' && Number.isFinite(action.importance)
+              ? action.importance
+              : category === 'important_instructions'
+                ? 8
+                : 7,
+          confidence: 0.9,
+          is_sensitive: isSensitive,
+          consent_status: consentStatus,
+          sourceConversationId: context?.conversationId ?? null,
+        });
+      }
+
+      recordMemoryAudit({
+        operation: existingSame ? 'ai_update' : 'ai_create',
+        details: { id: saved.id, title: saved.title, scope: memoryType },
+      });
+
+      return {
+        handled: true,
+        kind: 'memory_add',
+        toolTab: 'notes',
+        replyText:
+          defaultReplyText ||
+          (existingSame
+            ? `মেমোরি আপডেট করেছি: "${saved.title}".`
+            : `মেমোরিতে সেভ করেছি: "${saved.title}".`),
+        emotion,
+        payload: { memory: saved, memories: listMemories() },
+      };
+    }
+
+    case 'memory_update': {
+      const target = findMatchingMemory(action.matchMemory || action.matchTitle, action.memoryId);
+      if (!target) return null;
+
+      const nextTitle =
+        typeof action.title === 'string' && action.title.trim()
+          ? action.title.trim()
+          : target.title;
+      const nextContent =
+        typeof action.content === 'string' && action.content.trim()
+          ? action.content.trim()
+          : target.content;
+
+      const sens = checkMemorySensitivity(`${nextTitle} ${nextContent}`);
+      if (sens.hasSecret) {
+        recordMemoryAudit({
+          operation: 'privacy_block',
+          details: { reason: sens.secretReason, source: 'ai_memory_update' },
+        });
+        return null;
+      }
+
+      const nextCategory =
+        action.memoryCategory && VALID_MEMORY_CATEGORIES.has(action.memoryCategory)
+          ? action.memoryCategory
+          : target.category;
+      const nextLayer =
+        action.memoryType && VALID_MEMORY_LAYERS.has(action.memoryType)
+          ? action.memoryType
+          : target.memory_type || inferMemoryLayerFromCategory(nextCategory);
+
+      const scopePerm = isMemoryScopeAllowed(nextLayer);
+      if (!scopePerm.allowed) return null;
+
+      const updated = updateMemory(target.id, {
+        title: redactSecrets(nextTitle),
+        content: redactSecrets(nextContent),
+        category: nextCategory,
+        memory_type: nextLayer,
+        ...(typeof action.topic === 'string' && action.topic.trim()
+          ? { topic: action.topic.trim() }
+          : {}),
+        ...(typeof action.tags === 'string' ? { tags: action.tags.trim() } : {}),
+        ...(typeof action.importance === 'number' && Number.isFinite(action.importance)
+          ? { importance: action.importance }
+          : {}),
+        ...(typeof action.memoryEnabled === 'boolean'
+          ? { is_enabled: action.memoryEnabled ? 1 : 0 }
+          : {}),
+      });
+      if (!updated) return null;
+
+      recordMemoryAudit({
+        operation: 'ai_update',
+        details: { id: updated.id, title: updated.title },
+      });
+
+      return {
+        handled: true,
+        kind: 'memory_update',
+        toolTab: 'notes',
+        replyText: defaultReplyText || `মেমোরি আপডেট করেছি: "${updated.title}".`,
+        emotion,
+        payload: { memory: updated, memories: listMemories() },
+      };
+    }
+
+    case 'memory_toggle': {
+      const target = findMatchingMemory(action.matchMemory || action.matchTitle, action.memoryId);
+      if (!target) return null;
+      const nextEnabled =
+        typeof action.memoryEnabled === 'boolean'
+          ? action.memoryEnabled
+            ? 1
+            : 0
+          : target.is_enabled === 1
+            ? 0
+            : 1;
+      const updated = updateMemory(target.id, { is_enabled: nextEnabled });
+      if (!updated) return null;
+      return {
+        handled: true,
+        kind: 'memory_toggle',
+        toolTab: 'notes',
+        replyText:
+          defaultReplyText ||
+          (nextEnabled === 1
+            ? `"${target.title}" মেমোরি চালু করেছি।`
+            : `"${target.title}" মেমোরি বন্ধ করেছি।`),
+        emotion,
+        payload: { memory: updated, memories: listMemories() },
+      };
+    }
+
+    case 'memory_delete': {
+      const target = findMatchingMemory(action.matchMemory || action.matchTitle, action.memoryId);
+      if (!target) return null;
+      const deleted = deleteMemory(target.id);
+      if (!deleted) return null;
+      recordMemoryAudit({
+        operation: 'ai_delete',
+        details: { id: target.id, title: target.title },
+      });
+      return {
+        handled: true,
+        kind: 'memory_delete',
+        toolTab: 'notes',
+        replyText: defaultReplyText || `"${target.title}" মেমোরি মুছে দিয়েছি।`,
+        emotion,
+        payload: { memory: target, memories: listMemories() },
+      };
+    }
+
+    case 'memory_list': {
+      const query = typeof action.matchMemory === 'string' ? action.matchMemory.trim() : undefined;
+      const items = listMemories(query || undefined);
+      const summary =
+        items.length > 0
+          ? items
+              .slice(0, 5)
+              .map((m, i) => `${i + 1}) ${m.title}: ${m.content.slice(0, 60)}`)
+              .join(' · ')
+          : 'কোনো মেমোরি সেভ করা নেই।';
+      return {
+        handled: true,
+        kind: 'memory_list',
+        toolTab: 'notes',
+        replyText: defaultReplyText || summary,
+        emotion,
+        payload: { memories: items },
       };
     }
 
@@ -976,8 +1337,9 @@ export async function runAiGuidedQuickAction(params: {
     settings.system_prompt,
     buildCurrentDateTimeContext(params.clientTime),
     buildQuickActionsStateContext(params.clientTime),
+    buildMemoryControlContext(),
     buildQuickActionsPromptInstructions(),
-    `VOICE QUICK ASSISTANT MODE: Answer concisely in 1-3 warm natural spoken sentences in the user's language (Bangladeshi Bengali, Banglish, or English) without Markdown formatting. Remember: never emit [[action:...]] for vague task/note intents without concrete text, but do emit [[action:...]] immediately for explicit stopwatch/timer controls or clear tasks/notes.`,
+    `VOICE QUICK ASSISTANT MODE: Answer concisely in 1-3 warm natural spoken sentences in the user's language (Bangladeshi Bengali, Banglish, or English) without Markdown formatting. Remember: never emit [[action:...]] for vague task/note intents without concrete text, but do emit [[action:...]] immediately for explicit stopwatch/timer controls, clear tasks/notes, and Memory add/edit/delete/toggle actions (no permission prompt needed for normal memories).`,
   ].join('\n\n');
 
   const nowIso = new Date().toISOString();

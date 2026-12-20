@@ -33,6 +33,7 @@ import {
 } from '../pcControl/bengaliIntentRouter.ts';
 import {
   buildCurrentDateTimeContext,
+  buildMemoryControlContext,
   buildQuickActionsStateContext,
   executeAiQuickAction,
 } from '../quickActions/aiQuickActionBridge.ts';
@@ -61,9 +62,9 @@ const KITSU_LIVE_QUICK_ACTION_TOOL: FunctionDeclaration = {
       type: {
         type: Type.STRING,
         description:
-          'One of: task_add, task_update, task_toggle, task_delete, task_clear_done, task_list, task_run_ai, note_add, note_edit, note_color, note_pin, note_delete, note_clear, note_list, timer_start, timer_pause, timer_resume, timer_reset, timer_sound, timer_status, stopwatch_start, stopwatch_pause, stopwatch_lap, stopwatch_reset, stopwatch_status, floating_toggle, tab_switch, pc_tab_open, app_navigate, app_system, app_setting, character_pref',
+          'One of: task_add, task_update, task_toggle, task_delete, task_clear_done, task_list, task_run_ai, note_add, note_edit, note_color, note_pin, note_delete, note_clear, note_list, memory_add, memory_update, memory_delete, memory_toggle, memory_list, timer_start, timer_pause, timer_resume, timer_reset, timer_sound, timer_status, stopwatch_start, stopwatch_pause, stopwatch_lap, stopwatch_reset, stopwatch_status, floating_toggle, tab_switch, pc_tab_open, app_navigate, app_system, app_setting, character_pref',
       },
-      title: { type: Type.STRING, description: 'Clean task title (for task_add / task_update)' },
+      title: { type: Type.STRING, description: 'Clean task or memory title (for task_add/task_update/memory_add/memory_update)' },
       note: { type: Type.STRING, description: 'Optional task note or AI instruction' },
       due_at: {
         type: Type.STRING,
@@ -74,10 +75,18 @@ const KITSU_LIVE_QUICK_ACTION_TOOL: FunctionDeclaration = {
       matchTitle: { type: Type.STRING, description: 'Keyword or ordinal ("first"/"last") to match an existing task' },
       done: { type: Type.BOOLEAN, description: 'Completion state for task_toggle/task_update' },
       noteId: { type: Type.STRING, description: 'Optional exact note ID' },
-      content: { type: Type.STRING, description: 'Sticky note content for note_add/note_edit' },
+      content: { type: Type.STRING, description: 'Sticky note or memory content for note_add/note_edit/memory_add/memory_update' },
       matchContent: { type: Type.STRING, description: 'Keyword or ordinal ("first"/"last") to match an existing sticky note' },
       color: { type: Type.STRING, description: 'blue, amber, emerald, or rose (aliases like green/red/yellow accepted)' },
       pinned: { type: Type.BOOLEAN, description: 'Pin state for note_pin/note_add' },
+      memoryId: { type: Type.STRING, description: 'Optional exact memory ID from MEMORY CONTROL INDEX' },
+      matchMemory: { type: Type.STRING, description: 'Keyword, title, or ordinal ("first"/"last") to match/search memories' },
+      memoryCategory: { type: Type.STRING, description: 'user_preferences, important_instructions, ongoing_projects, conversation_facts, or user_approved' },
+      memoryType: { type: Type.STRING, description: 'working, episodic, personal, emotional, or long_term' },
+      topic: { type: Type.STRING, description: 'Short memory topic slug' },
+      tags: { type: Type.STRING, description: 'Comma-separated memory tags' },
+      importance: { type: Type.NUMBER, description: 'Memory importance score 1-10' },
+      memoryEnabled: { type: Type.BOOLEAN, description: 'Enable/disable flag for memory_toggle/memory_update' },
       durationSeconds: { type: Type.NUMBER, description: 'Timer duration in seconds for timer_start' },
       timerMode: { type: Type.STRING, description: 'focus, break, short, or custom' },
       timerLabel: { type: Type.STRING, description: 'Display label for timer_start' },
@@ -213,6 +222,7 @@ function buildLiveVoiceSystemInstruction(params: {
 
   const dateTimeContext = buildCurrentDateTimeContext(params.clientTime);
   const quickActionsState = buildQuickActionsStateContext(params.clientTime);
+  const memoryControlIndex = buildMemoryControlContext();
   const personalityContext = buildPersonalityPromptContext();
 
   const historySnippet =
@@ -235,13 +245,16 @@ ${dateTimeContext}
 
 ${quickActionsState}
 
+${memoryControlIndex}
+
 LIVE VOICE CONVERSATION RULES:
 - ${languageRule}
 - Voice personality: ${profile.stylePrompt}
 - Speak as if chatting live face-to-face: keep responses concise, warm, natural, and easy to listen to (usually 1-3 short conversational sentences unless the user asks for detailed explanation).
-- Quick Actions & Full App Automation (AI Tool Calling): You have the kitsuQuickAction tool for EVERY page, tab, and system inside Kitsu: Tasks, Sticky Notes, Timer, Stopwatch, Floating Companion, AND full navigation (app_navigate to dashboard/chats/tools/mcp/memory/character/settings and all sub-tabs including agent, doc_brain, games, pc_control, mobile_remote, vault, todo, schedules, history, look, voice, general, permissions, api), global system actions (app_system: chat_new, cursor_hud_open, phone_mic_open, screen_help_run, voice_mute/unmute, live_voice_end, confirm_approve/cancel, workspace_refresh), app settings (app_setting), and character controls (character_pref). Call kitsuQuickAction immediately whenever the user asks to open/switch any page or toggle any Kitsu setting!
+- Quick Actions & Full App Automation (AI Tool Calling): You have the kitsuQuickAction tool for EVERY page, tab, and system inside Kitsu: Tasks, Sticky Notes, Memory (memory_add, memory_update, memory_delete, memory_toggle, memory_list), Timer, Stopwatch, Floating Companion, AND full navigation (app_navigate to dashboard/chats/tools/mcp/memory/character/settings and all sub-tabs including agent, doc_brain, games, pc_control, mobile_remote, vault, todo, schedules, history, look, voice, general, permissions, api), global system actions (app_system: chat_new, cursor_hud_open, phone_mic_open, screen_help_run, voice_mute/unmute, live_voice_end, confirm_approve/cancel, workspace_refresh), app settings (app_setting), and character controls (character_pref). Call kitsuQuickAction immediately whenever the user asks to open/switch any page or toggle any Kitsu setting!
+- Memory Auto-Control (NO permission prompt needed for normal memories): While talking, if the user shares any important durable fact, name, preference, dislike, goal, habit, project, or rule, call kitsuQuickAction with type "memory_add" (or "memory_update"/"memory_delete" if updating/forgetting an existing memory from MEMORY CONTROL INDEX) right away WITHOUT asking permission first. Never store passwords, API keys, or secrets.
 - PC, Browser & Media Control: When PC control is enabled, you have the kitsuPcCommand tool. Always call kitsuPcCommand immediately whenever the user asks to open any app or open/search any website in a browser (e.g. YouTube, Google, Facebook, Spotify), play a song or music ("Ekta gan play koro", "[song] play koro"), find a saved screenshot, bill, receipt, or class routine ("গত সপ্তাহের বিদ্যুৎ বিলের স্ক্রিনশটটা বের করো", "ক্লাস রুটিনের ছবিটা দেখাও"), scan the photo vault, close or open a tab ("tab close", "new tab"), minimize/maximize/fullscreen/small-screen ("minimal", "full screen", "soto screen"), download a song or video, control volume, take a screenshot, check RAM/CPU/disk/battery, or reply "haan"/"yes"/"na"/"cancel" to a confirmation prompt. Never claim YouTube or a website cannot be opened because it is not installed as a desktop app—kitsuPcCommand opens it in the browser! Summarize the tool result warmly in 1-2 short sentences.
-- IMPORTANT: Respond naturally FIRST. NEVER call kitsuQuickAction when the user only says something vague like "task add korte hobe" or "note add korbo" without concrete details! Ask warmly first. However, ALWAYS call kitsuQuickAction immediately for stopwatch controls (start/pause/lap/reset/status), timer controls, or clear note commands. Always resolve relative times ("কাল সকাল ১০টায়", "in 10 minutes") using the CURRENT TIME & DATE CONTEXT above.
+- IMPORTANT: Respond naturally FIRST. NEVER call kitsuQuickAction when the user only says something vague like "task add korte hobe" or "note add korbo" without concrete details! Ask warmly first. However, ALWAYS call kitsuQuickAction immediately for stopwatch controls (start/pause/lap/reset/status), timer controls, clear note commands, and memory add/edit/delete/toggle. Always resolve relative times ("কাল সকাল ১০টায়", "in 10 minutes") using the CURRENT TIME & DATE CONTEXT above.
 - NEVER read out Markdown symbols, asterisks, brackets, JSON, or emotion tags aloud.
 - Handle natural conversational pauses patiently and welcome follow-up questions naturally.${
     memoryBlock.contextText ? `\n\n${memoryBlock.contextText}` : ''
@@ -414,6 +427,7 @@ export function bindLiveVoiceSocket(
               assistantIntent: 'live_voice',
               assistantTaskStatus: 'completed',
               memoryEnabled: settings.memory_enabled,
+              autoSaveSuggested: settings.memory_enabled && settings.auto_suggest_memory,
             });
             scheduleConversationConsolidation(convId);
           }
@@ -523,7 +537,10 @@ export function bindLiveVoiceSocket(
                     for (const call of calls) {
                       if (call.name === 'kitsuQuickAction' && call.args && typeof call.args === 'object') {
                         const actionRes = await executeAiQuickAction(
-                          call.args as unknown as AiQuickActionPayload
+                          call.args as unknown as AiQuickActionPayload,
+                          '',
+                          'happy',
+                          { conversationId: activeConversationId ?? undefined }
                         ).catch(() => null);
                         if (actionRes?.handled) {
                           sendJson({ type: 'quick_action', quickAction: actionRes });
@@ -554,10 +571,19 @@ export function bindLiveVoiceSocket(
                                       pinned: n.pinned,
                                     }))
                                   : undefined,
+                                memories: actionRes.payload?.memories
+                                  ? actionRes.payload.memories.slice(0, 10).map((m) => ({
+                                      id: m.id,
+                                      title: m.title,
+                                      content: m.content.slice(0, 80),
+                                      memory_type: m.memory_type,
+                                      is_enabled: m.is_enabled,
+                                    }))
+                                  : undefined,
                               }
                             : {
                                 ok: false,
-                                error: 'Missing required details. Ask the user for the exact title or details first.',
+                                error: 'Action could not be applied (missing details, secret blocked, or matching item not found).',
                               },
                         });
                       } else if (

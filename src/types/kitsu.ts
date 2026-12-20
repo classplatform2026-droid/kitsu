@@ -121,6 +121,11 @@ export type QuickActionCommandKind =
   | 'floating_toggle'
   | 'pc_tab_open'
   | 'schedule_add'
+  | 'memory_add'
+  | 'memory_update'
+  | 'memory_delete'
+  | 'memory_toggle'
+  | 'memory_list'
   | 'app_navigate'
   | 'app_system'
   | 'app_setting'
@@ -166,6 +171,11 @@ export interface AiQuickActionPayload {
     | 'note_delete'
     | 'note_clear'
     | 'note_list'
+    | 'memory_add'
+    | 'memory_update'
+    | 'memory_delete'
+    | 'memory_toggle'
+    | 'memory_list'
     | 'timer_start'
     | 'timer_pause'
     | 'timer_resume'
@@ -197,6 +207,14 @@ export interface AiQuickActionPayload {
   content?: string;
   color?: StickyNoteColor | string;
   pinned?: boolean;
+  memoryId?: string;
+  matchMemory?: string;
+  memoryCategory?: MemoryCategory;
+  memoryType?: MemoryLayerType;
+  topic?: string;
+  tags?: string;
+  importance?: number;
+  memoryEnabled?: boolean;
   durationSeconds?: number;
   timerMode?: TimerPresetMode;
   timerLabel?: string;
@@ -233,6 +251,8 @@ export interface QuickActionCommandResult {
     tasks?: TodoTaskItem[];
     note?: StickyNoteItem;
     notes?: StickyNoteItem[];
+    memory?: MemoryItem;
+    memories?: MemoryItem[];
     schedule?: ScheduledAutomation;
     targetPage?: NavPage;
     targetSubTab?: string;

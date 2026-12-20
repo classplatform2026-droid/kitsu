@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../services/apiClient';
+import { enqueueOfflineMutation } from '../../services/offline/indexedDbStore';
 import { useKitsu } from '../../store/KitsuContext';
 import type {
   MemoryCategory,
@@ -52,14 +53,14 @@ const LAYERS: Array<{ id: MemoryLayerType | 'all'; label: string }> = [
   { id: 'long_term', label: 'Long-Term' },
 ];
 
-const SCOPE_LABELS: Record<string, { name: string; desc: string }> = {
-  working: { name: 'Working Memory', desc: 'Short-lived active conversation focus (24h TTL).' },
-  episodic: { name: 'Episodic Memory', desc: 'Dated conversation moments and events.' },
-  personal: { name: 'Personal Memory', desc: 'User preferences, identity, and style.' },
-  emotional: { name: 'Emotional Context', desc: 'Situation-specific mood signals (no trait labels).' },
-  associative: { name: 'Associative Links', desc: '1-hop memory graph relationships.' },
-  long_term: { name: 'Long-Term Memory', desc: 'Goals, ongoing projects, and standing rules.' },
-  sensitive_pii: { name: 'Sensitive PII', desc: 'Personal identifiers requiring explicit approval.' },
+const SCOPE_LABELS: Record<string, string> = {
+  working: 'Working',
+  episodic: 'Episodic',
+  personal: 'Personal',
+  emotional: 'Emotional',
+  associative: 'Links',
+  long_term: 'Long-Term',
+  sensitive_pii: 'Sensitive PII',
 };
 
 function inferLayerForCategory(category: MemoryCategory): MemoryLayerType {
@@ -85,6 +86,11 @@ export function MemoryPage() {
     refreshMemories,
     setPage,
     setToolsTab,
+    setSettingsTab,
+    isOnline,
+    isUsingOfflineCache,
+    pendingOfflineCount,
+    lastOfflineSyncedAt,
   } = useKitsu();
 
   const [tab, setTab] = useState<MemoryTab>('memories');
@@ -118,6 +124,8 @@ export function MemoryPage() {
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [backendOk, setBackendOk] = useState<boolean | null>(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState<number>(settings.memory_context_budget ?? 240);
 
@@ -137,26 +145,46 @@ export function MemoryPage() {
 
   const refreshSubViews = useCallback(async () => {
     try {
-      const [layersRes, diagRes] = await Promise.all([
+      const [healthRes, layersRes, diagRes] = await Promise.all([
+        api.health(),
         api.getMemoryLayers(),
         api.getMemoryDiagnostics(),
       ]);
+      setBackendOk(Boolean(healthRes.ok));
       setLinks(layersRes.links);
       setEvents(layersRes.events);
       setSummaries(layersRes.summaries);
       setTopics(layersRes.topics);
       setPermissions(layersRes.permissions);
       setDiagnostics(diagRes.diagnostics);
-    } catch {
-      // ignore background fetch errors
+      setSyncError(null);
+    } catch (err) {
+      setBackendOk(false);
+      setSyncError(err instanceof Error ? err.message : 'Connection failed.');
     }
   }, []);
 
   useEffect(() => {
-    if (tab !== 'memories') {
-      void refreshSubViews();
-    }
+    void refreshSubViews();
   }, [tab, refreshSubViews]);
+
+  const handleSyncNow = async () => {
+    setBusyAction('sync');
+    setActionNotice(null);
+    setSyncError(null);
+    try {
+      await refreshMemories();
+      await refreshSubViews();
+      setActionNotice('Synced.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync failed.';
+      setBackendOk(false);
+      setSyncError(msg);
+      setActionNotice(msg);
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const openCreateForm = () => {
     const initialCategory: MemoryCategory =
@@ -204,7 +232,7 @@ export function MemoryPage() {
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
     if (!trimmedTitle || !trimmedContent) {
-      setFormError('Please enter both a memory title and content.');
+      setFormError('Title and content required.');
       return;
     }
 
@@ -224,7 +252,7 @@ export function MemoryPage() {
           tags: tags.trim(),
         });
         savedMemory = res.memory;
-        setActionNotice(`Updated memory "${savedMemory.title}".`);
+        setActionNotice('Updated.');
       } else {
         const res = await api.createMemory({
           title: trimmedTitle,
@@ -256,11 +284,7 @@ export function MemoryPage() {
           setSearch('');
         }
 
-        setActionNotice(
-          savedMemory.consent_status === 'pending'
-            ? `Saved "${savedMemory.title}" — approval required in the list below.`
-            : `Saved new memory "${savedMemory.title}".`
-        );
+        setActionNotice(savedMemory.consent_status === 'pending' ? 'Saved (pending approval).' : 'Saved.');
       }
 
       setShowForm(false);
@@ -317,9 +341,9 @@ export function MemoryPage() {
       const res = await api.consolidateMemories({ runAiBatch });
       const r = res.result;
       setActionNotice(
-        `Consolidated: ${r.expired} expired, ${r.merged} merged, ${r.linked} linked, ${r.summariesUpdated} summaries updated${
-          runAiBatch ? `, ${r.aiProcessed} queued analyzed (${r.aiSaved} saved)` : ''
-        }.`
+        `${r.expired} expired · ${r.merged} merged · ${r.linked} linked · ${r.summariesUpdated} summaries${
+          runAiBatch ? ` · ${r.aiSaved}/${r.aiProcessed} AI` : ''
+        }`
       );
       await Promise.all([refreshMemories(), refreshSubViews()]);
     } catch (err) {
@@ -339,7 +363,7 @@ export function MemoryPage() {
       await api.resolveMemoryConflict(linkId, action);
       await Promise.all([refreshMemories(), refreshSubViews()]);
     } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : 'Failed to resolve conflict.');
+      setActionNotice(err instanceof Error ? err.message : 'Failed.');
     } finally {
       setBusyAction(null);
     }
@@ -354,8 +378,17 @@ export function MemoryPage() {
     try {
       await api.updateMemoryPermission(scope, { [field]: nextVal });
       await refreshSubViews();
+      setActionNotice(`Updated: ${SCOPE_LABELS[scope] || scope}`);
     } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : 'Failed to update permission.');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation('memoryPermission', {
+          scope,
+          updates: { [field]: nextVal },
+        });
+        setActionNotice('Queued offline.');
+        return;
+      }
+      setActionNotice(err instanceof Error ? err.message : 'Update failed.');
     }
   };
 
@@ -364,9 +397,9 @@ export function MemoryPage() {
     setActionNotice(null);
     try {
       await updateAppSettings({ memory_context_budget: budgetDraft });
-      setActionNotice(`Context token budget updated to ${budgetDraft} tokens.`);
+      setActionNotice(`Budget: ${budgetDraft}`);
     } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : 'Failed to update token budget.');
+      setActionNotice(err instanceof Error ? err.message : 'Update failed.');
     } finally {
       setBusyAction(null);
     }
@@ -386,9 +419,9 @@ export function MemoryPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setActionNotice(`Exported ${data.memories.length} memories to JSON.`);
+      setActionNotice(`Exported ${data.memories.length}.`);
     } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : 'Failed to export memories.');
+      setActionNotice(err instanceof Error ? err.message : 'Export failed.');
     } finally {
       setBusyAction(null);
     }
@@ -400,10 +433,10 @@ export function MemoryPage() {
     try {
       const res = await api.clearAllMemories();
       setConfirmPurge(false);
-      setActionNotice(`Deleted ${res.deletedCount} memories and cleared local summaries/links.`);
+      setActionNotice(`Deleted ${res.deletedCount}.`);
       await Promise.all([refreshMemories(), refreshSubViews()]);
     } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : 'Failed to clear memories.');
+      setActionNotice(err instanceof Error ? err.message : 'Delete failed.');
     } finally {
       setBusyAction(null);
     }
@@ -444,29 +477,25 @@ export function MemoryPage() {
   const conflicts = links.filter((l) => l.relation_type === 'contradicts');
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5">
-      {/* Top Control Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
-        <div>
-          <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
-            Local-First Memory System
-          </h2>
-          <p className="mt-0.5 text-xs text-[#8F9BAD]">
-            SQLite FTS5 selective retrieval keeps token context compact ({budgetDraft} token budget).
-          </p>
+    <div className="mx-auto max-w-5xl space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
+        <div className="flex items-center gap-3">
+          <h2 className="font-display text-base font-semibold text-[#E8F0FF]">Memory</h2>
+          <span className="text-xs text-[#8F9BAD] tabular-nums">{memories.length}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => void updateAppSettings({ memory_enabled: !settings.memory_enabled })}
-            className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               settings.memory_enabled
                 ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
                 : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
             }`}
           >
-            {settings.memory_enabled ? 'Memory Enabled' : 'Memory Paused'}
+            {settings.memory_enabled ? 'On' : 'Paused'}
           </button>
 
           <button
@@ -474,13 +503,13 @@ export function MemoryPage() {
             onClick={() =>
               void updateAppSettings({ auto_suggest_memory: !settings.auto_suggest_memory })
             }
-            className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               settings.auto_suggest_memory
                 ? 'border-[#368BFF]/50 bg-[#223552] text-[#E8F0FF]'
                 : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
             }`}
           >
-            {settings.auto_suggest_memory ? 'Suggestions On' : 'Suggestions Off'}
+            {settings.auto_suggest_memory ? 'Suggest On' : 'Suggest Off'}
           </button>
 
           <button
@@ -489,10 +518,20 @@ export function MemoryPage() {
               setToolsTab('doc_brain');
               setPage('tools');
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF]/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF]/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <BookOpen className="h-3.5 w-3.5 text-[#5BA2FF]" />
-            <span>PDF & Doc Brain</span>
+            <span>Doc Brain</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busyAction === 'sync'}
+            onClick={() => void handleSyncNow()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#2A4266] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-[#5BA2FF] ${busyAction === 'sync' ? 'animate-spin' : ''}`} />
+            <span>{busyAction === 'sync' ? 'Syncing' : 'Sync'}</span>
           </button>
 
           <button
@@ -501,22 +540,75 @@ export function MemoryPage() {
               setTab('memories');
               openCreateForm();
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Add Memory</span>
+            <span>Add</span>
           </button>
         </div>
+
+        {/* Status Strip */}
+        <div className="w-full flex flex-wrap items-center justify-between gap-2 border-t border-[#2C3340] pt-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className={
+                syncError || !isOnline || backendOk === false
+                  ? 'text-[#F06D78] font-medium'
+                  : isUsingOfflineCache
+                    ? 'text-[#F5B14C] font-medium'
+                    : 'text-[#42C98A] font-medium'
+              }
+            >
+              {syncError || backendOk === false
+                ? 'Disconnected'
+                : !isOnline
+                  ? 'Offline'
+                  : isUsingOfflineCache
+                    ? 'Cached'
+                    : 'Synced'}
+            </span>
+            {permissions.length > 0 && (
+              <span className="text-[#8F9BAD] tabular-nums">
+                {permissions.filter((p) => p.allowed === 1).length}/{permissions.length} allowed
+              </span>
+            )}
+            {pendingOfflineCount > 0 && (
+              <span className="text-[#F5B14C] font-medium tabular-nums">
+                {pendingOfflineCount} pending
+              </span>
+            )}
+            {lastOfflineSyncedAt && (
+              <span className="text-[#8F9BAD] tabular-nums">
+                {new Date(lastOfflineSyncedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsTab('permissions');
+              setPage('settings');
+            }}
+            className="text-[#5BA2FF] hover:underline cursor-pointer shrink-0"
+          >
+            Permissions
+          </button>
+        </div>
+        {syncError && (
+          <div className="w-full rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-1.5 text-xs text-[#F06D78]">
+            {syncError}
+          </div>
+        )}
       </div>
 
-      {/* Navigation Tabs */}
+      {/* Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#2C3340] bg-[#161A22] p-1">
           {[
             { id: 'memories', label: 'Memories', icon: Brain },
-            { id: 'layers', label: 'Summaries & Links', icon: GitBranch },
-            { id: 'privacy', label: 'Privacy & Budget', icon: Shield },
-            { id: 'diagnostics', label: 'Diagnostics', icon: Database },
+            { id: 'layers', label: 'Links', icon: GitBranch },
+            { id: 'privacy', label: 'Privacy', icon: Shield },
+            { id: 'diagnostics', label: 'Stats', icon: Database },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -557,11 +649,11 @@ export function MemoryPage() {
             <form
               ref={formRef}
               onSubmit={handleSave}
-              className="space-y-4 rounded-xl border border-[#368BFF]/50 bg-[#1D222B] p-5"
+              className="space-y-3 rounded-xl border border-[#368BFF]/50 bg-[#1D222B] p-4"
             >
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                  {editing ? 'Edit Memory' : 'New Memory'}
+                  {editing ? 'Edit' : 'New Memory'}
                 </h3>
                 <button
                   type="button"
@@ -573,13 +665,13 @@ export function MemoryPage() {
               </div>
 
               {formError && (
-                <div className="flex items-center gap-2 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs text-[#F06D78]">
+                <div className="flex items-center gap-2 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-1.5 text-xs text-[#F06D78]">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span>{formError}</span>
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Title</label>
                   <input
@@ -591,7 +683,7 @@ export function MemoryPage() {
                       setTitle(e.target.value);
                       if (formError) setFormError(null);
                     }}
-                    placeholder="e.g., Preferred Coding Language"
+                    placeholder="Title"
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   />
                 </div>
@@ -616,7 +708,7 @@ export function MemoryPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Memory Layer</label>
+                  <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Layer</label>
                   <select
                     value={memoryType}
                     onChange={(e) => {
@@ -635,46 +727,42 @@ export function MemoryPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-[#8F9BAD] mb-1">
-                  Memory Content
-                </label>
+                <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Content</label>
                 <textarea
                   rows={3}
                   required
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="Write what Kitsu should remember (passwords, API keys, and tokens are blocked automatically)."
+                  placeholder="Content..."
                   className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 items-end">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
                 <div>
                   <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Topic</label>
                   <input
                     type="text"
                     value={topic}
                     onChange={(e) => setTopic(e.target.value)}
-                    placeholder="project, preferences, general"
+                    placeholder="Topic"
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-[#8F9BAD] mb-1">
-                    Tags (comma separated)
-                  </label>
+                  <label className="block text-xs font-medium text-[#8F9BAD] mb-1">Tags</label>
                   <input
                     type="text"
                     value={tags}
                     onChange={(e) => setTags(e.target.value)}
-                    placeholder="typescript, workflow, bangla"
+                    placeholder="tag1, tag2"
                     className="w-full rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
                   />
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex-1">
-                    <label className="block text-xs font-medium text-[#8F9BAD] mb-1">
-                      Importance ({importance}/10)
+                    <label className="block text-xs font-medium text-[#8F9BAD] mb-1 tabular-nums">
+                      Imp {importance}/10
                     </label>
                     <input
                       type="range"
@@ -690,7 +778,7 @@ export function MemoryPage() {
                     disabled={saving}
                     className="rounded-lg bg-[#368BFF] px-5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    {saving ? 'Saving...' : editing ? 'Update' : 'Save'}
+                    {saving ? 'Saving' : editing ? 'Update' : 'Save'}
                   </button>
                 </div>
               </div>
@@ -737,21 +825,19 @@ export function MemoryPage() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search memories..."
+                placeholder="Search..."
                 className="w-full rounded-lg border border-[#2C3340] bg-[#111318] pl-9 pr-3 py-2 text-xs text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Memories List */}
+          {/* List */}
           <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] divide-y divide-[#2C3340]">
             {filtered.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#8F9BAD]">
-                No memories saved in this filter yet. Add one manually or chat naturally with Kitsu.
-              </div>
+              <div className="p-8 text-center text-xs text-[#8F9BAD]">No memories yet.</div>
             ) : (
               filtered.map((mem) => (
-                <div key={mem.id} className="flex flex-wrap items-start justify-between gap-4 p-4">
+                <div key={mem.id} className="flex flex-wrap items-start justify-between gap-3 p-3.5">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#8F9BAD]">
                       <span className="text-[#5BA2FF]">
@@ -840,41 +926,34 @@ export function MemoryPage() {
         </div>
       )}
 
-      {/* TAB 2: SUMMARIES & LINKS */}
+      {/* TAB 2: LINKS */}
       {tab === 'layers' && (
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Hierarchical Consolidation & Graph
-              </h3>
-              <p className="text-xs text-[#8F9BAD]">
-                Generates compact conversation, topic, and long-term summaries locally using zero AI tokens.
-              </p>
-            </div>
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Consolidation</h3>
             <button
               type="button"
               disabled={busyAction !== null}
               onClick={() => void handleConsolidate(false)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'consolidate' ? 'animate-spin' : ''}`} />
-              <span>Run Local Consolidation</span>
+              <span>Consolidate</span>
             </button>
           </div>
 
           {conflicts.length > 0 && (
-            <div className="rounded-xl border border-[#F5B74F]/40 bg-[#1D222B] p-5 space-y-3">
+            <div className="rounded-xl border border-[#F5B74F]/40 bg-[#1D222B] p-4 space-y-2.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-[#F5B74F]">
                 <AlertTriangle className="h-4 w-4" />
-                <span>Conflicting Memories Detected ({conflicts.length})</span>
+                <span>Conflicts ({conflicts.length})</span>
               </div>
               <div className="divide-y divide-[#2C3340]">
                 {conflicts.map((c) => (
-                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                     <div className="text-xs text-[#E8F0FF]">
                       <span className="font-medium">{c.source_title || c.source_memory_id.slice(0, 8)}</span>
-                      <span className="mx-2 text-[#8F9BAD]">contradicts</span>
+                      <span className="mx-2 text-[#8F9BAD]">↔</span>
                       <span className="font-medium">{c.target_title || c.target_memory_id.slice(0, 8)}</span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -909,21 +988,19 @@ export function MemoryPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Summaries */}
-            <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+            <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-[#5BA2FF]" />
                 <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                  Hierarchical Summaries ({summaries.length})
+                  Summaries ({summaries.length})
                 </h3>
               </div>
               {summaries.length === 0 ? (
-                <p className="text-xs text-[#8F9BAD]">
-                  No summaries generated yet. Click "Run Local Consolidation" after chatting.
-                </p>
+                <p className="text-xs text-[#8F9BAD]">No summaries yet.</p>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {summaries.map((s) => (
                     <div key={s.id} className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3">
                       <div className="flex items-center justify-between text-xs text-[#8F9BAD]">
@@ -938,17 +1015,17 @@ export function MemoryPage() {
               )}
             </div>
 
-            {/* Associative Links & Topics */}
-            <div className="space-y-5">
-              <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+            {/* Links & Topics */}
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
                 <div className="flex items-center gap-2">
                   <GitBranch className="h-4 w-4 text-[#5BA2FF]" />
                   <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                    Associative Memory Links ({links.length})
+                    Links ({links.length})
                   </h3>
                 </div>
                 {links.length === 0 ? (
-                  <p className="text-xs text-[#8F9BAD]">No associative links created yet.</p>
+                  <p className="text-xs text-[#8F9BAD]">No links yet.</p>
                 ) : (
                   <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                     {links.slice(0, 20).map((l) => (
@@ -970,9 +1047,9 @@ export function MemoryPage() {
                 )}
               </div>
 
-              <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+              <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
                 <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                  Active Topics ({topics.filter((t) => t.memory_count > 0).length})
+                  Topics ({topics.filter((t) => t.memory_count > 0).length})
                 </h3>
                 <div className="grid grid-cols-2 gap-2">
                   {topics
@@ -992,17 +1069,17 @@ export function MemoryPage() {
             </div>
           </div>
 
-          {/* Episodic Events Timeline */}
-          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
+          {/* Events */}
+          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
             <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-              Episodic Events Timeline ({events.length})
+              Events ({events.length})
             </h3>
             {events.length === 0 ? (
-              <p className="text-xs text-[#8F9BAD]">No dated episodic events recorded yet.</p>
+              <p className="text-xs text-[#8F9BAD]">No events yet.</p>
             ) : (
               <div className="divide-y divide-[#2C3340]">
                 {events.slice(0, 12).map((ev) => (
-                  <div key={ev.id} className="flex items-center justify-between gap-4 py-2.5 text-xs">
+                  <div key={ev.id} className="flex items-center justify-between gap-4 py-2 text-xs">
                     <div className="min-w-0">
                       <span className="text-[#5BA2FF] tabular-nums mr-2">{ev.event_date}</span>
                       <span className="text-[#E8F0FF]">{ev.summary}</span>
@@ -1016,22 +1093,15 @@ export function MemoryPage() {
         </div>
       )}
 
-      {/* TAB 3: PRIVACY & BUDGET */}
+      {/* TAB 3: PRIVACY */}
       {tab === 'privacy' && (
-        <div className="space-y-5">
-          {/* Context Token Budget */}
-          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                  Context Token Budget
-                </h3>
-                <p className="mt-0.5 text-xs text-[#8F9BAD]">
-                  Maximum estimated memory tokens injected per chat prompt (simple greetings always inject 0 tokens).
-                </p>
-              </div>
-              <span className="font-display text-lg font-semibold text-[#5BA2FF] tabular-nums">
-                {budgetDraft} tokens
+        <div className="space-y-4">
+          {/* Token Budget */}
+          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Token Budget</h3>
+              <span className="font-display text-base font-semibold text-[#5BA2FF] tabular-nums">
+                {budgetDraft}
               </span>
             </div>
             <div className="flex items-center gap-4">
@@ -1050,85 +1120,67 @@ export function MemoryPage() {
                 onClick={() => void handleApplyBudget()}
                 className="rounded-lg bg-[#368BFF] px-4 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer shrink-0"
               >
-                {busyAction === 'budget' ? 'Applying...' : 'Apply Budget'}
+                {busyAction === 'budget' ? 'Saving' : 'Apply'}
               </button>
             </div>
           </div>
 
-          {/* Per-Scope Privacy Permissions */}
-          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Per-Layer Privacy Permissions
-              </h3>
-              <p className="mt-0.5 text-xs text-[#8F9BAD]">
-                Control which memory layers can be stored or retrieved. API keys, passwords, and auth tokens are always blocked.
-              </p>
-            </div>
+          {/* Layer Permissions */}
+          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-2">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Layer Permissions</h3>
 
             <div className="divide-y divide-[#2C3340]">
-              {permissions.map((perm) => {
-                const info = SCOPE_LABELS[perm.scope] || { name: perm.scope, desc: '' };
-                return (
-                  <div key={perm.scope} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                    <div>
-                      <p className="text-sm font-medium text-[#E8F0FF]">{info.name}</p>
-                      <p className="text-xs text-[#8F9BAD]">{info.desc}</p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handlePermissionToggle(perm.scope, 'allowed', perm.allowed !== 1)
-                        }
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                          perm.allowed === 1
-                            ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
-                            : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
-                        }`}
-                      >
-                        {perm.allowed === 1 ? 'Allowed' : 'Blocked'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handlePermissionToggle(
-                            perm.scope,
-                            'requires_confirmation',
-                            perm.requires_confirmation !== 1
-                          )
-                        }
-                        className={`rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                          perm.requires_confirmation === 1
-                            ? 'border-[#F5B74F]/50 bg-[#F5B74F]/10 text-[#F5B74F]'
-                            : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
-                        }`}
-                      >
-                        {perm.requires_confirmation === 1 ? 'Ask Approval' : 'Auto Save'}
-                      </button>
-                    </div>
+              {permissions.map((perm) => (
+                <div key={perm.scope} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                  <p className="text-sm font-medium text-[#E8F0FF]">
+                    {SCOPE_LABELS[perm.scope] || perm.scope}
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handlePermissionToggle(perm.scope, 'allowed', perm.allowed !== 1)
+                      }
+                      className={`rounded-lg border px-3 py-1 text-xs font-medium cursor-pointer ${
+                        perm.allowed === 1
+                          ? 'border-[#42C98A]/50 bg-[#42C98A]/10 text-[#42C98A]'
+                          : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
+                      }`}
+                    >
+                      {perm.allowed === 1 ? 'Allowed' : 'Blocked'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handlePermissionToggle(
+                          perm.scope,
+                          'requires_confirmation',
+                          perm.requires_confirmation !== 1
+                        )
+                      }
+                      className={`rounded-lg border px-3 py-1 text-xs font-medium cursor-pointer ${
+                        perm.requires_confirmation === 1
+                          ? 'border-[#F5B74F]/50 bg-[#F5B74F]/10 text-[#F5B74F]'
+                          : 'border-[#2C3340] bg-[#161A22] text-[#8F9BAD]'
+                      }`}
+                    >
+                      {perm.requires_confirmation === 1 ? 'Ask Approval' : 'Auto Save'}
+                    </button>
                   </div>
-                );
-              })}
+                </div>
+              ))}
             </div>
           </div>
 
-          {/* Data Export & Full Purge */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Memory Data Portability & Erasure
-              </h3>
-              <p className="mt-0.5 text-xs text-[#8F9BAD]">
-                Export all memories, summaries, links, and events as JSON, or wipe memory storage completely.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Export & Delete */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Export & Delete</h3>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={busyAction === 'export'}
                 onClick={() => void handleExportJson()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-4 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>Export JSON</span>
@@ -1138,10 +1190,10 @@ export function MemoryPage() {
                 <button
                   type="button"
                   onClick={() => setConfirmPurge(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-4 py-2 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3.5 py-1.5 text-xs font-medium text-[#F06D78] hover:bg-[#F06D78]/20 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>Delete All Memories</span>
+                  <span>Delete All</span>
                 </button>
               ) : (
                 <div className="flex items-center gap-2">
@@ -1149,14 +1201,14 @@ export function MemoryPage() {
                     type="button"
                     disabled={busyAction === 'purge'}
                     onClick={() => void handlePurgeAll()}
-                    className="rounded-lg bg-[#F06D78] px-3.5 py-2 text-xs font-semibold text-[#111318] hover:opacity-90 cursor-pointer"
+                    className="rounded-lg bg-[#F06D78] px-3.5 py-1.5 text-xs font-semibold text-[#111318] hover:opacity-90 cursor-pointer"
                   >
-                    Confirm Wipe
+                    Confirm
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmPurge(false)}
-                    className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-xs text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer"
+                    className="rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -1167,13 +1219,13 @@ export function MemoryPage() {
         </div>
       )}
 
-      {/* TAB 4: DIAGNOSTICS & RETRIEVAL TESTER */}
+      {/* TAB 4: STATS */}
       {tab === 'diagnostics' && (
-        <div className="space-y-5">
-          {/* KPI Grid */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-4">
+          {/* KPIs */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
-              <p className="text-xs text-[#8F9BAD]">Stored Memories</p>
+              <p className="text-xs text-[#8F9BAD]">Memories</p>
               <p className="mt-1 font-display text-2xl font-semibold text-[#E8F0FF] tabular-nums">
                 {diagnostics?.activeMemories ?? memories.length}
               </p>
@@ -1183,134 +1235,123 @@ export function MemoryPage() {
             </div>
 
             <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
-              <p className="text-xs text-[#8F9BAD]">Avg Context (Estimated)</p>
+              <p className="text-xs text-[#8F9BAD]">Avg Context</p>
               <p className="mt-1 font-display text-2xl font-semibold text-[#5BA2FF] tabular-nums">
                 {diagnostics?.avgContextTokensEstimated ?? 0} tok
               </p>
               <p className="mt-1 text-xs text-[#8F9BAD] tabular-nums">
-                {diagnostics?.avgMemoriesRetrieved ?? 0} items/req · {diagnostics?.retrievalRequests ?? 0} reqs
+                {diagnostics?.avgMemoriesRetrieved ?? 0}/req · {diagnostics?.retrievalRequests ?? 0} req
               </p>
             </div>
 
             <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
-              <p className="text-xs text-[#8F9BAD]">Cache Hit Rate</p>
+              <p className="text-xs text-[#8F9BAD]">Cache Hit</p>
               <p className="mt-1 font-display text-2xl font-semibold text-[#42C98A] tabular-nums">
                 {diagnostics?.cacheHitRatePct ?? 0}%
               </p>
               <p className="mt-1 text-xs text-[#8F9BAD] tabular-nums">
-                ~{diagnostics?.estimatedTokensSaved ?? 0} tokens saved (est.)
+                ~{diagnostics?.estimatedTokensSaved ?? 0} saved
               </p>
             </div>
 
             <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
-              <p className="text-xs text-[#8F9BAD]">Measured AI Overhead</p>
+              <p className="text-xs text-[#8F9BAD]">AI Tokens</p>
               <p className="mt-1 font-display text-2xl font-semibold text-[#E8F0FF] tabular-nums">
                 {(diagnostics?.measuredPromptTokens ?? 0) + (diagnostics?.measuredCompletionTokens ?? 0)} tok
               </p>
               <p className="mt-1 text-xs text-[#8F9BAD] tabular-nums">
-                {diagnostics?.aiExtractionRequests ?? 0} extract · {diagnostics?.aiSummarizationRequests ?? 0} summarize
+                {diagnostics?.aiExtractionRequests ?? 0} ext · {diagnostics?.aiSummarizationRequests ?? 0} sum
               </p>
             </div>
           </div>
 
-          {/* Actions & Layer Counts */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
-            <div className="space-y-1">
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Queue & Background Processing
-              </h3>
+          {/* Queue */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2C3340] bg-[#1D222B] p-4">
+            <div className="space-y-0.5">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Queue</h3>
               <p className="text-xs text-[#8F9BAD] tabular-nums">
-                Local processed: {diagnostics?.queueProcessedLocal ?? 0} · Queued for optional AI batch:{' '}
-                {diagnostics?.queuePending ?? 0} · AI processed: {diagnostics?.queueProcessedAi ?? 0}
+                Local: {diagnostics?.queueProcessedLocal ?? 0} · Pending:{' '}
+                {diagnostics?.queuePending ?? 0} · AI: {diagnostics?.queueProcessedAi ?? 0}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleConsolidate(false)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#252B37] disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'consolidate' ? 'animate-spin' : ''}`} />
-                <span>Run Local Consolidation</span>
+                <span>Consolidate</span>
               </button>
 
               <button
                 type="button"
                 disabled={busyAction !== null || (diagnostics?.queuePending ?? 0) === 0}
                 onClick={() => void handleConsolidate(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>Process AI Batch Queue ({diagnostics?.queuePending ?? 0})</span>
+                <span>AI Batch ({diagnostics?.queuePending ?? 0})</span>
               </button>
             </div>
           </div>
 
-          {/* Live Retrieval Context Tester */}
-          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-4">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Live Retrieval & Token Budget Tester
-              </h3>
-              <p className="mt-0.5 text-xs text-[#8F9BAD]">
-                Preview exact FTS5 retrieval and compact prompt injection without calling any AI API.
-              </p>
-            </div>
+          {/* Retrieval Test */}
+          <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-3">
+            <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Retrieval Test</h3>
 
-            <form onSubmit={handleTestRetrieval} className="flex flex-wrap gap-2.5">
+            <form onSubmit={handleTestRetrieval} className="flex flex-wrap gap-2">
               <input
                 type="text"
                 value={testQuery}
                 onChange={(e) => setTestQuery(e.target.value)}
-                placeholder='Try "hi" (0 tokens) vs "what is my project?"'
-                className="flex-1 min-w-[220px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                placeholder="Query..."
+                className="flex-1 min-w-[200px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-1.5 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={busyAction === 'test_retrieval'}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
               >
                 <Play className="h-3.5 w-3.5" />
-                <span>Test Retrieval</span>
+                <span>Test</span>
               </button>
             </form>
 
             {testResult && (
-              <div className="space-y-2 rounded-lg border border-[#2C3340] bg-[#111318] p-4">
+              <div className="space-y-2 rounded-lg border border-[#2C3340] bg-[#111318] p-3">
                 <div className="flex flex-wrap items-center gap-3 text-xs text-[#8F9BAD] tabular-nums">
-                  <span className="text-[#5BA2FF]">Mode: {testResult.queryType}</span>
+                  <span className="text-[#5BA2FF]">{testResult.queryType}</span>
                   <span>·</span>
                   <span>
-                    Estimated: {testResult.estimatedTokens} / {testResult.budgetTokens} tokens
+                    {testResult.estimatedTokens}/{testResult.budgetTokens} tok
                   </span>
                   <span>·</span>
-                  <span>Selected: {testResult.selectedMemories.length}</span>
+                  <span>{testResult.selectedMemories.length} items</span>
                   <span>·</span>
-                  <span>Cache: {testResult.cacheHit ? 'HIT' : 'MISS'}</span>
+                  <span>{testResult.cacheHit ? 'HIT' : 'MISS'}</span>
                 </div>
                 <pre className="whitespace-pre-wrap text-xs text-[#E8F0FF] font-mono leading-relaxed">
-                  {testResult.contextText || '(0 tokens injected — skipped unnecessary memory retrieval)'}
+                  {testResult.contextText || '(0 tokens — skipped)'}
                 </pre>
               </div>
             )}
           </div>
 
-          {/* Operation Breakdown */}
+          {/* Operations */}
           {diagnostics && diagnostics.byOperation.length > 0 && (
-            <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5 space-y-3">
-              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
-                Memory Operations Breakdown
-              </h3>
+            <div className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 space-y-2.5">
+              <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">Operations</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#2C3340] text-[#8F9BAD]">
                       <th className="py-2 pr-4 font-medium">Operation</th>
                       <th className="py-2 pr-4 font-medium">Count</th>
-                      <th className="py-2 pr-4 font-medium">Measured Provider Tokens</th>
-                      <th className="py-2 font-medium">Est. Context Tokens</th>
+                      <th className="py-2 pr-4 font-medium">AI Tokens</th>
+                      <th className="py-2 font-medium">Est. Context</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#2C3340]">

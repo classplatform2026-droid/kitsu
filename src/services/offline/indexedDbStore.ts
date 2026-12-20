@@ -22,7 +22,13 @@ export interface CachedWorkspaceSnapshot {
 
 export interface OfflineMutation {
   id?: number;
-  type: 'settings' | 'characterPrefs';
+  type:
+    | 'settings'
+    | 'characterPrefs'
+    | 'memoryCreate'
+    | 'memoryUpdate'
+    | 'memoryDelete'
+    | 'memoryPermission';
   payload: Record<string, unknown>;
   createdAt: string;
 }
