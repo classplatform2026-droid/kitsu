@@ -1,6 +1,7 @@
-import { KeyRound, Settings } from 'lucide-react';
+import { KeyRound, Settings, Shield } from 'lucide-react';
 import { useKitsu } from '../../store/KitsuContext';
 import { ProvidersPage } from '../Providers/ProvidersPage';
+import { PermissionsPage } from './PermissionsPage';
 import { SettingsPage } from './SettingsPage';
 
 export function SettingsHubPage() {
@@ -12,10 +13,10 @@ export function SettingsHubPage() {
 
   return (
     <div className="mx-auto flex max-w-5xl flex-col gap-5">
-      {/* Unified Settings + API Keys Segmented Header */}
+      {/* Unified Settings + Permissions + API Keys Segmented Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
-          className="inline-flex items-center gap-1 rounded-xl border border-[#2C3340] bg-[#161A22] p-1"
+          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[#2C3340] bg-[#161A22] p-1"
           role="tablist"
           aria-label="Settings sections"
         >
@@ -32,6 +33,21 @@ export function SettingsHubPage() {
           >
             <Settings className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
             <span>General &amp; Backup</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={settingsTab === 'permissions'}
+            onClick={() => setSettingsTab('permissions')}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              settingsTab === 'permissions'
+                ? 'bg-[#223552] text-[#E8F0FF]'
+                : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5 text-[#5BA2FF] shrink-0" />
+            <span>Permissions</span>
           </button>
 
           <button
@@ -60,7 +76,13 @@ export function SettingsHubPage() {
         </div>
       </div>
 
-      {settingsTab === 'general' ? <SettingsPage /> : <ProvidersPage />}
+      {settingsTab === 'general' ? (
+        <SettingsPage />
+      ) : settingsTab === 'permissions' ? (
+        <PermissionsPage />
+      ) : (
+        <ProvidersPage />
+      )}
     </div>
   );
 }

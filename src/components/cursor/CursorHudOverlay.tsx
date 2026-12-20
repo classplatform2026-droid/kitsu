@@ -129,6 +129,7 @@ export function CursorHudOverlay({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: textToType,
+          confirmed: true,
           targetHwnd: inspection?.hwnd || undefined,
           targetPid: inspection?.pid || undefined,
           targetWindowTitle:
@@ -156,6 +157,8 @@ export function CursorHudOverlay({
       } else {
         setNotice(data.errorBangla || 'টাইপ করা যায়নি।');
       }
+    } catch {
+      setNotice('নেটওয়ার্ক বা সার্ভার এররের কারণে টাইপ করা যায়নি।');
     } finally {
       setBusy(false);
     }
@@ -163,12 +166,21 @@ export function CursorHudOverlay({
 
   const undoNow = async () => {
     if (!lastUndo) return;
-    await fetch('/api/pc/cursor/undo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ undoId: lastUndo.id }),
-    });
-    setLastUndo(null);
+    try {
+      const res = await fetch('/api/pc/cursor/undo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ undoId: lastUndo.id }),
+      });
+      if (res.ok) {
+        setLastUndo(null);
+        setNotice('শেষ লেখা আনডু করা হয়েছে।');
+      } else {
+        setNotice('আনডু করা যায়নি।');
+      }
+    } catch {
+      setNotice('আনডু অনুরোধ ব্যর্থ হয়েছে।');
+    }
   };
 
   const targetTitleLabel = inspection?.windowTitle || prefill?.targetWindowTitle || '';

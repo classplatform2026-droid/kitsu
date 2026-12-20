@@ -39,6 +39,17 @@ export function registerCursorRoutes(app: Express): void {
       res.status(403).json({
         ok: false,
         error: 'Windows PC Control is currently disabled in Settings.',
+        errorBangla: 'Windows PC Control বন্ধ আছে। Settings → Permissions থেকে চালু করো।',
+      });
+      return false;
+    }
+    const cursorMode = settings.pc_control?.permissions?.cursorTyping ?? 'allow';
+    if (cursorMode === 'deny') {
+      res.status(403).json({
+        ok: false,
+        error: 'Global Cursor Typing is denied in Settings → Permissions.',
+        errorBangla:
+          'Global Cursor Bar টাইপিংয়ের অনুমতি বন্ধ (Deny) করা আছে। Settings → Permissions থেকে চালু করো।',
       });
       return false;
     }
@@ -165,6 +176,18 @@ export function registerCursorRoutes(app: Express): void {
     if (!ensurePcEnabled(res)) return;
     try {
       const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const cursorMode = getSettings().pc_control?.permissions?.cursorTyping ?? 'allow';
+      if (cursorMode === 'ask' && body.confirmed !== true) {
+        res.status(403).json({
+          ok: false,
+          requiresPermission: true,
+          permissionMode: 'ask',
+          error: 'Cursor typing requires confirmation (Settings → Permissions).',
+          errorBangla:
+            'কার্সারে টাইপ করার আগে অনুমতি লাগবে। Cursor Bar প্রিভিউ দেখে আবার Insert চাপো।',
+        });
+        return;
+      }
       const prefs = getCursorTypingPrefs();
       const text = typeof body.text === 'string' ? body.text.slice(0, 3000) : '';
       const rawInjection =

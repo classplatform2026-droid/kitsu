@@ -492,7 +492,13 @@ export function PcControlPage() {
     async (opt: PcRecoveryOption) => {
       if (opt.kind === 'navigate' && opt.navigatePage) {
         if (opt.navigatePage === 'settings') {
-          setSettingsTab(opt.navigateTab === 'api' ? 'api' : 'general');
+          setSettingsTab(
+            opt.navigateTab === 'api'
+              ? 'api'
+              : opt.navigateTab === 'permissions'
+                ? 'permissions'
+                : 'general'
+          );
           setPage('settings');
           return;
         }
@@ -800,11 +806,14 @@ export function PcControlPage() {
               onClick={() =>
                 void updateAppSettings({
                   pc_control: {
-                    enabled: settings.pc_control?.enabled ?? true,
+                    ...(settings.pc_control || {
+                      enabled: true,
+                      wakeWordEnabled: false,
+                      wakeWord: 'kitsu',
+                      allowScreenVisionUpload: false,
+                      logRetentionDays: 30,
+                    }),
                     wakeWordEnabled: !wakeWordEnabled,
-                    wakeWord: settings.pc_control?.wakeWord || 'kitsu',
-                    allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
-                    logRetentionDays: settings.pc_control?.logRetentionDays ?? 30,
                   },
                 })
               }

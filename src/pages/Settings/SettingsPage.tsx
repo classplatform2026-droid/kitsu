@@ -58,34 +58,56 @@ export function SettingsPage() {
   }, [statusMsg]);
 
   const handleSavePrompt = async () => {
-    await updateAppSettings({ system_prompt: systemPrompt });
-    setStatusMsg('System prompt saved.');
-    setErrorMsg(null);
+    try {
+      await updateAppSettings({ system_prompt: systemPrompt });
+      setStatusMsg('System prompt saved.');
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save system prompt.');
+    }
   };
 
   const handleAddFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newFolder.trim();
     if (!cleaned) return;
-    if (!settings.approved_folders.includes(cleaned)) {
-      await updateAppSettings({
-        approved_folders: [...settings.approved_folders, cleaned],
-      });
+    setErrorMsg(null);
+    try {
+      if (!settings.approved_folders.includes(cleaned)) {
+        await updateAppSettings({
+          approved_folders: [...settings.approved_folders, cleaned],
+        });
+        setStatusMsg(`Folder approved: ${cleaned}`);
+      } else {
+        setStatusMsg('Folder is already approved.');
+      }
+      setNewFolder('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to approve folder.');
     }
-    setNewFolder('');
   };
 
   const handleRemoveFolder = async (folder: string) => {
-    await updateAppSettings({
-      approved_folders: settings.approved_folders.filter((f) => f !== folder),
-    });
+    setErrorMsg(null);
+    try {
+      await updateAppSettings({
+        approved_folders: settings.approved_folders.filter((f) => f !== folder),
+      });
+      setStatusMsg('Folder removed.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove folder.');
+    }
   };
 
   const handleCreateBackup = async () => {
     setErrorMsg(null);
-    const res = await api.createBackup('manual');
-    setStatusMsg(`Backup created: ${res.backup.filename}`);
-    await loadBackups();
+    try {
+      const res = await api.createBackup('manual');
+      setStatusMsg(`Backup created: ${res.backup.filename}`);
+      await loadBackups();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Backup creation failed.');
+    }
   };
 
   const handleConfirmRestoreFile = async () => {
@@ -196,17 +218,24 @@ export function SettingsPage() {
             type="button"
             onClick={() => {
               void (async () => {
-                const bundle: PortableSyncBundle = await exportPortableBundle();
-                const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-                  type: 'application/json',
-                });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `kitsu-sync-bundle-${new Date().toISOString().slice(0, 10)}.json`;
-                a.click();
-                URL.revokeObjectURL(url);
-                setStatusMsg('Portable JSON sync bundle exported (API keys excluded).');
+                setErrorMsg(null);
+                try {
+                  const bundle: PortableSyncBundle = await exportPortableBundle();
+                  const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+                    type: 'application/json',
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `kitsu-sync-bundle-${new Date().toISOString().slice(0, 10)}.json`;
+                  document.body.appendChild(a);
+                  a.click();
+                  document.body.removeChild(a);
+                  URL.revokeObjectURL(url);
+                  setStatusMsg('Portable JSON sync bundle exported (API keys excluded).');
+                } catch (err) {
+                  setErrorMsg(err instanceof Error ? err.message : 'Export failed.');
+                }
               })();
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] cursor-pointer whitespace-nowrap shrink-0"
@@ -460,11 +489,14 @@ export function SettingsPage() {
             onClick={() =>
               void updateAppSettings({
                 pc_control: {
+                  ...(settings.pc_control || {
+                    enabled: true,
+                    wakeWordEnabled: false,
+                    wakeWord: 'kitsu',
+                    allowScreenVisionUpload: false,
+                    logRetentionDays: 30,
+                  }),
                   enabled: !(settings.pc_control?.enabled ?? true),
-                  wakeWordEnabled: settings.pc_control?.wakeWordEnabled ?? false,
-                  wakeWord: settings.pc_control?.wakeWord || 'kitsu',
-                  allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
-                  logRetentionDays: settings.pc_control?.logRetentionDays ?? 30,
                 },
               })
             }
@@ -492,10 +524,13 @@ export function SettingsPage() {
               onChange={(e) =>
                 void updateAppSettings({
                   pc_control: {
-                    enabled: settings.pc_control?.enabled ?? true,
-                    wakeWordEnabled: settings.pc_control?.wakeWordEnabled ?? false,
-                    wakeWord: settings.pc_control?.wakeWord || 'kitsu',
-                    allowScreenVisionUpload: settings.pc_control?.allowScreenVisionUpload ?? false,
+                    ...(settings.pc_control || {
+                      enabled: true,
+                      wakeWordEnabled: false,
+                      wakeWord: 'kitsu',
+                      allowScreenVisionUpload: false,
+                      logRetentionDays: 30,
+                    }),
                     logRetentionDays: Number(e.target.value) || 30,
                   },
                 })

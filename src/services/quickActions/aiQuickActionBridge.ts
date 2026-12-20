@@ -278,7 +278,7 @@ export function buildQuickActionsPromptInstructions(): string {
      - {"type":"tab_switch","toolTab":"tasks|timer|stopwatch|notes|pc"}
      - {"type":"pc_tab_open"}
   6) Full App Page & System Automation:
-     - {"type":"app_navigate","targetPage":"dashboard|chats|tools|mcp|memory|character|settings","targetSubTab":"optional: chat|history|agent|doc_brain|games|pc_control|mobile_remote|vault|todo|schedules|look|voice|general|api|tasks|timer|stopwatch|notes"}
+     - {"type":"app_navigate","targetPage":"dashboard|chats|tools|mcp|memory|character|settings","targetSubTab":"optional: chat|history|agent|doc_brain|games|pc_control|mobile_remote|vault|todo|schedules|look|voice|general|permissions|api|tasks|timer|stopwatch|notes"}
      - {"type":"app_system","systemAction":"chat_new|cursor_hud_open|cursor_hud_close|phone_mic_open|phone_mic_close|floating_show|floating_hide|floating_toggle|screen_help_run|voice_stop|voice_mute|voice_unmute|live_voice_start|live_voice_end|confirm_approve|confirm_cancel|workspace_refresh|app_status"}
      - {"type":"app_setting","settingKey":"memory_enabled|auto_failover|smart_clipboard_enabled|screen_hotkey_enabled|vault_auto_scan_enabled|pc_control.enabled|voice.autoSpeakReplies|voice.ttsEnabled|language","settingValue":true}
      - {"type":"character_pref","settingKey":"audio_vibe_sync_enabled|window_sitting_enabled|cursor_play_enabled|floating_size","settingValue":1}

@@ -145,6 +145,14 @@ export function GlobalVoiceCommandButton() {
       return;
     }
 
+    if (settings.voice.sttEnabled === false) {
+      showTempHeard(
+        null,
+        'Voice Input (STT) বন্ধ আছে — Settings → Permissions থেকে চালু করো।'
+      );
+      return;
+    }
+
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       // Graceful fallback: start Kitsu Live Voice session instead

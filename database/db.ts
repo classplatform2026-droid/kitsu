@@ -4,6 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import { DEFAULT_SYSTEM_PROMPT, migrations } from './migrations/index.ts';
+import {
+  createDefaultPcPermissions,
+  mergePcControlPermissions,
+  normalizePcPermissions,
+} from '../src/services/pcControl/permissionPolicy.ts';
 import type {
   AIProviderConfig,
   AppSettings,
@@ -1586,14 +1591,18 @@ export function getSettings(): AppSettings {
       ...parseJson(map.get('voice'), {}),
     },
     approved_folders: parseJson(map.get('approved_folders'), []),
-    pc_control: {
-      enabled: true,
-      wakeWordEnabled: false,
-      wakeWord: 'kitsu',
-      allowScreenVisionUpload: false,
-      logRetentionDays: 30,
-      ...parseJson<Partial<PcControlSettings>>(map.get('pc_control'), {}),
-    },
+    pc_control: (() => {
+      const parsed = parseJson<Partial<PcControlSettings>>(map.get('pc_control'), {});
+      return {
+        enabled: true,
+        wakeWordEnabled: false,
+        wakeWord: 'kitsu',
+        allowScreenVisionUpload: false,
+        logRetentionDays: 30,
+        ...parsed,
+        permissions: normalizePcPermissions(parsed.permissions),
+      };
+    })(),
   };
 }
 
@@ -1656,6 +1665,7 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
       wakeWord: 'kitsu',
       allowScreenVisionUpload: false,
       logRetentionDays: 30,
+      permissions: createDefaultPcPermissions(),
     };
     const merged: PcControlSettings = {
       ...current,
@@ -1664,6 +1674,9 @@ export function updateSettings(updates: Partial<AppSettings>): AppSettings {
         365,
         Math.max(1, Math.round(updates.pc_control.logRetentionDays ?? current.logRetentionDays))
       ),
+      permissions: updates.pc_control.permissions
+        ? mergePcControlPermissions(current.permissions, updates.pc_control.permissions)
+        : normalizePcPermissions(current.permissions),
     };
     upsert.run('pc_control', JSON.stringify(merged), now);
   }

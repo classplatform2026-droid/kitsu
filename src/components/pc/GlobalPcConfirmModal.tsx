@@ -20,6 +20,8 @@ export function GlobalPcConfirmModal({
     isConfirmingPcAction,
     resolvePendingPcConfirmation,
     dismissPendingPcConfirmation,
+    setPage,
+    setSettingsTab,
   } = useKitsu();
 
   const [copied, setCopied] = useState(false);
@@ -182,6 +184,19 @@ export function GlobalPcConfirmModal({
           >
             <Keyboard className="h-3 w-3 text-[#5BA2FF]" />
             <span>Open Cursor Bar</span>
+          </button>
+        ) : variant === 'modal' ? (
+          <button
+            type="button"
+            disabled={isConfirmingPcAction}
+            onClick={() => {
+              dismissPendingPcConfirmation();
+              setSettingsTab('permissions');
+              setPage('settings');
+            }}
+            className="text-[10px] text-[#5BA2FF] hover:underline cursor-pointer"
+          >
+            Settings → Permissions
           </button>
         ) : (
           <span className="text-[10px] text-[#8F9BAD]">নিরাপত্তার জন্য যাচাই করা হচ্ছে</span>

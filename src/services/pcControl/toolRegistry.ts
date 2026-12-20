@@ -4,6 +4,7 @@ import {
   updatePcAction,
 } from '../../../database/db.ts';
 import type { PcControlCommandResponse, PcToolSummary } from '../../types/kitsu.ts';
+import { resolvePcToolPermission } from './permissionPolicy.ts';
 import {
   closeApplicationGracefully,
   controlAppWindow,
@@ -2040,8 +2041,41 @@ export async function runPcToolWithSecurity(params: {
 
   let effectiveParams = { ...validation.normalized };
 
-  // Enforce permission levels: MEDIUM and HIGH require explicit confirmation unless already confirmed
-  if ((tool.riskLevel === 'medium' || tool.riskLevel === 'high') && !params.skipConfirmation) {
+  const permissionPolicy = resolvePcToolPermission(
+    tool.name,
+    tool.riskLevel,
+    settings.pc_control?.permissions
+  );
+
+  // Enforce explicit DENY policy from Settings → Permissions
+  if (permissionPolicy.mode === 'deny') {
+    const msg = `"${tool.name}" কাজের অনুমতি বর্তমানে বন্ধ (Deny) করা আছে। সেটিংস → Permissions ট্যাব থেকে যখন ইচ্ছা চালু করতে পারবে।`;
+    recordPcAction({
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      parameters: effectiveParams,
+      status: 'aborted',
+      confirmationState: 'denied',
+      bengaliResponse: msg,
+      errorMessage: 'Blocked by Permissions policy (deny)',
+      source: params.source,
+    });
+    return {
+      ok: false,
+      status: 'aborted',
+      toolName: tool.name,
+      intent: tool.intent,
+      riskLevel: tool.riskLevel,
+      emotion: 'caring',
+      bengaliResponse: msg,
+      error: 'Permission denied in Settings → Permissions',
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  // Enforce ASK policy from Settings → Permissions (default: medium/high risk require confirmation)
+  if (permissionPolicy.mode === 'ask' && !params.skipConfirmation) {
     let promptBangla =
       tool.confirmPromptBangla?.(effectiveParams) ??
       'এই কাজটা করার আগে তোমার অনুমতি লাগবে। করবো কি?';

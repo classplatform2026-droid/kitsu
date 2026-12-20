@@ -359,7 +359,7 @@ export function classifyPcToolError(input: {
             description: 'PC Control চালু করতে সেটিংসে যাও।',
             kind: 'navigate',
             navigatePage: 'settings',
-            navigateTab: 'general',
+            navigateTab: 'permissions',
           },
         ],
       };
@@ -477,7 +477,7 @@ export function classifyPcToolError(input: {
                   description: 'Settings-এ গিয়ে ফোল্ডারটি অনুমোদন করো।',
                   kind: 'navigate',
                   navigatePage: 'settings',
-                  navigateTab: 'general',
+                  navigateTab: 'permissions',
                 },
                 {
                   id: 'open_downloads',

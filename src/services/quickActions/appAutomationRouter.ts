@@ -677,6 +677,13 @@ export function parseAppAutomationCommand(
     },
     // Settings sub-tabs
     {
+      test: /\b(?:permissions?\s*(?:tab|page|settings?|panel)?|approvals?\s*(?:tab|settings?)|access\s*control)\b|পারমিশন(?:স)?(?:\s*ট্যাব|\s*পেজ|\s*সেটিংস)?|অনুমতি(?:\s*ট্যাব|\s*পেজ|\s*সেটিংস)/i,
+      exact: /^(?:permissions?(?:\s*(?:tab|page|settings?|panel))?|পারমিশন(?:স)?(?:\s*(?:ট্যাব|পেজ|সেটিংস))?|অনুমতি\s*(?:ট্যাব|পেজ|সেটিংস))$/i,
+      targetPage: 'settings',
+      targetSubTab: 'permissions',
+      replyText: 'Settings → Permissions ট্যাব খুলে দিয়েছি!',
+    },
+    {
       test: /\b(?:api\s*keys?|api\s*settings?|ai\s*providers?|providers?\s*tab|gemini\s*key)\b|এপিআই\s*কি|এপিআই\s*সেটিংস|প্রোভাইডার/i,
       exact: /^(?:api\s*keys?|api\s*settings?|providers?|এপিআই\s*কি|এপিআই\s*সেটিংস)$/i,
       targetPage: 'settings',

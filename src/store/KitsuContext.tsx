@@ -22,6 +22,11 @@ import {
 import { RANDOM_GAME_INVITATIONS } from '../services/games/miniGameLogic';
 import { parseVoiceGameCommand } from '../services/games/voiceGameCommandParser';
 import {
+  createDefaultPcPermissions,
+  mergePcControlPermissions,
+  normalizePcPermissions,
+} from '../services/pcControl/permissionPolicy';
+import {
   parseAppAutomationCommand,
   type AppAutomationCommand,
 } from '../services/quickActions/appAutomationRouter';
@@ -839,6 +844,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
   const settingsRef = useRef(settings);
   const characterPrefsRef = useRef(characterPrefs);
   const prefsMutationSeqRef = useRef(0);
+  const settingsMutationSeqRef = useRef(0);
   const emotionRef = useRef(emotion);
   const pageRef = useRef(page);
   const toolsTabRef = useRef(toolsTab);
@@ -1343,7 +1349,46 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
 
   const updateAppSettings = useCallback(
     async (updates: Partial<AppSettings>) => {
-      const optimistic = { ...settings, ...updates };
+      const seq = ++settingsMutationSeqRef.current;
+      const base = settingsRef.current;
+
+      const mergedVoice = updates.voice
+        ? { ...base.voice, ...updates.voice }
+        : base.voice;
+
+      const mergedPcControl = updates.pc_control
+        ? {
+            ...(base.pc_control || {
+              enabled: true,
+              wakeWordEnabled: false,
+              wakeWord: 'kitsu',
+              allowScreenVisionUpload: false,
+              logRetentionDays: 30,
+            }),
+            ...updates.pc_control,
+            permissions: updates.pc_control.permissions
+              ? mergePcControlPermissions(
+                  base.pc_control?.permissions,
+                  updates.pc_control.permissions
+                )
+              : normalizePcPermissions(base.pc_control?.permissions),
+          }
+        : base.pc_control;
+
+      const payload: Partial<AppSettings> = {
+        ...updates,
+        ...(updates.voice ? { voice: mergedVoice } : {}),
+        ...(updates.pc_control ? { pc_control: mergedPcControl } : {}),
+      };
+
+      const optimistic: AppSettings = {
+        ...base,
+        ...payload,
+        voice: mergedVoice,
+        pc_control: mergedPcControl,
+      };
+
+      settingsRef.current = optimistic;
       setSettings(optimistic);
       await cacheWorkspaceSnapshot({ settings: optimistic });
       if (typeof updates.start_with_windows === 'boolean') {
@@ -1364,21 +1409,24 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        await enqueueOfflineMutation('settings', updates as Record<string, unknown>);
+        await enqueueOfflineMutation('settings', payload as Record<string, unknown>);
         await refreshPendingCount();
         return;
       }
 
       try {
-        const res = await api.updateSettings(updates);
-        setSettings(res.settings);
-        await cacheWorkspaceSnapshot({ settings: res.settings });
+        const res = await api.updateSettings(payload);
+        if (seq === settingsMutationSeqRef.current) {
+          settingsRef.current = res.settings;
+          setSettings(res.settings);
+          await cacheWorkspaceSnapshot({ settings: res.settings });
+        }
       } catch {
-        await enqueueOfflineMutation('settings', updates as Record<string, unknown>);
+        await enqueueOfflineMutation('settings', payload as Record<string, unknown>);
         await refreshPendingCount();
       }
     },
-    [settings, refreshPendingCount]
+    [refreshPendingCount]
   );
 
   useEffect(() => {
@@ -2354,7 +2402,7 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
           if (sub === 'look' || sub === 'voice') setCharacterTab(sub);
           setPage('character');
         } else if (cmd.targetPage === 'settings') {
-          if (sub === 'general' || sub === 'api') setSettingsTab(sub);
+          if (sub === 'general' || sub === 'permissions' || sub === 'api') setSettingsTab(sub);
           setPage('settings');
         } else {
           setPage(cmd.targetPage);
@@ -2434,11 +2482,15 @@ export function KitsuProvider({ children }: { children: React.ReactNode }) {
         if (cmd.settingKey === 'pc_control.enabled') {
           void updateAppSettings({
             pc_control: {
+              ...(cur.pc_control || {
+                enabled: true,
+                wakeWordEnabled: false,
+                wakeWord: 'kitsu',
+                allowScreenVisionUpload: false,
+                logRetentionDays: 30,
+                permissions: createDefaultPcPermissions(),
+              }),
               enabled: Boolean(cmd.settingValue),
-              wakeWordEnabled: cur.pc_control?.wakeWordEnabled ?? false,
-              wakeWord: cur.pc_control?.wakeWord ?? 'kitsu',
-              allowScreenVisionUpload: cur.pc_control?.allowScreenVisionUpload ?? false,
-              logRetentionDays: cur.pc_control?.logRetentionDays ?? 30,
             },
           });
         } else if (cmd.settingKey === 'voice.autoSpeakReplies') {

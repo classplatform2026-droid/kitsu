@@ -30,7 +30,7 @@ export type ToolsHubTab =
   | 'vault'
   | 'schedules';
 export type CharacterHubTab = 'look' | 'voice';
-export type SettingsHubTab = 'general' | 'api';
+export type SettingsHubTab = 'general' | 'permissions' | 'api';
 
 export type TaskAiActionStatus = 'none' | 'scheduled' | 'running' | 'completed' | 'failed' | 'pending_confirmation';
 
@@ -510,12 +510,38 @@ export interface VoiceSettingsState {
   recognitionLang: string;
 }
 
+export type PcPermissionMode = 'allow' | 'ask' | 'deny';
+
+export type PcPermissionCategoryId =
+  | 'apps_windows'
+  | 'file_read'
+  | 'file_modify'
+  | 'file_delete'
+  | 'mouse_keyboard'
+  | 'screen_capture'
+  | 'screen_vision_ai'
+  | 'media_download'
+  | 'system_info'
+  | 'system_power';
+
+export interface PcPermissionsConfig {
+  riskDefaults: {
+    low: PcPermissionMode;
+    medium: PcPermissionMode;
+    high: PcPermissionMode;
+  };
+  categories: Record<PcPermissionCategoryId, PcPermissionMode>;
+  toolOverrides: Record<string, PcPermissionMode>;
+  cursorTyping: PcPermissionMode;
+}
+
 export interface PcControlSettings {
   enabled: boolean;
   wakeWordEnabled: boolean;
   wakeWord: string;
   allowScreenVisionUpload: boolean;
   logRetentionDays: number;
+  permissions?: PcPermissionsConfig;
 }
 
 export interface AppSettings {
