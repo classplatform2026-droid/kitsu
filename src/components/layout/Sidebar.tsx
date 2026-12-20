@@ -33,7 +33,7 @@ const NAV_ITEMS: Array<{
   { id: 'dashboard', label: 'Dashboard', subtitle: 'Home & stage', icon: LayoutDashboard },
   { id: 'chats', label: 'Chats', subtitle: 'AI & history', icon: MessageSquare },
   { id: 'tools', label: 'Tools', subtitle: 'AI Agent, PC & tasks', icon: Wrench },
-  { id: 'mcp', label: 'MCP Hub', subtitle: 'Servers & tools', icon: Plug },
+  { id: 'mcp', label: 'Connect', subtitle: 'Apps & devices', icon: Plug },
   { id: 'memory', label: 'Memory', subtitle: 'Knowledge', icon: Brain },
   { id: 'character', label: 'Character', subtitle: 'Look & voice', icon: Sparkles },
   { id: 'settings', label: 'Settings', subtitle: 'API & backup', icon: Settings },

@@ -10,8 +10,8 @@ import { OfflineBanner } from './components/pwa/OfflineBanner';
 import { PhoneMicModal } from './components/voice/PhoneMicModal';
 import { CharacterHubPage } from './pages/Character/CharacterHubPage';
 import { ChatsHubPage } from './pages/Chats/ChatsHubPage';
+import { ConnectPage } from './pages/Connect/ConnectPage';
 import { DashboardPage } from './pages/Dashboard/DashboardPage';
-import { McpHubPage } from './pages/Mcp/McpHubPage';
 import { MemoryPage } from './pages/Memory/MemoryPage';
 import { MobileRemotePage } from './pages/MobileRemote/MobileRemotePage';
 import { PhoneMicPage } from './pages/PhoneMic/PhoneMicPage';
@@ -67,7 +67,7 @@ function MainShell() {
               {page === 'dashboard' && <DashboardPage />}
               {page === 'chats' && <ChatsHubPage />}
               {page === 'tools' && <ToolsHubPage />}
-              {page === 'mcp' && <McpHubPage />}
+              {page === 'mcp' && <ConnectPage />}
               {page === 'memory' && <MemoryPage />}
               {page === 'character' && <CharacterHubPage />}
               {page === 'settings' && <SettingsHubPage />}

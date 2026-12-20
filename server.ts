@@ -179,6 +179,7 @@ import { openSafePathInOS } from './src/services/pcControl/fileController.ts';
 import { buildActiveMcpToolSetForUser } from './src/services/mcp/mcpAiBridge.ts';
 import { shutdownAllMcpClients } from './src/services/mcp/mcpClientEngine.ts';
 import { buildMcpControlContext } from './src/services/mcp/mcpManagementTool.ts';
+import { registerThirdPartyOAuthRoutes } from './src/services/connect/thirdPartyOAuthRoutes.ts';
 import { registerMcpRoutes } from './src/services/mcp/mcpRoutes.ts';
 import { resolveOrCreateMcpUser } from './src/services/mcp/mcpUserSession.ts';
 import {
@@ -2509,6 +2510,7 @@ export async function startServer(options?: {
 
   registerPhoneMicRoutes(app);
   registerMcpRoutes(app);
+  registerThirdPartyOAuthRoutes(app);
   registerScheduleRoutes(app);
   registerAgentRoutes(app);
   registerDocBrainRoutes(app);

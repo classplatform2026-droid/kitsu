@@ -1652,7 +1652,7 @@ export function ChatPage() {
                                     onClick={() => setPage('mcp')}
                                     className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#79B4FF] hover:text-[#A9CEFF] transition-colors"
                                   >
-                                    Open MCP Hub
+                                    Open Connect
                                   </button>
                                 )}
                               </div>

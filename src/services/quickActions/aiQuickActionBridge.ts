@@ -1221,10 +1221,12 @@ export async function executeAiQuickAction(
         'character',
         'settings',
       ]);
-      const targetPage =
-        typeof action.targetPage === 'string' && validPages.has(action.targetPage)
-          ? (action.targetPage as AiQuickActionPayload['targetPage'])
-          : null;
+      const rawTarget =
+        typeof action.targetPage === 'string' ? action.targetPage.trim().toLowerCase() : '';
+      const normalizedTarget = rawTarget === 'connect' ? 'mcp' : rawTarget;
+      const targetPage = validPages.has(normalizedTarget)
+        ? (normalizedTarget as AiQuickActionPayload['targetPage'])
+        : null;
       if (!targetPage) return null;
       const targetSubTab =
         typeof action.targetSubTab === 'string' && action.targetSubTab.trim()

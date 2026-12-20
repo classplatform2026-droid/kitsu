@@ -1048,6 +1048,30 @@ export const api = {
       body: JSON.stringify({ decision }),
     }),
 
+  // Third-Party App OAuth Connectors (GitHub, Notion, Slack, Discord)
+  getThirdPartyOAuthStatus: () =>
+    requestJson<{
+      redirectUri: string;
+      providers: Record<
+        'github' | 'notion' | 'slack' | 'discord',
+        { configured: boolean; connected: boolean; accountLabel: string; connectedAt: string | null }
+      >;
+    }>('/api/connect/oauth/status'),
+
+  getThirdPartyOAuthUrl: (provider: 'github' | 'notion' | 'slack' | 'discord') =>
+    requestJson<{ url: string }>(`/api/connect/oauth/${encodeURIComponent(provider)}/url`),
+
+  getThirdPartyOAuthData: (provider: 'github' | 'notion' | 'slack' | 'discord') =>
+    requestJson<{
+      accountLabel: string;
+      items: Array<{ id: string; title: string; subtitle: string; url?: string }>;
+    }>(`/api/connect/oauth/${encodeURIComponent(provider)}/data`),
+
+  disconnectThirdPartyOAuth: (provider: 'github' | 'notion' | 'slack' | 'discord') =>
+    requestJson<{ ok: boolean }>(`/api/connect/oauth/${encodeURIComponent(provider)}/disconnect`, {
+      method: 'POST',
+    }),
+
   // Smart Scheduled Automations
   listSchedules: () =>
     requestJson<{
