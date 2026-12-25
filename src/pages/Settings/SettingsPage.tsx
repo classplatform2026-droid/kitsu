@@ -1,10 +1,26 @@
 import { useEffect, useState } from 'react';
-import { Download, FolderPlus, RotateCcw, Save, Smartphone, Trash2, Upload } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUpFromLine,
+  ChevronDown,
+  ChevronUp,
+  Database,
+  Download,
+  FolderPlus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { api } from '../../services/apiClient';
 import { exportPortableBundle, type PortableSyncBundle } from '../../services/offline/indexedDbStore';
 import { useKitsu } from '../../store/KitsuContext';
-import type { BackupEntry } from '../../types/kitsu';
+import type { BackupEntry, MongoDatabaseStatus, MongoSyncDirection } from '../../types/kitsu';
 
 export function SettingsPage() {
   const {
@@ -36,6 +52,11 @@ export function SettingsPage() {
   const [pendingRestoreFilename, setPendingRestoreFilename] = useState<string | null>(null);
   const [pendingUploadBase64, setPendingUploadBase64] = useState<string | null>(null);
   const [pendingUploadName, setPendingUploadName] = useState<string>('');
+  const [mongoStatus, setMongoStatus] = useState<MongoDatabaseStatus | null>(null);
+  const [mongoLoading, setMongoLoading] = useState(false);
+  const [mongoAction, setMongoAction] = useState<'test' | MongoSyncDirection | 'toggle' | null>(null);
+  const [mongoNotice, setMongoNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [showMongoCollections, setShowMongoCollections] = useState(false);
 
   useEffect(() => {
     setSystemPrompt(settings.system_prompt);
@@ -47,8 +68,24 @@ export function SettingsPage() {
     setBackupDir(res.dataDir);
   };
 
+  const loadMongoStatus = async () => {
+    setMongoLoading(true);
+    try {
+      const res = await api.getMongoStatus();
+      setMongoStatus(res.status);
+    } catch (err) {
+      setMongoNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to load MongoDB status.',
+      });
+    } finally {
+      setMongoLoading(false);
+    }
+  };
+
   useEffect(() => {
     void loadBackups();
+    void loadMongoStatus();
   }, []);
 
   useEffect(() => {
@@ -149,6 +186,75 @@ export function SettingsPage() {
       await loadBackups();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Uploaded backup validation failed.');
+    }
+  };
+
+  const handleTestMongo = async () => {
+    setMongoAction('test');
+    setMongoNotice(null);
+    try {
+      const res = await api.testMongoConnection();
+      setMongoStatus(res.status);
+      setMongoNotice({ kind: res.ok ? 'ok' : 'error', text: res.message });
+    } catch (err) {
+      setMongoNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'MongoDB connection test failed.',
+      });
+      await loadMongoStatus();
+    } finally {
+      setMongoAction(null);
+    }
+  };
+
+  const handleSyncMongo = async (direction: MongoSyncDirection) => {
+    setMongoAction(direction);
+    setMongoNotice(null);
+    try {
+      const res = await api.syncMongo(direction);
+      setMongoStatus(res.status);
+      const summary = `Sync (${direction}) finished in ${res.result.durationMs}ms — pushed ${res.result.pushedTotal}, pulled ${res.result.pulledTotal}.`;
+      setMongoNotice({
+        kind: res.result.ok ? 'ok' : 'error',
+        text: res.result.error ? `${summary} ${res.result.error}` : summary,
+      });
+      if (res.result.pulledTotal > 0) {
+        await refreshAll();
+      }
+    } catch (err) {
+      setMongoNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'MongoDB sync failed.',
+      });
+      await loadMongoStatus();
+    } finally {
+      setMongoAction(null);
+    }
+  };
+
+  const handleToggleMongoAutoSync = async () => {
+    if (!mongoStatus) return;
+    setMongoAction('toggle');
+    setMongoNotice(null);
+    try {
+      const next = !mongoStatus.autoSyncEnabled;
+      const res = await api.setMongoAutoSync(next);
+      setMongoStatus((prev) =>
+        prev ? { ...prev, autoSyncEnabled: res.autoSyncEnabled } : res.status
+      );
+      setMongoNotice({
+        kind: 'ok',
+        text: res.autoSyncEnabled
+          ? 'Auto-sync enabled: local changes will mirror to MongoDB automatically.'
+          : 'Auto-sync paused: use manual Push/Pull/Sync whenever you want.',
+      });
+    } catch (err) {
+      setMongoNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to update auto-sync setting.',
+      });
+    } finally {
+      setMongoAction(null);
     }
   };
 
@@ -562,7 +668,7 @@ export function SettingsPage() {
             value={newFolder}
             onChange={(e) => setNewFolder(e.target.value)}
             placeholder="e.g., C:\\Users\\Name\\Documents or ./docs"
-            className="flex-1 min-w-[200px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs font-mono text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+            className="w-full sm:w-auto sm:min-w-[200px] sm:flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs font-mono text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
           />
           <button
             type="submit"
@@ -590,6 +696,238 @@ export function SettingsPage() {
             ))}
           </ul>
         )}
+      </section>
+
+      {/* Dual Database: Local SQLite + MongoDB Sync */}
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2C3340] pb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#161A22] text-[#42C98A]">
+              <Database className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-base font-semibold text-[#E8F0FF]">
+                  MongoDB Cloud Sync (Dual DB)
+                </h2>
+                <span
+                  className={
+                    mongoStatus?.connected
+                      ? 'rounded-md border border-[#42C98A]/40 bg-[#42C98A]/10 px-2 py-0.5 text-[11px] font-medium text-[#42C98A]'
+                      : mongoStatus?.configured
+                        ? 'rounded-md border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-2 py-0.5 text-[11px] font-medium text-[#F5B74F]'
+                        : 'rounded-md border border-[#2C3340] bg-[#161A22] px-2 py-0.5 text-[11px] font-medium text-[#8F9BAD]'
+                  }
+                >
+                  {mongoStatus?.connected
+                    ? 'Connected'
+                    : mongoStatus?.configured
+                      ? 'Offline'
+                      : 'Not Configured'}
+                </span>
+              </div>
+              <p className="text-xs text-[#8F9BAD]">
+                Keep local SQLite as the fast primary DB and mirror chats, memories, tasks, notes, schedules, and Doc Brain to MongoDB.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!mongoStatus || mongoAction !== null}
+              onClick={() => void handleToggleMongoAutoSync()}
+              className="flex items-center gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-1.5 text-xs hover:border-[#368BFF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <span className="text-[#8F9BAD]">Auto-Sync</span>
+              <span
+                className={
+                  mongoStatus?.autoSyncEnabled ? 'font-semibold text-[#42C98A]' : 'text-[#8F9BAD]'
+                }
+              >
+                {mongoStatus?.autoSyncEnabled ? 'On' : 'Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={mongoLoading || mongoAction !== null}
+              onClick={() => void loadMongoStatus()}
+              className="inline-flex items-center justify-center rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-[#8F9BAD] hover:border-[#368BFF] hover:text-[#E8F0FF] disabled:opacity-50 cursor-pointer"
+              aria-label="Refresh MongoDB status"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${mongoLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1 min-w-0">
+            <div className="text-[#8F9BAD]">Cluster Host</div>
+            <div
+              className="font-mono text-[#E8F0FF] truncate"
+              title={mongoStatus?.hostLabel || 'Not configured'}
+            >
+              {mongoStatus?.hostLabel || 'Env not set'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1 min-w-0">
+            <div className="text-[#8F9BAD]">MongoDB Database</div>
+            <div className="font-mono text-[#E8F0FF] truncate">
+              {mongoStatus?.dbName || 'kitsu_assistant'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1">
+            <div className="text-[#8F9BAD]">Records (SQLite / Mongo)</div>
+            <div className="font-mono text-[#E8F0FF] tabular-nums">
+              {mongoStatus
+                ? `${mongoStatus.totalLocalDocs} / ${mongoStatus.totalMongoDocs === null ? '—' : mongoStatus.totalMongoDocs}`
+                : '—'}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#2C3340] bg-[#161A22] p-3 space-y-1">
+            <div className="text-[#8F9BAD]">Last Sync / Latency</div>
+            <div className="text-[#E8F0FF] truncate tabular-nums">
+              {mongoStatus?.lastSyncedAt
+                ? `${new Date(mongoStatus.lastSyncedAt).toLocaleTimeString()}${mongoStatus.latencyMs !== null ? ` · ${mongoStatus.latencyMs}ms` : ''}`
+                : mongoStatus?.latencyMs !== null && mongoStatus?.latencyMs !== undefined
+                  ? `Never · ${mongoStatus.latencyMs}ms`
+                  : 'Never synced'}
+            </div>
+          </div>
+        </div>
+
+        {mongoNotice && (
+          <div
+            className={
+              mongoNotice.kind === 'ok'
+                ? 'rounded-lg border border-[#42C98A]/40 bg-[#42C98A]/10 px-3 py-2 text-xs text-[#42C98A]'
+                : 'rounded-lg border border-[#F06D78]/40 bg-[#F06D78]/10 px-3 py-2 text-xs text-[#F06D78]'
+            }
+          >
+            {mongoNotice.text}
+          </div>
+        )}
+
+        {!mongoNotice && mongoStatus?.lastError && (
+          <div className="rounded-lg border border-[#F5B74F]/40 bg-[#F5B74F]/10 px-3 py-2 text-xs text-[#F5B74F]">
+            {mongoStatus.lastError}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={mongoAction !== null}
+            onClick={() => void handleTestMongo()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-[#5BA2FF] ${mongoAction === 'test' ? 'animate-spin' : ''}`} />
+            <span>{mongoAction === 'test' ? 'Testing...' : 'Test Connection'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!mongoStatus?.configured || mongoAction !== null}
+            onClick={() => void handleSyncMongo('push')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <ArrowUpFromLine className="h-3.5 w-3.5 text-[#42C98A]" />
+            <span>{mongoAction === 'push' ? 'Pushing...' : 'Push → MongoDB'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!mongoStatus?.configured || mongoAction !== null}
+            onClick={() => void handleSyncMongo('pull')}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#2C3340] bg-[#161A22] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:border-[#368BFF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <ArrowDownToLine className="h-3.5 w-3.5 text-[#F5B74F]" />
+            <span>{mongoAction === 'pull' ? 'Pulling...' : 'Pull ← MongoDB'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!mongoStatus?.configured || mongoAction !== null}
+            onClick={() => void handleSyncMongo('both')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+            <span>{mongoAction === 'both' ? 'Syncing...' : 'Two-Way Sync'}</span>
+          </button>
+
+          {mongoStatus && mongoStatus.collections.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowMongoCollections((prev) => !prev)}
+              className="ml-auto inline-flex items-center gap-1 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-xs text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer whitespace-nowrap"
+            >
+              <span>Collections ({mongoStatus.collections.length})</span>
+              {showMongoCollections ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {showMongoCollections && mongoStatus && (
+          <div className="overflow-x-auto rounded-lg border border-[#2C3340] bg-[#161A22]">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#2C3340] text-[#8F9BAD]">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Collection</th>
+                  <th className="px-3 py-2 font-medium text-right">Local SQLite</th>
+                  <th className="px-3 py-2 font-medium text-right">MongoDB</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#2C3340]">
+                {mongoStatus.collections.map((c) => (
+                  <tr key={c.table}>
+                    <td className="px-3 py-2">
+                      <div className="text-[#E8F0FF]">{c.label}</div>
+                      <div className="font-mono text-[11px] text-[#8F9BAD]">{c.collection}</div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-[#E8F0FF] tabular-nums">
+                      {c.localCount}
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-[#8F9BAD] tabular-nums">
+                      {c.mongoCount === null ? '—' : c.mongoCount}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <div className="flex items-start gap-2 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2.5 text-[11px] text-[#8F9BAD]">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-[#42C98A] mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              Configure <span className="font-mono text-[#E8F0FF]">MONGODB_URI</span> (and optional{' '}
+              <span className="font-mono text-[#E8F0FF]">MONGODB_DB_NAME</span>) on the server via{' '}
+              <span className="font-mono text-[#E8F0FF]">.env</span> or environment secrets, then click{' '}
+              <strong className="text-[#E8F0FF]">Test Connection</strong>. Credentials are never exposed to the browser.
+            </div>
+            <div>
+              Local-only security tables excluded from MongoDB sync:{' '}
+              <span className="font-mono text-[#E8F0FF]">
+                {(mongoStatus?.excludedLocalOnlyTables || [
+                  'ai_providers',
+                  'mcp_credentials',
+                  'mcp_oauth_states',
+                  'mcp_user_sessions',
+                ]).join(', ')}
+              </span>
+              .
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Backup and Restore */}
@@ -743,7 +1081,7 @@ export function SettingsPage() {
             Kitsu Desktop Assistant v1.0.0 — Local-first AI desktop companion for Windows 10 &amp; 11 with SVG fox character, SQLite persistence, and multi-provider AI integration.
           </p>
           <div className="pt-2 text-xs text-[#8F9BAD] space-y-1">
-            <div>Database: SQLite (WAL)</div>
+            <div>Database: SQLite (WAL) + MongoDB (optional sync)</div>
             <div>Renderer: React 19 + TypeScript</div>
             <div>Desktop Shell: Electron + Preload IPC</div>
           </div>

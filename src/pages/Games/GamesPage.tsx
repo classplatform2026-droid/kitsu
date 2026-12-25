@@ -1763,7 +1763,7 @@ export function GamesPage() {
             </div>
 
             {/* Summary KPI Grid */}
-            <div className="grid grid-cols-4 gap-2 rounded-lg border border-[#343B48] bg-[#191D25] p-2.5 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-[#343B48] bg-[#191D25] p-2.5 text-center">
               <div>
                 <div className="text-[11px] text-[#929DAD]">Played</div>
                 <div className="font-mono text-sm font-semibold text-[#E8F0FF] tabular-nums">

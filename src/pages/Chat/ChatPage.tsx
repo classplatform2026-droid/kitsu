@@ -825,7 +825,7 @@ export function ChatPage() {
   const activeConv = conversations.find((c) => c.id === activeConversationId);
 
   return (
-    <div className="mx-auto flex h-full min-h-[400px] max-w-6xl gap-4 md:gap-5">
+    <div className="mx-auto flex h-full min-h-0 md:min-h-[400px] max-w-6xl gap-4 md:gap-5">
       {/* Main Chat Column */}
       <div className="flex flex-1 flex-col rounded-xl border border-[#2C3340] bg-[#1D222B] overflow-hidden min-w-0">
         {/* Chat Subheader */}
@@ -1867,7 +1867,7 @@ export function ChatPage() {
         </div>
 
         {/* Input Composer */}
-        <div className="border-t border-[#2C3340] bg-[#161A22] p-3 sm:p-4">
+        <div className="border-t border-[#2C3340] bg-[#161A22] p-2.5 sm:p-4">
           {companionMood && (companionMood.isAngry || companionMood.isSulky) && !isStreaming && (
             <div
               className={`mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${

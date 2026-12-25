@@ -189,6 +189,14 @@ import {
 import { registerAgentRoutes } from './src/services/agent/agentRoutes.ts';
 import { registerDocBrainRoutes } from './src/services/docBrain/docBrainRoutes.ts';
 import { registerCursorRoutes } from './src/services/pcControl/cursorRoutes.ts';
+import {
+  closeMongo,
+  initMongoConnection,
+  isMongoConfigured,
+  isMongoConnected,
+  scheduleMongoSync,
+} from './database/mongoDb.ts';
+import { registerMongoRoutes } from './src/services/database/mongoRoutes.ts';
 
 export interface StartedKitsuServer {
   httpServer: http.Server;
@@ -224,6 +232,34 @@ export async function startServer(options?: {
   app.use(cookieParser());
   app.use(express.json({ limit: '15mb' }));
 
+  // Debounced background mirror push to MongoDB after successful local mutations
+  const AUTO_SYNC_EXCLUDED_PREFIXES = [
+    '/api/database/mongo',
+    '/api/providers',
+    '/api/health',
+    '/api/tts',
+    '/api/voice',
+    '/api/backups',
+    '/api/mcp/oauth',
+    '/api/connect',
+    '/api/phone-mic',
+  ];
+  app.use((req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (
+      (method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE') &&
+      req.path.startsWith('/api/') &&
+      !AUTO_SYNC_EXCLUDED_PREFIXES.some((prefix) => req.path.startsWith(prefix))
+    ) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          scheduleMongoSync(5000);
+        }
+      });
+    }
+    next();
+  });
+
   // Health
   app.get('/api/health', (_req, res) => {
     const active = getActiveProviderRaw();
@@ -234,6 +270,13 @@ export async function startServer(options?: {
       dataDir: DATA_DIR,
       dbPath: DB_PATH,
       activeProvider: active?.config ?? null,
+      databases: {
+        sqlite: true,
+        mongo: {
+          configured: isMongoConfigured(),
+          connected: isMongoConnected(),
+        },
+      },
     });
   });
 
@@ -2515,6 +2558,7 @@ export async function startServer(options?: {
   registerAgentRoutes(app);
   registerDocBrainRoutes(app);
   registerCursorRoutes(app);
+  registerMongoRoutes(app);
 
   const httpServer = http.createServer(app);
   attachLiveVoiceWebSocket(httpServer);
@@ -2594,6 +2638,9 @@ export async function startServer(options?: {
   process.env.PORT = String(actualPort);
   console.log(`Kitsu server listening on http://${host}:${actualPort}`);
 
+  // Connect to optional MongoDB dual-database mirror without blocking local startup
+  void initMongoConnection();
+
   if (options?.embedded && getSettings().mobile_remote_auto_start === true) {
     void mobileRemoteManager.setLanEnabled(true).catch(() => {});
   }
@@ -2639,6 +2686,7 @@ export async function startServer(options?: {
     clearInterval(vaultScanInterval);
     await mobileRemoteManager.stopEmbeddedLanServer().catch(() => {});
     await shutdownAllMcpClients().catch(() => {});
+    await closeMongo().catch(() => {});
     await new Promise<void>((resolve) => {
       httpServer.close(() => {
         closeDb();

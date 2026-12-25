@@ -282,7 +282,7 @@ export function KitsuStageCard({
           </span>
         </div>
 
-        <div className="relative flex items-center gap-2 shrink-0">
+        <div className="relative flex flex-wrap items-center justify-end gap-2">
           {onStartAudioBeatSync && onStopAudioBeatSync && (
             <button
               type="button"
@@ -393,7 +393,7 @@ export function KitsuStageCard({
 
           {/* Compact Screen Help Popover */}
           {screenPanelOpen && (
-            <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
+            <div className="absolute right-0 top-full mt-2 w-[min(18rem,calc(100vw-2.5rem))] sm:w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
               <div className="flex items-center justify-between pb-2 border-b border-[#2C3340]">
                 <span className="text-xs font-semibold text-[#E8F0FF]">Screen-Aware Help</span>
                 <button
@@ -453,7 +453,7 @@ export function KitsuStageCard({
 
           {/* Compact Beat Sync Audio Source Popover (Browser mode or error recovery) */}
           {(beatPanelOpen || Boolean(audioBeatError)) && !isLiveAudioBeat && onStartAudioBeatSync && (
-            <div className="absolute right-0 top-full mt-2 w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
+            <div className="absolute right-0 top-full mt-2 w-[min(18rem,calc(100vw-2.5rem))] sm:w-72 rounded-xl border border-[#343B48] bg-[#161A22] p-3 shadow-xl text-left z-30">
               <div className="flex items-center justify-between pb-2 border-b border-[#2C3340]">
                 <span className="text-xs font-semibold text-[#E8F0FF]">Audio-Beat &amp; Vibe Sync</span>
                 <button

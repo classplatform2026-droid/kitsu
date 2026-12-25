@@ -958,33 +958,35 @@ export function McpHubPage() {
 
         {/* Segmented Sub-navigation */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#2C3340] pt-3">
-          <div className="inline-flex flex-wrap rounded-xl border border-[#2C3340] bg-[#111318] p-1 gap-1">
-            {(
-              [
-                { id: 'connections', label: `Connections (${mcpServers.length})`, icon: Server },
-                { id: 'registry', label: 'Registry Discovery', icon: Globe },
-                { id: 'tools', label: `Tools & Permissions (${tools.length})`, icon: Wrench },
-                { id: 'logs', label: 'Execution Logs', icon: Activity },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#223552] text-[#E8F0FF]'
-                      : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
-                  }`}
-                >
-                  <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#5BA2FF]' : ''}`} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+          <div className="w-full sm:w-auto max-w-full overflow-x-auto no-scrollbar">
+            <div className="inline-flex flex-nowrap sm:flex-wrap rounded-xl border border-[#2C3340] bg-[#111318] p-1 gap-1">
+              {(
+                [
+                  { id: 'connections', label: `Connections (${mcpServers.length})`, icon: Server },
+                  { id: 'registry', label: 'Registry Discovery', icon: Globe },
+                  { id: 'tools', label: `Tools & Permissions (${tools.length})`, icon: Wrench },
+                  { id: 'logs', label: 'Execution Logs', icon: Activity },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#223552] text-[#E8F0FF]'
+                        : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                  >
+                    <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[#5BA2FF]' : ''}`} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <button
@@ -1290,7 +1292,7 @@ export function McpHubPage() {
                   e.preventDefault();
                   void loadRegistry(undefined, false);
                 }}
-                className="flex flex-1 min-w-[240px] items-center gap-2"
+                className="flex w-full sm:w-auto sm:flex-1 sm:min-w-[240px] items-center gap-2"
               >
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6F7B8F]" />
@@ -1460,7 +1462,7 @@ export function McpHubPage() {
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2C3340] bg-[#161A22] p-3.5">
             <div className="flex flex-wrap items-center gap-2.5 flex-1">
-              <div className="relative min-w-[200px] flex-1">
+              <div className="relative w-full sm:w-auto sm:min-w-[200px] sm:flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6F7B8F]" />
                 <input
                   type="text"

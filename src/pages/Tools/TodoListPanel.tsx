@@ -123,13 +123,13 @@ export function TodoListPanel() {
               value={titleInput}
               onChange={(e) => setTitleInput(e.target.value)}
               placeholder="Write a new task or reminder..."
-              className="min-w-[220px] flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
+              className="w-full sm:w-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3.5 py-2 text-sm text-[#E8F0FF] placeholder:text-[#8F9BAD]/60 focus:border-[#368BFF] focus:outline-none"
             />
 
             <select
               value={priority}
               onChange={(e) => setPriority(e.target.value === 'high' ? 'high' : 'normal')}
-              className="rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              className="min-h-[40px] sm:min-h-0 rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
               aria-label="Task priority"
             >
               <option value="normal">Normal</option>
@@ -138,7 +138,7 @@ export function TodoListPanel() {
 
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg bg-[#368BFF] px-4 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" />
               <span>Add Task</span>

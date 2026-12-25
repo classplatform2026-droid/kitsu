@@ -235,7 +235,7 @@ export function GlobalVoiceCommandButton() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-14 right-4 z-[85] flex max-w-[340px] items-center gap-2 rounded-xl border border-[#368BFF]/55 bg-[#161A22]/98 px-3 py-2 text-xs text-[#E8F0FF] shadow-xl"
+          className="fixed top-14 left-3 right-3 sm:left-auto sm:right-4 z-[85] flex sm:max-w-[340px] items-center gap-2 rounded-xl border border-[#368BFF]/55 bg-[#161A22]/98 px-3 py-2 text-xs text-[#E8F0FF] shadow-xl"
         >
           <Sparkles
             className={`h-3.5 w-3.5 shrink-0 ${

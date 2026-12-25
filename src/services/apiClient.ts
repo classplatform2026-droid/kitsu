@@ -43,6 +43,9 @@ import type {
   MemoryTopic,
   MobileRemoteDesktopEvent,
   MobileRemotePcSessionInfo,
+  MongoDatabaseStatus,
+  MongoSyncDirection,
+  MongoSyncResult,
   PcActionRecord,
   PcAppEntry,
   PcControlCommandResponse,
@@ -107,6 +110,13 @@ export const api = {
       dataDir: string;
       dbPath: string;
       activeProvider: AIProviderConfig | null;
+      databases?: {
+        sqlite: boolean;
+        mongo: {
+          configured: boolean;
+          connected: boolean;
+        };
+      };
     }>('/api/health'),
 
   listConversations: (search?: string) =>
@@ -1374,6 +1384,38 @@ export const api = {
   deleteDocBrainQa: (qaId: string) =>
     requestJson<{ ok: boolean }>(`/api/doc-brain/history/${encodeURIComponent(qaId)}`, {
       method: 'DELETE',
+    }),
+
+  getMongoStatus: () =>
+    requestJson<{ status: MongoDatabaseStatus }>('/api/database/mongo/status'),
+
+  testMongoConnection: () =>
+    requestJson<{
+      ok: boolean;
+      latencyMs: number | null;
+      message: string;
+      status: MongoDatabaseStatus;
+    }>('/api/database/mongo/test', {
+      method: 'POST',
+    }),
+
+  syncMongo: (direction: MongoSyncDirection, tables?: string[]) =>
+    requestJson<{
+      result: MongoSyncResult;
+      status: MongoDatabaseStatus;
+    }>('/api/database/mongo/sync', {
+      method: 'POST',
+      body: JSON.stringify({ direction, ...(tables ? { tables } : {}) }),
+    }),
+
+  setMongoAutoSync: (autoSyncEnabled: boolean) =>
+    requestJson<{
+      autoSyncEnabled: boolean;
+      enabled: boolean;
+      status: MongoDatabaseStatus;
+    }>('/api/database/mongo/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ autoSyncEnabled }),
     }),
 };
 

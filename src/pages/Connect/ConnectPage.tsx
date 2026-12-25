@@ -1067,7 +1067,7 @@ export function ConnectPage() {
           />
         </div>
 
-        <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#161A22] p-1 border border-[#2C3340]">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-lg bg-[#161A22] p-1 border border-[#2C3340]">
           {(
             [
               { id: 'all', label: 'All' },
@@ -1697,7 +1697,7 @@ export function ConnectPage() {
             onClick={() => setSelectedServerId(null)}
             aria-hidden="true"
           />
-          <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[#2C3340] bg-[#161A22]">
+          <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[#2C3340] bg-[#161A22] pb-[env(safe-area-inset-bottom)]">
             <div className="flex items-start justify-between gap-3 border-b border-[#2C3340] px-5 py-4">
               <div className="min-w-0">
                 <h3 className="truncate font-display text-base font-semibold text-[#E8F0FF]">

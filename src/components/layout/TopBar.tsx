@@ -96,10 +96,11 @@ export function TopBar({ onOpenMobileNav }: TopBarProps) {
           onClick={() => void createNewChat()}
           disabled={!isOnline}
           title={!isOnline ? 'Creating new AI chats requires an internet connection' : 'Start a new chat'}
-          className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
+          aria-label="New Chat"
+          className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-lg bg-[#368BFF] px-2.5 min-[380px]:px-3.5 py-2 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] disabled:opacity-50 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5 shrink-0" />
-          <span>New Chat</span>
+          <span className="hidden min-[380px]:inline">New Chat</span>
         </button>
       </div>
     </header>

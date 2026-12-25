@@ -431,7 +431,7 @@ export function ProvidersPage() {
       </section>
 
       {/* Compact Token Usage Strip */}
-      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-5">
+      <section className="rounded-xl border border-[#2C3340] bg-[#1D222B] p-4 sm:p-5">
         <div className="flex items-center justify-between gap-4 border-b border-[#2C3340] pb-3">
           <h3 className="font-display text-sm font-semibold text-[#E8F0FF]">
             Token Usage
@@ -442,21 +442,21 @@ export function ProvidersPage() {
         </div>
 
         <div className="mt-3 grid grid-cols-3 divide-x divide-[#2C3340] text-xs">
-          <div className="pr-4">
-            <div className="text-[#8F9BAD]">Prompt</div>
-            <div className="mt-1 font-mono text-sm text-[#E8F0FF] tabular-nums">
+          <div className="pr-2 sm:pr-4 min-w-0">
+            <div className="text-[#8F9BAD] truncate">Prompt</div>
+            <div className="mt-1 font-mono text-xs sm:text-sm text-[#E8F0FF] tabular-nums truncate">
               {(usage?.total_prompt_tokens ?? 0).toLocaleString()}
             </div>
           </div>
-          <div className="px-4">
-            <div className="text-[#8F9BAD]">Completion</div>
-            <div className="mt-1 font-mono text-sm text-[#E8F0FF] tabular-nums">
+          <div className="px-2 sm:px-4 min-w-0">
+            <div className="text-[#8F9BAD] truncate">Completion</div>
+            <div className="mt-1 font-mono text-xs sm:text-sm text-[#E8F0FF] tabular-nums truncate">
               {(usage?.total_completion_tokens ?? 0).toLocaleString()}
             </div>
           </div>
-          <div className="pl-4">
-            <div className="text-[#8F9BAD]">Total</div>
-            <div className="mt-1 font-mono text-sm text-[#5BA2FF] tabular-nums">
+          <div className="pl-2 sm:pl-4 min-w-0">
+            <div className="text-[#8F9BAD] truncate">Total</div>
+            <div className="mt-1 font-mono text-xs sm:text-sm text-[#5BA2FF] tabular-nums truncate">
               {(usage?.total_tokens ?? 0).toLocaleString()}
             </div>
           </div>

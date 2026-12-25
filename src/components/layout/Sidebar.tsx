@@ -143,7 +143,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             <button
               type="button"
               onClick={onCloseMobile}
-              className="rounded-lg p-1.5 text-[#8F9BAD] hover:bg-[#1D222B] hover:text-[#E8F0FF] cursor-pointer shrink-0"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 text-[#8F9BAD] hover:bg-[#1D222B] hover:text-[#E8F0FF] cursor-pointer shrink-0"
               aria-label="Close navigation"
             >
               <X className="h-4 w-4" />
@@ -180,6 +180,8 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
                 onClick={() => handleNavClick(item.id)}
                 title={isCompact ? `${item.label} · ${item.subtitle}` : undefined}
                 className={`group flex w-full items-center rounded-xl py-2.5 text-left transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                  isMobile ? 'min-h-[44px]' : ''
+                } ${
                   isCompact ? 'justify-center px-2' : 'justify-between gap-2.5 px-3'
                 } ${
                   active
@@ -220,7 +222,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
         </nav>
 
         {/* Bottom Compact Companion Footer */}
-        <div className="border-t border-[#2C3340] p-3 space-y-2.5">
+        <div className={`border-t border-[#2C3340] p-3 space-y-2.5 ${isMobile ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]' : ''}`}>
           {!isCompact ? (
             <div className="rounded-xl bg-[#1D222B] border border-[#2C3340] px-3 py-2.5">
               <div className="flex items-center justify-between gap-2 text-xs">

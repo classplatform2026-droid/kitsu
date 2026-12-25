@@ -141,11 +141,11 @@ export function HistoryPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => openConversationInChat(conv.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#223552] border border-[#368BFF]/40 px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#368BFF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg bg-[#223552] border border-[#368BFF]/40 px-3 py-1.5 text-xs font-medium text-[#E8F0FF] hover:bg-[#368BFF] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <MessageSquare className="h-3.5 w-3.5 shrink-0" />
                     <span>Restore</span>
@@ -156,7 +156,7 @@ export function HistoryPage() {
                       setEditingId(conv.id);
                       setEditTitle(conv.title);
                     }}
-                    className="rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
+                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-[#8F9BAD] hover:text-[#E8F0FF] cursor-pointer shrink-0"
                     title="Rename conversation"
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -167,14 +167,14 @@ export function HistoryPage() {
                       <button
                         type="button"
                         onClick={() => void handleDelete(conv.id)}
-                        className="rounded-lg bg-[#F06D78] px-2.5 py-1.5 text-xs font-semibold text-[#111318] cursor-pointer whitespace-nowrap"
+                        className="min-h-[40px] sm:min-h-0 rounded-lg bg-[#F06D78] px-2.5 py-1.5 text-xs font-semibold text-[#111318] cursor-pointer whitespace-nowrap"
                       >
                         Delete
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="rounded-lg border border-[#2C3340] px-2 py-1.5 text-xs text-[#8F9BAD] cursor-pointer whitespace-nowrap"
+                        className="min-h-[40px] sm:min-h-0 rounded-lg border border-[#2C3340] px-2 py-1.5 text-xs text-[#8F9BAD] cursor-pointer whitespace-nowrap"
                       >
                         Cancel
                       </button>
@@ -183,7 +183,7 @@ export function HistoryPage() {
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(conv.id)}
-                      className="rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-[#8F9BAD] hover:text-[#F06D78] cursor-pointer shrink-0"
+                      className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 items-center justify-center rounded-lg border border-[#2C3340] bg-[#161A22] p-2 text-[#8F9BAD] hover:text-[#F06D78] cursor-pointer shrink-0"
                       title="Delete conversation"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

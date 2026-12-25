@@ -934,7 +934,7 @@ export function QuickActionsWorkbench({
               key={tab.id}
               type="button"
               onClick={() => setActiveTool(tab.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+              className={`flex min-h-[48px] sm:min-h-0 flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-[#223552] text-[#E8F0FF] border border-[#368BFF]/60'
                   : 'text-[#929DAD] hover:text-[#E8F0FF] border border-transparent'

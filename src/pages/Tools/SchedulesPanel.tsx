@@ -547,12 +547,12 @@ export function SchedulesPanel() {
             value={nlInput}
             onChange={(e) => setNlInput(e.target.value)}
             placeholder='Try: "প্রতিদিন সকাল ৮টায় আবহাওয়া ও নিউজ সামারি দাও" or "every 50 min remind me to drink water"'
-            className="min-w-[260px] flex-1 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-xs text-[#E8F0FF] placeholder:text-[#6E7A8C] focus:border-[#368BFF] focus:outline-none"
+            className="w-full sm:w-auto sm:min-w-[260px] sm:flex-1 rounded-lg border border-[#2C3340] bg-[#161A22] px-3 py-2 text-xs text-[#E8F0FF] placeholder:text-[#6E7A8C] focus:border-[#368BFF] focus:outline-none"
           />
           <button
             type="submit"
             disabled={nlParsing || !nlInput.trim()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#2B4368] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg border border-[#368BFF]/50 bg-[#223552] px-3.5 py-2 text-xs font-medium text-[#E8F0FF] hover:bg-[#2B4368] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Sparkles className="h-3.5 w-3.5 text-[#5BA2FF]" />
             <span>{nlParsing ? 'Parsing...' : 'Parse Command'}</span>

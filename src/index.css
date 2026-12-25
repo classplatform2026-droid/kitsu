@@ -30,6 +30,7 @@ body,
   background-color: var(--kitsu-bg);
   color: var(--kitsu-text);
   letter-spacing: 0.01em;
+  overflow-x: clip;
 }
 
 html.transparent-companion,
@@ -45,6 +46,19 @@ h1, h2, h3, h4, .font-display {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+button,
+a {
+  touch-action: manipulation;
 }
 
 button:focus-visible,

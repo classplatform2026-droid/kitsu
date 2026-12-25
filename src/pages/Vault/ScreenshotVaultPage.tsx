@@ -432,7 +432,7 @@ export function ScreenshotVaultPage() {
 
         {/* Search Form */}
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[220px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[220px] sm:flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8F9BAD]" />
             <input
               type="text"

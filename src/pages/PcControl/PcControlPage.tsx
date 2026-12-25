@@ -932,7 +932,7 @@ export function PcControlPage() {
                 value={commandInput}
                 onChange={(e) => setCommandInput(e.target.value)}
                 placeholder='বলো বা লেখো: "Kitsu, Chrome চালু করো" বা "RAM কত ব্যবহার হচ্ছে?"'
-                className="min-w-[220px] flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2.5 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/70 focus:border-[#368BFF] focus:outline-none"
+                className="w-full sm:w-auto sm:min-w-[220px] sm:flex-1 rounded-lg border border-[#343B48] bg-[#111318] px-3 py-2.5 text-xs text-[#E8F0FF] placeholder:text-[#929DAD]/70 focus:border-[#368BFF] focus:outline-none"
               />
 
               <button

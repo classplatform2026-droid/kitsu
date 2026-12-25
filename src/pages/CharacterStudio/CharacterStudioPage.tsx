@@ -348,7 +348,7 @@ export function CharacterStudioPage() {
       {/* Controls */}
       <div className="lg:col-span-7 rounded-xl border border-[#2C3340] bg-[#1D222B] divide-y divide-[#2C3340]">
         {/* Expression */}
-        <section className="p-5 space-y-3">
+        <section className="p-4 sm:p-5 space-y-3">
           <h2 className="text-xs font-semibold text-[#E8F0FF]">Expression</h2>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {EMOTIONS.map((item) => {
@@ -394,7 +394,7 @@ export function CharacterStudioPage() {
 
             <div>
               <div className="mb-1.5 text-xs text-[#8F9BAD]">AI State Choreography</div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 {(
                   [
                     { id: 'idle', label: 'Idle' },
@@ -646,7 +646,7 @@ export function CharacterStudioPage() {
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
             {BEAT_STYLES.map((styleItem) => {
               const active = (characterPrefs.beat_style ?? 'auto') === styleItem.id;
               return (

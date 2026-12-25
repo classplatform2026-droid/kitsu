@@ -390,7 +390,7 @@ export function VoicePage() {
               type="text"
               value={sampleText}
               onChange={(e) => setSampleText(e.target.value)}
-              className="flex-1 min-w-[200px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+              className="w-full sm:w-auto sm:min-w-[200px] sm:flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-2 text-sm text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
             />
             <button
               type="button"

@@ -424,7 +424,7 @@ export function DocBrainPanel() {
         {/* Left Column: Document Ingestion + Indexed Library */}
         <div className="flex flex-col gap-5 lg:col-span-5 min-w-0">
           {/* Ingestion Panel */}
-          <section className="rounded-xl border border-[#2C3340] bg-[#161A22] p-5">
+          <section className="rounded-xl border border-[#2C3340] bg-[#161A22] p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <BookOpen className="h-4 w-4 text-[#5BA2FF]" />
@@ -433,50 +433,52 @@ export function DocBrainPanel() {
                 </h2>
               </div>
 
-              <div
-                className="inline-flex items-center rounded-lg border border-[#2C3340] bg-[#11151C] p-0.5 text-[11px]"
-                role="tablist"
-                aria-label="Add document method"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inputMode === 'upload'}
-                  onClick={() => setInputMode('upload')}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    inputMode === 'upload'
-                      ? 'bg-[#223552] text-[#E8F0FF]'
-                      : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
-                  }`}
+              <div className="max-w-full overflow-x-auto no-scrollbar">
+                <div
+                  className="inline-flex items-center rounded-lg border border-[#2C3340] bg-[#11151C] p-0.5 text-[11px]"
+                  role="tablist"
+                  aria-label="Add document method"
                 >
-                  Upload
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inputMode === 'paste'}
-                  onClick={() => setInputMode('paste')}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    inputMode === 'paste'
-                      ? 'bg-[#223552] text-[#E8F0FF]'
-                      : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
-                  }`}
-                >
-                  Paste Note
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inputMode === 'folder'}
-                  onClick={() => setInputMode('folder')}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    inputMode === 'folder'
-                      ? 'bg-[#223552] text-[#E8F0FF]'
-                      : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
-                  }`}
-                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inputMode === 'upload'}
+                    onClick={() => setInputMode('upload')}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      inputMode === 'upload'
+                        ? 'bg-[#223552] text-[#E8F0FF]'
+                        : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                  >
+                    Upload
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inputMode === 'paste'}
+                    onClick={() => setInputMode('paste')}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      inputMode === 'paste'
+                        ? 'bg-[#223552] text-[#E8F0FF]'
+                        : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                  >
+                    Paste Note
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inputMode === 'folder'}
+                    onClick={() => setInputMode('folder')}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      inputMode === 'folder'
+                        ? 'bg-[#223552] text-[#E8F0FF]'
+                        : 'text-[#8F9BAD] hover:text-[#E8F0FF]'
+                    }`}
+                  >
                   PC Folder
-                </button>
+                  </button>
+                </div>
               </div>
             </div>
 

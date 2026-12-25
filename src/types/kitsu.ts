@@ -1605,3 +1605,51 @@ export interface DocBrainFolderImportResult {
   failedFiles: Array<{ fileName: string; reason: string }>;
   documents: DocBrainDocument[];
 }
+
+export type MongoSyncDirection = 'push' | 'pull' | 'both';
+
+export interface MongoCollectionStatus {
+  table: string;
+  collection: string;
+  label: string;
+  pk: string;
+  localCount: number;
+  mongoCount: number | null;
+}
+
+export interface MongoDatabaseStatus {
+  configured: boolean;
+  connected: boolean;
+  hostLabel: string | null;
+  dbName: string;
+  autoSyncEnabled: boolean;
+  isSyncing: boolean;
+  lastSyncedAt: string | null;
+  lastDirection: MongoSyncDirection | null;
+  lastError: string | null;
+  latencyMs: number | null;
+  excludedLocalOnlyTables: string[];
+  totalLocalDocs: number;
+  totalMongoDocs: number | null;
+  collections: MongoCollectionStatus[];
+}
+
+export interface MongoSyncTableResult {
+  table: string;
+  pushed: number;
+  pulled: number;
+  skipped: number;
+  error?: string;
+}
+
+export interface MongoSyncResult {
+  ok: boolean;
+  direction: MongoSyncDirection;
+  pushedTotal: number;
+  pulledTotal: number;
+  durationMs: number;
+  syncedAt: string;
+  tables: MongoSyncTableResult[];
+  error?: string;
+}
+

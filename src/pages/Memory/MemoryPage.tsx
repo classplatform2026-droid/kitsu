@@ -1308,12 +1308,12 @@ export function MemoryPage() {
                 value={testQuery}
                 onChange={(e) => setTestQuery(e.target.value)}
                 placeholder="Query..."
-                className="flex-1 min-w-[200px] rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-1.5 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
+                className="w-full sm:w-auto sm:min-w-[200px] sm:flex-1 rounded-lg border border-[#2C3340] bg-[#111318] px-3 py-1.5 text-xs text-[#E8F0FF] focus:border-[#368BFF] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={busyAction === 'test_retrieval'}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
+                className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-lg bg-[#368BFF] px-3.5 py-1.5 text-xs font-semibold text-[#E8F0FF] hover:bg-[#5BA2FF] cursor-pointer"
               >
                 <Play className="h-3.5 w-3.5" />
                 <span>Test</span>
